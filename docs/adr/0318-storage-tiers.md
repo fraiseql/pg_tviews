@@ -210,11 +210,16 @@ the hot tier, HDD for the cold tier), with the OS page cache dropped between run
 
 Workload: a FraiseQL-shaped TVIEW of about 4 kB documents, 10 M rows of which 2 % are
 active; reads by identity (90 % active, 10 % settled rows), writes to active rows, a 1 %
-reopen rate, at 1, 10 and 50 clients; plus one 10,000-row bulk write and one demotion pass
-during the reads.
+reopen rate, at 1, 10 and 50 clients, 15 minutes each (three checkpoints); plus one
+10,000-row bulk write and a demotion pass every 5 seconds during the reads. Two scenarios,
+each loaded separately:
 
-Decision 2 proceeds if C beats both B and D by a margin the owner sets (proposed: 2× on p99
-of reads or writes at 10 clients) on this workload. Otherwise Decision 1 ships alone and this
+- **recent activity**: the active rows are the newest, as with orders, jobs and invoices;
+- **scattered activity**: every 50th row is active, as with long-lived entities spread over
+  the table. This is the case where the [Prediction](#prediction) says the tiers could win.
+
+Decision 2 proceeds if C beats both B and D by 2× on p99 of reads or writes at 10 clients in
+either scenario. A, the all-NVMe reference, prices what each layout gives up. Otherwise Decision 1 ships alone and this
 ADR records the numbers.
 
 ### Prediction
