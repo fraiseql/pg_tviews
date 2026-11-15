@@ -217,6 +217,42 @@ Decision 2 proceeds if C beats both B and D by a margin the owner sets (proposed
 of reads or writes at 10 clients) on this workload. Otherwise Decision 1 ships alone and this
 ADR records the numbers.
 
+### Prediction
+
+Where each request of the gate's workload finds its data, at 10 clients:
+
+| Request | Share | B (HDD heap) | C (tiers) |
+|---|---|---|---|
+| read of an active row | 72 % | memory | memory |
+| read of a settled row | 8 % | HDD | HDD |
+| write to an active row, close, new order | 19 % | memory + WAL on NVMe | memory + WAL on NVMe |
+| reopen | 1 % | one HDD read + WAL | one HDD read + WAL |
+
+The hot rows fit in memory in both setups (200,000 pages, ~1.6 GB). A ~3.8 kB document fills
+a page at fillfactor 85, and nearly every update of it is HOT (measured: 1,998 of 2,000),
+so a written row stays on its page. The settled reads and reopens make both setups HDD-bound
+in the same way: about 0.09 HDD reads per request, so ~250 random reads per second cap
+throughput near 2,800 requests per second, and p99 of reads is the HDD queue in both.
+
+The setups differ in three ways only:
+
+- B's checkpoints write the hot pages to the HDD. Activity follows insertion order, so these
+  pages are contiguous at the end of the heap, and the checkpointer writes them sorted: about
+  0.9 GB per 5-minute cycle, a few seconds of sequential HDD time, 2 to 10 % of the disk's
+  time;
+- C writes the moved rows to the HDD in key order: as cheap;
+- C pays two index probes per lookup, about 1.5× on reads served from memory.
+
+Expected ratio of C to B on p99: about 1.0 to 1.1. **The gate is expected to fail.**
+PostgreSQL already does what tiering would add: it keeps writes in memory and in the WAL on
+NVMe, and writes the HDD later, sorted. The tiers would only win 2× where B's checkpoint
+writes are random and saturate the HDD. That needs roughly 40 % of the pages written per
+cycle scattered across the cold region. But entities that settle (orders, jobs, invoices)
+are mostly active while young, which keeps their pages together.
+
+What could prove this wrong: an HDD that handles concurrent requests worse than assumed, pg_tviews
+writes that also dirty base tables on the same disk, or long-lived active entities.
+
 ## Consequences
 
 - Decision 1: two options, no new write path. `registry.options` reports them; confiture's
