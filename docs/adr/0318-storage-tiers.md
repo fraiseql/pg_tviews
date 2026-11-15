@@ -1,8 +1,9 @@
-# ADR draft: Storage tiers for TVIEW tables
+# ADR 0318: Storage tiers for TVIEW tables
 
 - Status: **Proposed, gated on measurement** (2026-11-15). Decision 1 (tablespace options)
   stands on its own. Decision 2 (hot and cold tiers) is built only if the benchmark in
   [Gate](#gate) shows it pays for itself against Decision 1 and against a block-level cache.
+- Issue: #318
 - Related: [ADR 0207](0207-concurrent-maintenance.md) (value and key locks),
   [ADR 0211](0211-api-surface.md) (read contract), [ADR 0220](0220-settings.md) (options),
   [ADR 0221](0221-observability.md) (stats), [ADR 0231](0231-publish-changes.md) (change feed),
@@ -225,24 +226,25 @@ ADR records the numbers.
   - tiered TVIEWs are partitioned tables that pg_tviews owns, so its refusals of partition
     DDL keep applying to users but not to itself. Restore, rename and drop follow both
     partitions;
-  - a lookup by identity reads two indexes instead of one;
+  - a lookup by identity reads two indexes instead of one. In a local run of the gate's
+    workload with everything in memory (2026-11-15, 1/100 scale), that made reads about
+    1.5× slower (p50 0.14 vs 0.09 ms) and writes about 10 % slower. The tiers have to win
+    that back on real disks;
   - identity uniqueness depends on the key lock protocol. It needs isolation specs for every
     interleaving of a move with a refresh (T1 and T2 are the shapes to start from), and the
     health check backs it up.
 - `architecture.md` still says TVIEWs are UNLOGGED by default. It is corrected with this ADR.
 
-## Open questions
+## Settled questions (2026-11-15)
 
-1. **Gate hardware and margin.** Which server with NVMe and HDD runs the benchmark, and what
-   margin justifies Decision 2.
-2. **The tier column's name.** `tviews_tier` keeps it in pg_tviews' namespace; a leading
-   underscore or a `pg_` prefix are the alternatives.
-3. **An age condition on `settled`.** A row settled a minute ago moves on the next pass. An
-   `"after": "7 days"` needs the time of the row's last write, either from a column pg_tviews
-   writes (one more column per row, left out of the no-op guard) or from
-   `track_commit_timestamp` (a server setting). Proposed: none until the gate's numbers show
-   that early moves cost something.
-4. **A worker for the move.** Proposed: the function only, until a deployment needs a worker.
+1. **Gate hardware and margin.** A rented dedicated server with NVMe and HDD; Decision 2
+   needs 2× on p99 at 10 clients against both B and D.
+2. **The tier column's name.** `tviews_tier`, in pg_tviews' namespace.
+3. **An age condition on `settled`.** None. A row settled a minute ago moves on the next
+   pass; a settled row written again stays cold, so an early move costs one batched insert.
+   An `"after"` condition (a column pg_tviews writes, or `track_commit_timestamp`) is added
+   only if the gate shows early moves cost something.
+4. **A worker for the move.** The function only, until a deployment needs a worker.
 
 ## Appendix: the probe
 
