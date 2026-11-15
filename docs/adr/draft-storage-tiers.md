@@ -1,0 +1,292 @@
+# ADR draft: Storage tiers for TVIEW tables
+
+- Status: **Proposed, gated on measurement** (2026-11-15). Decision 1 (tablespace options)
+  stands on its own. Decision 2 (hot and cold tiers) is built only if the benchmark in
+  [Gate](#gate) shows it pays for itself against Decision 1 and against a block-level cache.
+- Related: [ADR 0207](0207-concurrent-maintenance.md) (value and key locks),
+  [ADR 0211](0211-api-surface.md) (read contract), [ADR 0220](0220-settings.md) (options),
+  [ADR 0221](0221-observability.md) (stats), [ADR 0231](0231-publish-changes.md) (change feed),
+  [ADR 0157](0157-cascade-key-mapping.md) (partitioned base tables).
+
+## Context
+
+FraiseQL backends run on a few dedicated servers with two kinds of disk: NVMe, small and
+fast, and HDD, large and cheap. Most of a TVIEW's rows are written while their entity is
+active (an open order, a running job) and then only read, often rarely, for years.
+
+A read from a TVIEW is one index probe and one heap fetch: `data` is stored lz4-compressed
+inline (`STORAGE MAIN`, [ddl.md, Storage of `data`](../reference/ddl.md#storage-of-data)), so
+there is no TOAST lookup. From an HDD that is about one random read (~8 ms at 7,200 rpm) when
+the index is on NVMe, and two when it is not. That is already faster than a request that
+assembles the same document from joins and an ORM. It is the cold rows' share of the disk
+that costs money on NVMe, not their reads.
+
+What pg_tviews does today:
+
+- `TABLESPACE` is refused on a TVIEW (`src/hooks/ctas.rs:138`, `docs/reference/ddl.md:32`),
+  and so is partition DDL on its table. Every TVIEW lives in the database's default tablespace.
+- TVIEWs are LOGGED by default ([ADR 0220](0220-settings.md) §4).
+- A refresh writes in the writer's transaction: an upsert
+  `INSERT … ON CONFLICT (<identity>) DO UPDATE` from the backing view (`refresh/recompute.rs`),
+  in-place patches (`refresh/direct.rs`, the fan-out patch in `delta/mapping.rs`), and a
+  reconcile of every row (`refresh/full.rs`).
+- Writers serialize on the TVIEW's rows (`lock_rows`: `FOR UPDATE`) and on the keys of rows
+  that do not exist yet (`concurrency::lock_new_keys`), then re-read the missing keys in a new
+  statement ([ADR 0207](0207-concurrent-maintenance.md)).
+
+What PostgreSQL already does with a LOGGED table on an HDD tablespace while `pg_wal` is on
+NVMe: a commit waits for the WAL only. The changed heap and index pages are written later by
+the checkpointer, sorted. So the HDD costs a writer only the pages it must **read** (a cache
+miss on the row it updates and on the index pages it descends); it never waits for an HDD
+write. Any tiering design has to beat that, not a naive "every write hits the HDD".
+
+### Measured on PostgreSQL 18.1 (2026-11-15)
+
+A table partitioned by `LIST (tier)`, partitions `hot` and `cold` in two tablespaces
+(statements in the [Appendix](#appendix-the-probe)):
+
+| # | Question | Result |
+|---|---|---|
+| Q1 | An UNLOGGED partition under a LOGGED parent, each in its own tablespace | Allowed |
+| Q2 | `PRIMARY KEY (identity)` alone on the partitioned table | Refused: a unique constraint must include the partition key |
+| Q3 | `PRIMARY KEY (identity, tier)`, then an insert of the same identity in the other tier | Accepted: **two rows for one identity**. Nothing in PostgreSQL prevents it |
+| Q4 | `ON CONFLICT … DO UPDATE SET tier = …` moving the row to the other partition | Refused: "invalid ON UPDATE specification" |
+| Q5 | A plain `UPDATE … SET tier = …` | Moves the row |
+| T1 | Q5 while another READ COMMITTED transaction runs `SELECT … FOR UPDATE` on the row | The other transaction **fails**: "tuple to be locked was already moved to another partition due to concurrent update" (40001) |
+| T2 | The move as `DELETE` + `INSERT` instead, same concurrent locker | The locker gets no row; a new statement finds the row in its new partition |
+| Q10 | Where a partitioned index puts each partition's index | In the default tablespace, not the partition's; `ALTER INDEX <partition index> SET TABLESPACE` moves it |
+| Q12 | A statement trigger with a transition table on the partitioned parent | Fires once with all rows |
+
+T1 matters most. pg_tviews' writers run at READ COMMITTED and must not fail because of
+maintenance; a cross-partition `UPDATE` makes any concurrent writer of the row fail. T2 is
+exactly the case pg_tviews already handles: a row that is missing when locked, then found by
+the re-read under the key lock.
+
+## Options considered
+
+1. **A tablespace per TVIEW.** The whole table, and separately its indexes, go where the
+   options say. No change to the write path.
+2. **Hot and cold tiers inside one TVIEW.** The table is partitioned by a tier column. New and
+   changed rows go to the hot (NVMe) partition. Rows whose document says they are settled move
+   to the cold (HDD) partition later, in batches.
+3. **Tiers by identity range.** `PARTITION BY RANGE (pk_<entity>)`, old ranges on HDD. The
+   primary key stays enforced (`pk_<entity>` is the partition key) and the upsert is unchanged.
+   But age by key is not "settled": a long-running entity's row lands on HDD while it is still
+   written, and moving a range rewrites a whole partition under an `ACCESS EXCLUSIVE` lock.
+   Not chosen.
+4. **A block cache below PostgreSQL** (`lvmcache` or `bcache` in writeback mode, ZFS special
+   devices). No pg_tviews change at all. It caches by access, not by business state, and a
+   writeback cache device that dies loses data unless it is mirrored. Outside pg_tviews; it is
+   the baseline the gate measures against.
+
+## Decision
+
+### 1. Tablespace options
+
+Two options, in PostgreSQL's words, like the storage options of `data`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `tablespace` | the database's default | the TVIEW table's heap |
+| `index_tablespace` | `tablespace` | its primary key, pg_tviews' managed indexes (`indexes`, `data_gin_index`) |
+
+- The TVIEW's owner must have `CREATE` on the tablespaces; the check runs in the owner frame
+  like every other DDL pg_tviews issues.
+- `pg_tviews_create_or_replace` with a different tablespace moves the table
+  (`ALTER TABLE … SET TABLESPACE`, which rewrites it under `ACCESS EXCLUSIVE`). The replace says
+  so in its result, as it does for a rewrite of `data`'s storage.
+- `CREATE TABLE tv_x … TABLESPACE t AS SELECT …` is still refused, pointing to the option, so
+  one spelling holds the declaration (`registry.options`).
+- A user's `ALTER TABLE tv_x SET TABLESPACE` or `ALTER INDEX … SET TABLESPACE` on a TVIEW's
+  relation is refused like other DDL on it, naming the option.
+
+This alone puts archive-only TVIEWs on HDD, and puts any TVIEW's indexes on NVMe in front of an
+HDD heap: one HDD read per lookup.
+
+### 2. Hot and cold tiers (only if the gate passes)
+
+Declared with one option:
+
+```sql fragment
+SELECT tviews.pg_tviews_create_or_replace('app.tv_order', $$ … $$, options => '{
+  "tablespace": "nvme",
+  "index_tablespace": "nvme",
+  "tiers": {
+    "cold_tablespace": "hdd",
+    "settled": [{"path": "status", "in": ["closed", "cancelled"]}]
+  }}');
+```
+
+#### The table
+
+- `tv_order` is partitioned by `LIST (tviews_tier)`, with two partitions, both named and owned
+  by pg_tviews: `tv_order__hot` in `tablespace`, `tv_order__cold` in `cold_tablespace`. Every
+  index of either partition is placed in `index_tablespace` explicitly (Q10).
+- `tviews_tier` is a `"char"` column (`h` or `c`) that pg_tviews writes; the definition
+  cannot output a column of that name. Readers never need it.
+- The primary key is `(<identity>, tviews_tier)` (Q2). **One row per identity is an invariant
+  of pg_tviews, not of PostgreSQL** (Q3). It holds because every statement that creates a row
+  of a key, in either partition, holds that key's key lock (`lock_new_keys`). That is already
+  true of the refresh's inserts; the moves below take it too. `pg_tviews_check_health()`
+  checks for duplicates.
+- Readers keep reading `tv_order`. A lookup by identity probes both partitions' indexes; the
+  hot index is in memory, and the cold one is on NVMe.
+- A tiered TVIEW must be LOGGED: `"tiers"` with `"logged": false` is refused. A crash then
+  never empties one partition and leaves the other, and both partitions reach a standby.
+
+#### Settled
+
+`settled` is a list of conditions on `data`, all of which must hold, written with the path
+syntax of `indexes`: `{"path": "status", "in": [...]}` compares `data->>'status'` as text.
+It is declarative on purpose. pg_tviews renders it itself, so no user SQL runs in the owner
+frame, and its paths are checked against the definition's output when the TVIEW is created.
+
+A row's tier follows its document, with one delay:
+
+| The document after a write | The row was hot | The row was cold |
+|---|---|---|
+| not settled | stays hot | **moves to hot** in the same transaction (promotion) |
+| settled | stays hot; moves to cold later (demotion) | stays cold, written in place |
+
+A settled row written again stays cold. The write reads its page from the HDD, which any
+design pays because a patch needs the old document, and its heap write is deferred by the
+checkpointer. A reopened entity goes back to NVMe at once. Rows never move back and forth for
+a write that keeps them settled.
+
+#### Writes
+
+- **No statement of pg_tviews ever changes `tviews_tier` in an `UPDATE`** (T1). A row changes
+  partition by `DELETE` + `INSERT`, in one transaction, under its row lock and its key lock. A
+  concurrent writer then sees the T2 case, which the missing-key re-read of `lock_rows`
+  already handles.
+- The recompute upsert writes into the tier the table above gives it: its conflict target
+  becomes `(<identity>, tviews_tier)`, and the rows `lock_rows` found cold and no longer
+  settled are deleted from `__cold` before it (Q4: the upsert cannot move them).
+- The in-place patches (direct, fan-out) update the row where it is, then promote the rows
+  their `RETURNING` shows as cold and no longer settled.
+- `full` reconciles over both partitions and inserts the rows it creates into `__hot`.
+- Deletes, `TRUNCATE` and the change feed act on the parent and do not care about tiers.
+
+#### Demotion
+
+`tviews.pg_tviews_move_settled(tview regclass DEFAULT NULL, max_rows int DEFAULT 10000)`
+moves up to `max_rows` settled rows of each tiered TVIEW (or of one) from hot to cold and
+returns how many it moved. One transaction per batch:
+
+1. Select settled rows of `__hot` in identity order, `FOR UPDATE SKIP LOCKED`. A row a writer
+   holds is skipped, never waited for.
+2. Try-lock their keys (`lock_new_keys` with a try variant). Keys it can't lock are skipped
+   too, so the move never waits and never deadlocks with a writer.
+3. `DELETE` from `__hot` and `INSERT` into `__cold`, in identity order, so the cold
+   partition's pages and index fill nearly sequentially.
+
+A move does not change a row's content, so it is not a refresh. It fires no pg_tviews
+trigger on the TVIEW's table (a TVIEW that reads this one as a base table would otherwise
+recompute for nothing), publishes nothing on the change feed, adds no report rows and
+counts as no write in `tviews.stats`.
+
+Who calls it is the operator's choice (cron, `pg_cron`, a deploy hook). A background worker
+that calls it can come later, alongside the rebuild launcher, if a deployment needs it.
+
+#### Observability
+
+`tviews.stats` gains, per tiered TVIEW: rows per tier, settled rows still hot (the backlog),
+promotions and demotions. A high promotion count means `settled` is wrong for the domain.
+`pg_tviews_check_health()` reports duplicate identities across tiers, partitions or indexes
+outside their declared tablespace, and a missing partition.
+
+## Gate
+
+Decision 2 is built only on numbers from hardware with both disk kinds (NVMe for `pg_wal` and
+the hot tier, HDD for the cold tier), with the OS page cache dropped between runs. Compared:
+
+| Setup | What it is |
+|---|---|
+| A | Everything on NVMe (the reference) |
+| B | Decision 1: heap on HDD, indexes on NVMe |
+| C | Decision 2, prototyped in plain SQL (partitioned table, the write rules above as functions, the move as a function) before any Rust |
+| D | B's database on an `lvmcache` writeback volume (NVMe in front of the HDD) |
+
+Workload: a FraiseQL-shaped TVIEW of about 4 kB documents, 10 M rows of which 2 % are
+active; reads by identity (90 % active, 10 % settled rows), writes to active rows, a 1 %
+reopen rate, at 1, 10 and 50 clients; plus one 10,000-row bulk write and one demotion pass
+during the reads.
+
+Decision 2 proceeds if C beats both B and D by a margin the owner sets (proposed: 2× on p99
+of reads or writes at 10 clients) on this workload. Otherwise Decision 1 ships alone and this
+ADR records the numbers.
+
+## Consequences
+
+- Decision 1: two options, no new write path. `registry.options` reports them; confiture's
+  drift check compares them like any other option (a confiture issue to file).
+- Decision 2, if built:
+  - every write engine learns the tiers: recompute, the two patch paths, `full`;
+  - tiered TVIEWs are partitioned tables that pg_tviews owns, so its refusals of partition
+    DDL keep applying to users but not to itself. Restore, rename and drop follow both
+    partitions;
+  - a lookup by identity reads two indexes instead of one;
+  - identity uniqueness depends on the key lock protocol. It needs isolation specs for every
+    interleaving of a move with a refresh (T1 and T2 are the shapes to start from), and the
+    health check backs it up.
+- `architecture.md` still says TVIEWs are UNLOGGED by default. It is corrected with this ADR.
+
+## Open questions
+
+1. **Gate hardware and margin.** Which server with NVMe and HDD runs the benchmark, and what
+   margin justifies Decision 2.
+2. **The tier column's name.** `tviews_tier` keeps it in pg_tviews' namespace; a leading
+   underscore or a `pg_` prefix are the alternatives.
+3. **An age condition on `settled`.** A row settled a minute ago moves on the next pass. An
+   `"after": "7 days"` needs the time of the row's last write, either from a column pg_tviews
+   writes (one more column per row, left out of the no-op guard) or from
+   `track_commit_timestamp` (a server setting). Proposed: none until the gate's numbers show
+   that early moves cost something.
+4. **A worker for the move.** Proposed: the function only, until a deployment needs a worker.
+
+## Appendix: the probe
+
+```sql fragment
+CREATE TABLESPACE tp_hot  LOCATION '/tmp/tierprobe/hot';
+CREATE TABLESPACE tp_cold LOCATION '/tmp/tierprobe/cold';
+
+-- Q1
+CREATE TABLE q1 (pk bigint, tier "char", data jsonb) PARTITION BY LIST (tier);
+CREATE UNLOGGED TABLE q1_hot PARTITION OF q1 FOR VALUES IN ('h') TABLESPACE tp_hot;
+CREATE TABLE q1_cold PARTITION OF q1 FOR VALUES IN ('c') TABLESPACE tp_cold;
+
+-- Q2: ERROR: unique constraint on partitioned table must include all partitioning columns
+CREATE TABLE q2 (pk bigint PRIMARY KEY, tier "char", data jsonb) PARTITION BY LIST (tier);
+
+-- Q3: both rows are stored
+CREATE TABLE q3 (pk bigint, tier "char" NOT NULL, data jsonb, PRIMARY KEY (pk, tier))
+  PARTITION BY LIST (tier);
+CREATE TABLE q3_hot  PARTITION OF q3 FOR VALUES IN ('h') TABLESPACE tp_hot;
+CREATE TABLE q3_cold PARTITION OF q3 FOR VALUES IN ('c') TABLESPACE tp_cold;
+INSERT INTO q3 VALUES (1, 'c', '{"v": 1}');
+INSERT INTO q3 VALUES (1, 'h', '{"v": 2}')
+  ON CONFLICT (pk, tier) DO UPDATE SET data = excluded.data;
+
+-- Q4: ERROR: invalid ON UPDATE specification
+INSERT INTO q3 VALUES (2, 'h', '{"v": 1}');
+INSERT INTO q3 VALUES (2, 'h', '{"v": 9}')
+  ON CONFLICT (pk, tier) DO UPDATE SET tier = 'c', data = excluded.data;
+
+-- T1, session A:                         session B, while A sleeps:
+BEGIN;                                    SELECT * FROM q3 WHERE pk = 3 FOR UPDATE;
+UPDATE q3 SET tier = 'c' WHERE pk = 3;    -- ERROR: tuple to be locked was already moved
+SELECT pg_sleep(2);                       -- to another partition due to concurrent update
+COMMIT;
+
+-- T2, session A:                         session B, while A sleeps:
+BEGIN;                                    SELECT * FROM q3 WHERE pk = 4 FOR UPDATE;
+WITH d AS (DELETE FROM q3                 -- 0 rows; the next statement finds (4, 'c')
+           WHERE pk = 4 AND tier = 'h'
+           RETURNING pk, data)
+INSERT INTO q3 SELECT pk, 'c', data FROM d;
+SELECT pg_sleep(2);
+COMMIT;
+
+-- Q10: the partitions' indexes are in the default tablespace
+CREATE INDEX q3_data_idx ON q3 ((data->>'v'));
+```
