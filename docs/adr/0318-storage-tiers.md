@@ -237,8 +237,10 @@ ADR records the numbers.
 
 ## Settled questions (2026-11-15)
 
-1. **Gate hardware and margin.** A rented dedicated server with NVMe and HDD; Decision 2
-   needs 2× on p99 at 10 clients against both B and D.
+1. **Gate hardware and margin.** A machine with an SSD and an HDD. A small SSD is enough:
+   B, C and D need only indexes, the hot tier, `pg_wal` and the cache on it (about 20 GB at
+   10 M rows), and A, the all-SSD reference, is run only if it fits. Decision 2 needs 2× on
+   p99 at 10 clients against both B and D.
 2. **The tier column's name.** `tviews_tier`, in pg_tviews' namespace.
 3. **An age condition on `settled`.** None. A row settled a minute ago moves on the next
    pass; a settled row written again stays cold, so an early move costs one batched insert.
