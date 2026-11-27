@@ -888,7 +888,7 @@ definition in `DETAIL` and the fix in `HINT`. Every message is listed in the
 | `25000` | `invalid_transaction_state` | `PREPARE TRANSACTION` of a transaction that refilled a reset UNLOGGED TVIEW, or that changed TVIEW rows while `pg_tviews.publish_changes` is on |
 | `42883` | `undefined_function` | `jsonb_delta` is missing |
 | `22023` | `invalid_parameter_value` | an invalid argument or option; a definition reading a table no cascade reaches, a function that may read tables or the current time, without declaring what to do about it |
-| `21000` | `cardinality_violation` | two rows for one key of a UNION TVIEW (ADR 0216) |
+| `21000` | `cardinality_violation` | two rows for one key: a UNION, or a table joined by a column that is not a key of it (ADR 0216) |
 | `XX000` | `internal_error` | internal failures |
 
 ```sql

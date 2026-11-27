@@ -31,7 +31,7 @@ pub fn derive_parent_chain(
     child_chain: &[PatchEntry],
 ) -> Option<Vec<PatchEntry>> {
     if parent_meta.identity.kind == crate::lineage::IdentityKind::DistinctOn
-        || parent_meta.plan.set_operation
+        || parent_meta.plan.keys_may_repeat
     {
         return None;
     }
@@ -497,13 +497,13 @@ mod tests {
     }
 
     #[test]
-    fn distinct_on_or_set_operation_parent_declines() {
+    fn distinct_on_or_repeating_keys_parent_declines() {
         let mut meta = parent_meta("user", EmbedKind::Nested, &["author"]);
         meta.identity.kind = crate::lineage::IdentityKind::DistinctOn;
         assert!(derive_parent_chain(&meta, "user", &[entry(&[], "b", "x")]).is_none());
 
         let mut meta2 = parent_meta("user", EmbedKind::Nested, &["author"]);
-        meta2.plan.set_operation = true;
+        meta2.plan.keys_may_repeat = true;
         assert!(derive_parent_chain(&meta2, "user", &[entry(&[], "b", "x")]).is_none());
     }
 

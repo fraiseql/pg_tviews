@@ -5,12 +5,14 @@
 -- under the concurrency fuzzer and never reproduced. With pg_tviews.test_diag_21000
 -- the upsert runs in a subtransaction; on 21000 a WARNING DIAG21000 names the keys,
 -- the source's duplicate keys and the conflicting rows, and the error is raised
--- again with its SQLSTATE. pg_tviews.test_duplicate_source forces the error here:
--- every refresh source returns each row twice. Both exist in test-hooks builds only.
+-- again with its SQLSTATE. pg_tviews.test_double_insert forces the error here:
+-- every refresh upsert inserts each row twice in one command, the conflict a key
+-- the source returns twice cannot explain (that one is refused by name first).
+-- Both exist in test-hooks builds only.
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/refresh/regress_diag_21000.sql
 -- expect-output: DIAG21000 tv=public.tv_post
--- expect-output: source_duplicates=[3 x2]
+-- expect-output: source_duplicates=[]
 -- expect-once: DIAG21000
 -- expect-output: diag 21000: PASS
 
@@ -42,7 +44,7 @@ SELECT tviews.pg_tviews_create('tv_post', $$
 -- statement, its SQLSTATE read from psql.
 \set ON_ERROR_STOP off
 -- Without the diagnostic: the forced duplicate fails 21000, logging nothing.
-SET pg_tviews.test_duplicate_source = on;
+SET pg_tviews.test_double_insert = on;
 INSERT INTO tb_post (pk_post, title) VALUES (2, 'b');
 SELECT must(:'LAST_ERROR_SQLSTATE' = '21000', 'a doubled source failed ' || :'LAST_ERROR_SQLSTATE');
 \set LAST_ERROR_SQLSTATE 00000
@@ -53,7 +55,7 @@ SELECT must(:'LAST_ERROR_SQLSTATE' = '21000', 'with the diagnostic, failed ' || 
 \set ON_ERROR_STOP on
 
 -- A refresh that succeeds commits its upsert through the subtransaction.
-RESET pg_tviews.test_duplicate_source;
+RESET pg_tviews.test_double_insert;
 INSERT INTO tb_post (pk_post, title) VALUES (4, 'd');
 SELECT must((SELECT data->>'title' FROM tv_post WHERE pk_post = 4) = 'd',
             'an upsert run under the diagnostic was lost');

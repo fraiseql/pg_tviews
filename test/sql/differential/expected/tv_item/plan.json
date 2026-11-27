@@ -5,6 +5,7 @@
     "column": "pk_item",
     "type": "integer"
   },
+  "keys_may_repeat": true,
   "paths": [
     {
       "entity_name": "item",
@@ -28,7 +29,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

@@ -5,6 +5,7 @@
     "column": "pk_org",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "org",
@@ -42,7 +43,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

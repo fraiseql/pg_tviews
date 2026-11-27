@@ -120,7 +120,7 @@ pub enum TViewError {
     /// The session or transaction is not in a state that allows this.
     WrongState { reason: String },
 
-    /// A UNION TVIEW's backing view returns several rows for one key (ADR 0216).
+    /// A TVIEW's backing view returns several rows for one key (ADR 0216).
     DuplicateKey {
         tview: String,
         key_column: String,
@@ -259,8 +259,10 @@ impl TViewError {
                 Some("Flatten the views the TVIEW reads.".into())
             }
             Self::DuplicateKey { .. } => Some(
-                "Make the UNION branches' keys disjoint (a sign or an offset per branch), or \
-                 keep one row per key with DISTINCT ON over the UNION, ordered by preference."
+                "A key names one row. Aggregate the rows of a table joined by a column that is \
+                 not a key of it (jsonb_agg in a subquery), make UNION branches' keys disjoint \
+                 (a sign or an offset per branch), or keep one row per key with DISTINCT ON, \
+                 ordered by preference."
                     .into(),
             ),
             Self::PrepareRefused {

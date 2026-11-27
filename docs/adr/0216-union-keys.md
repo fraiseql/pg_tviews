@@ -72,3 +72,15 @@ branch), or keep one row per key with `DISTINCT ON` over the UNION, ordered by p
   drift, and it keeps a stored choice that the definition can express.
 - **A per-TVIEW option.** A stored setting for something the definition can say, and a second
   way to say it.
+
+## History
+
+- **0.1.0-beta.42 (#327): every TVIEW whose key may repeat, not only a UNION.** A definition
+  joining a table by a column that is not a key of it (`LEFT JOIN tb_tag t ON t.fk_post =
+  p.pk_post`) returns its key once per joined row. Before, a write patched one of the rows into
+  the TVIEW silently, a recompute failed with PostgreSQL's `ON CONFLICT … a second time`, and a
+  fill or full refresh with `23505`. The plan's `set_operation` became `keys_may_repeat`, set
+  also when the key does not determine the row by the order rule's *at most one row* analysis
+  (`lineage::walk::order::determines_rows`). Such a TVIEW is recomputed, never patched, and
+  refused with `DuplicateKey` on every path. The refresh upsert checks its source for a key
+  returned twice for every TVIEW, so a duplicate is always named (#278).

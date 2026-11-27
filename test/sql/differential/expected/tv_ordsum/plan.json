@@ -5,6 +5,7 @@
     "column": "pk_ordsum",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "ordsum",
@@ -24,7 +25,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

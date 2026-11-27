@@ -5,6 +5,7 @@
     "column": "pk_lastline",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "lastline",
@@ -44,7 +45,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

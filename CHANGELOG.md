@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A definition that returns one key twice is refused on every path** (#327). A table
+  joined by a column that is not a key of it (`LEFT JOIN tb_tag t ON t.fk_post =
+  p.pk_post`) returns the key once per joined row. Before this fix a write stored one of
+  the rows silently, a recompute failed with PostgreSQL's `ON CONFLICT … a second time`,
+  and a fill or full refresh failed with `23505`. Now every path refuses with
+  `DuplicateKey` (`21000`, the key named), as for a UNION (ADR 0216). Such a TVIEW is
+  recomputed, never patched. A definition whose key provably names one row (joins by
+  unique keys, groups, `DISTINCT`) is unchanged.
+- **Every refresh names a key its source returns twice** (#278). The check ADR 0216
+  made for UNION TVIEWs now covers every TVIEW. PostgreSQL's
+  `ON CONFLICT … a second time` from a refresh therefore means a row written twice in one
+  command, never a duplicate in the source.
+
+### Changed
+
+- The stored plan's `set_operation` is now `keys_may_repeat`. A plan stored by an
+  earlier release still reads.
+
 ## [0.1.0-beta.41] - 2026-11-26
 
 ### Security

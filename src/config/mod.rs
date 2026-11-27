@@ -19,7 +19,7 @@
 //! | `pg_tviews.max_queue_size` | int | 1000000 | superuser, hidden | Refresh keys a transaction may queue |
 //! | `pg_tviews.test_skip_ctas_intercept` | bool | false | superuser, hidden | Test builds only (`test-hooks`) |
 //! | `pg_tviews.test_diag_21000` | bool | false | superuser, hidden | Test builds only: log what a 21000 upsert conflicted with (#278) |
-//! | `pg_tviews.test_duplicate_source` | bool | false | superuser, hidden | Test builds only: every refresh source returns each row twice |
+//! | `pg_tviews.test_double_insert` | bool | false | superuser, hidden | Test builds only: every refresh upsert inserts each row twice |
 //! | `pg_tviews.test_ffi_fault` | bool | false | superuser, hidden | Test builds only: the row trigger's datum comparison passes an invalid type length (E1-13) |
 //! | `pg_tviews.auto_rebuild_databases` | string | `*` | postmaster | Databases whose reset UNLOGGED TVIEWs are rebuilt after recovery: `*` every one, a list, or empty for none |
 
@@ -88,7 +88,7 @@ static TEST_SKIP_CTAS_INTERCEPT_GUC: GucSetting<bool> = GucSetting::<bool>::new(
 #[cfg(feature = "test-hooks")]
 static TEST_DIAG_21000_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
-static TEST_DUPLICATE_SOURCE_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+static TEST_DOUBLE_INSERT_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
 static TEST_FFI_FAULT_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
@@ -256,11 +256,11 @@ fn register_diagnostics() {
     );
     #[cfg(feature = "test-hooks")]
     GucRegistry::define_bool_guc(
-        c"pg_tviews.test_duplicate_source",
-        c"TEST ONLY: make every refresh source return each row twice.",
-        c"Forces the 21000 an upsert raises on a key it meets twice, to test \
-          pg_tviews.test_diag_21000. Never enable in production.",
-        &TEST_DUPLICATE_SOURCE_GUC,
+        c"pg_tviews.test_double_insert",
+        c"TEST ONLY: make every refresh upsert insert each row twice.",
+        c"Forces the 21000 an upsert raises on a row it writes twice in one command, \
+          to test pg_tviews.test_diag_21000. Never enable in production.",
+        &TEST_DOUBLE_INSERT_GUC,
         GucContext::Suset,
         GucFlags::NO_SHOW_ALL,
     );
@@ -386,11 +386,11 @@ pub fn test_skip_flush() -> bool {
     TEST_SKIP_FLUSH_GUC.get()
 }
 
-/// TEST ONLY: whether every refresh source returns each row twice.
+/// TEST ONLY: whether every refresh upsert inserts each row twice.
 #[cfg(feature = "test-hooks")]
 #[must_use]
-pub fn test_duplicate_source() -> bool {
-    TEST_DUPLICATE_SOURCE_GUC.get()
+pub fn test_double_insert() -> bool {
+    TEST_DOUBLE_INSERT_GUC.get()
 }
 
 /// TEST ONLY: the mutant `pg_tviews.test_mutant` names, if any.

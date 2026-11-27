@@ -46,8 +46,9 @@ analysers and between the writer and its readers.
 the backing view's query tree and the catalog of the other TVIEWs, and returns:
 
 - **identity**: the output column naming the rows, its type and kind (ADR 0169);
-- **set_operation**: the rows come from UNION/INTERSECT/EXCEPT branches, so they are
-  recomputed, never patched;
+- **keys_may_repeat**: the backing view may return one key twice (its rows come from
+  UNION/INTERSECT/EXCEPT branches, or its key does not determine its row), so they are
+  recomputed, never patched, and a key returned twice is refused (ADR 0216);
 - **outputs**: each output column, its type, and the base column it copies, if any;
 - **data**: the shape of the `data` output, read from its expression tree:
   - *fields*: `jsonb_build_object` keys whose value is a plain column of the table holding the
@@ -172,7 +173,8 @@ what the run-time paths read, not the whole analysis above:
   `mapped`, `propagated`, `all_keys`; the mapping query of a `mapped` table, its
   fan-out patch, the TVIEW it belongs to when it is another TVIEW's table);
 - `paths`: the tables whose changed row holds a key (the row trigger's input);
-- `set_operation`: the rows come from a UNION/INTERSECT/EXCEPT;
+- `keys_may_repeat` (`set_operation` until 0.1.0-beta.41, still read): the backing view may
+  return one key twice;
 - `references` (version 2): the output columns traced to a column of the root table
   that carries a single-column `FOREIGN KEY`, with the referenced table and column, the
   constraint, and whether the column is unique and nullable. They are what a reader

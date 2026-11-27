@@ -5,9 +5,9 @@
     "column": "pk_item",
     "type": "integer"
   },
+  "keys_may_repeat": true,
   "paths": [],
   "references": [],
-  "set_operation": true,
   "tables": [
     {
       "attnums": [

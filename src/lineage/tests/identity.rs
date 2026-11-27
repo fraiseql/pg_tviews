@@ -544,7 +544,7 @@ fn a_function_read_is_all_keys_and_keeps_the_traced_reads() {
             kind: IdentityKind::Pk,
             columns: vec![],
         },
-        set_operation: false,
+        keys_may_repeat: false,
         aggregate_embeds: vec![],
         functions: vec![],
         time_reads: vec![],

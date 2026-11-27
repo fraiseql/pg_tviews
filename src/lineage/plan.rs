@@ -18,10 +18,10 @@ pub const PLAN_VERSION: u32 = 3;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TviewPlan {
     pub version: u32,
-    /// The rows come from the branches of a set operation (UNION, INTERSECT,
-    /// EXCEPT): they are recomputed, never patched.
-    #[serde(default)]
-    pub set_operation: bool,
+    /// The backing view may return one key twice ([`Lineage::keys_may_repeat`]):
+    /// its rows are recomputed, never patched, and a key returned twice is refused.
+    #[serde(default, alias = "set_operation")]
+    pub keys_may_repeat: bool,
     /// The TVIEWs it embeds.
     #[serde(default)]
     pub embeds: Vec<PlanEmbed>,
@@ -230,7 +230,7 @@ pub fn view_key(entity: &str, view_oid: Oid) -> crate::TViewResult<PlanKey> {
 pub fn assemble(entity: &str, lineage: &Lineage, paths: Vec<LocalPath>, key: PlanKey) -> TviewPlan {
     TviewPlan {
         version: PLAN_VERSION,
-        set_operation: lineage.set_operation,
+        keys_may_repeat: lineage.keys_may_repeat,
         embeds: lineage
             .embeds(entity)
             .into_iter()
@@ -322,7 +322,7 @@ fn key_mappings(lineage: &Lineage) -> Vec<KeyMapping> {
 /// row shows its group's winner, a set operation, nor for the virtual generated
 /// columns a trigger sees as NULL.
 fn fanout_patch(lineage: &Lineage, table: &super::TableLineage) -> Option<(String, FanoutPatch)> {
-    if lineage.identity.kind == IdentityKind::DistinctOn || lineage.set_operation {
+    if lineage.identity.kind == IdentityKind::DistinctOn || lineage.keys_may_repeat {
         return None;
     }
     let (Some((own, _)), Some((lookup_col, fields))) = (&table.hop, &table.fanout) else {

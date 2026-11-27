@@ -87,10 +87,10 @@ pub(crate) struct Written {
     pub updated: Vec<i64>,
 }
 
-/// Refuse a UNION TVIEW whose backing view returns several rows for one key
-/// (ADR 0216), among the rows `filter` selects (`$1`… bound to `args`): a key
-/// names one row, and no path picks one of several. Nothing to check for a
-/// TVIEW without a set operation.
+/// Refuse a TVIEW whose backing view returns several rows for one key (ADR 0216),
+/// among the rows `filter` selects (`$1`… bound to `args`): a key names one row,
+/// and no path picks one of several. Nothing to check for a TVIEW whose
+/// definition shows its key cannot repeat.
 ///
 /// # Errors
 /// [`TViewError::DuplicateKey`](crate::TViewError::DuplicateKey) for the first
@@ -101,7 +101,7 @@ pub(crate) fn refuse_duplicate_keys(
     filter: &str,
     args: &[DatumWithOid],
 ) -> crate::TViewResult<()> {
-    if !meta.plan.set_operation {
+    if !meta.plan.keys_may_repeat {
         return Ok(());
     }
     refuse_duplicate_keys_in(
@@ -263,38 +263,34 @@ pub(crate) fn run_counted_upsert(
     let entity = &meta.entity_name;
     let qi_pk = ident::quoted(meta.key_column());
     let qi_key = ident::quoted(&meta.identity.column);
+    // Test builds can make the upsert write each row twice in one command, the
+    // conflict `pg_tviews.test_diag_21000` reports (#278).
     #[cfg(feature = "test-hooks")]
-    let doubled =
-        format!("SELECT * FROM ({source_sql}) a UNION ALL SELECT * FROM ({source_sql}) b");
-    #[cfg(feature = "test-hooks")]
-    let source_sql = if crate::config::test_duplicate_source() {
-        doubled.as_str()
+    let insert_from = if crate::config::test_double_insert() {
+        "(SELECT * FROM src UNION ALL SELECT * FROM src) src"
     } else {
-        source_sql
+        "src"
     };
-    // A UNION view returning several rows for one key is refused (ADR 0216) from
-    // the rows the upsert reads, which then writes none: the view is read once.
-    let (duplicate, unless_duplicate, duplicate_key) = if meta.plan.set_operation {
-        (
-            format!(
-                "dup AS (SELECT {qi_key}::pg_catalog.text AS key FROM src \
-                         GROUP BY {qi_key} HAVING pg_catalog.count(*) > 1 LIMIT 1), "
-            ),
-            "WHERE NOT EXISTS (SELECT FROM dup)",
-            "(SELECT key FROM dup)",
-        )
-    } else {
-        (String::new(), "", "NULL::pg_catalog.text")
-    };
+    #[cfg(not(feature = "test-hooks"))]
+    let insert_from = "src";
+    // A key the view returns twice is refused (ADR 0216) from the rows the upsert
+    // reads, which then writes none: the view is read once. Checked for every
+    // TVIEW, a key that cannot repeat by its definition included: two rows for
+    // one key are always named, never PostgreSQL's ON CONFLICT error.
+    let duplicate = format!(
+        "dup AS (SELECT {qi_key}::pg_catalog.text AS key FROM src \
+                 GROUP BY {qi_key} HAVING pg_catalog.count(*) > 1 LIMIT 1), "
+    );
     let sql = format!(
         "WITH src AS ({source_sql}), {duplicate}\
-         written AS (INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM src {unless_duplicate} \
+         written AS (INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM {insert_from} \
+                     WHERE NOT EXISTS (SELECT FROM dup) \
                      {conflict} RETURNING {qi_pk}::pg_catalog.int8 AS k, {} AS i, {} AS r, \
                                           xmax = 0 AS inserted, \
                                           {qi_key}::pg_catalog.text AS key) \
          SELECT (SELECT array_agg({qi_key}::pg_catalog.text) FROM src), \
                 (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(k, i, inserted, r, key)) \
-                 FROM written), {duplicate_key}",
+                 FROM written), (SELECT key FROM dup)",
         meta.id_text(qi_tv),
         meta.reference_values(qi_tv, old.is_none())
     );
