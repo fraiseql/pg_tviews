@@ -34,6 +34,7 @@ test: two-hop-patch-vs-repoint
 test: two-hop-rename-vs-move-in
 test: two-hop-hidden-repoint
 test: rr-full-refresh-vs-insert
+test: full-refresh-unprivileged-writer
 test: new-row-vs-row-lock
 test: rr-recreated-row
 test: patch-vs-recompute
