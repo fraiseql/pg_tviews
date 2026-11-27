@@ -39,8 +39,16 @@ jobs:
       - name: Build PostgreSQL 18 with assertions (pgrx)
         run: |
           cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
-          cargo pgrx init --pg18 download
-          pgdir="$(find "$HOME/.pgrx" -mindepth 1 -maxdepth 1 -type d -name '18.*' | head -1)/"
+          # The download is retried: postgresql.org sometimes drops the connection.
+          for attempt in 1 2 3; do
+            cargo pgrx init --pg18 download && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 30))
+          done
+          # pgrx names the build it registered; a glob on $HOME/.pgrx also matches
+          # the leftover <version>_unpack directory.
+          pg_config="$(cargo pgrx info pg-config pg18)"
+          pgdir="$(dirname "$(dirname "$(dirname "$pg_config")")")/"
           # dblink and pg_stat_statements are used by the regression suite.
           make -C "${pgdir}contrib" -j"$(nproc)" install >/dev/null
           {
