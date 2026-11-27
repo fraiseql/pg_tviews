@@ -1,0 +1,41 @@
+Parsed test spec with 2 sessions
+
+starting permutation: b_begin b_relabel o_new_tag b_commit
+pg_tviews_create           
+---------------------------
+TVIEW public.tv_tag created
+(1 row)
+
+step b_begin: BEGIN;
+step b_relabel: UPDATE tb_child SET label = label || '!' WHERE pk_child <= 10;
+step o_new_tag: INSERT INTO tb_tag (pk_tag, name) VALUES (2, 't2');
+step b_commit: COMMIT;
+
+starting permutation: b_begin b_relabel o_new_parent b_commit
+pg_tviews_create           
+---------------------------
+TVIEW public.tv_tag created
+(1 row)
+
+step b_begin: BEGIN;
+step b_relabel: UPDATE tb_child SET label = label || '!' WHERE pk_child <= 10;
+step o_new_parent: INSERT INTO tb_parent (pk_parent, name) VALUES (21, 'p21'); <waiting ...>
+step b_commit: COMMIT;
+step o_new_parent: <... completed>
+
+starting permutation: b_begin b_relabel o_rebuild b_commit
+pg_tviews_create           
+---------------------------
+TVIEW public.tv_tag created
+(1 row)
+
+step b_begin: BEGIN;
+step b_relabel: UPDATE tb_child SET label = label || '!' WHERE pk_child <= 10;
+step o_rebuild: SELECT tviews.pg_tviews_refresh('tv_tag'); <waiting ...>
+step b_commit: COMMIT;
+step o_rebuild: <... completed>
+pg_tviews_refresh
+-----------------
+                 
+(1 row)
+

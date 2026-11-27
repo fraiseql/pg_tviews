@@ -751,6 +751,8 @@ pub(crate) fn queue_stats() -> crate::TViewResult<serde_json::Value> {
         "refresh_noop_skipped": stats.refresh_noop_skipped,
         "catalog_lookups": stats.catalog_lookups,
         "plans_prepared": stats.plans_prepared,
+        "kept_plans": crate::utils::spi::kept_plans(),
+        "kept_plan_bytes": crate::utils::spi::kept_plan_bytes(),
         "per_execution_plans": stats.per_execution_plans,
         "propagation_pruned": stats.propagation_pruned,
         "queued": queued,

@@ -140,7 +140,8 @@ item the count of its place's current items), compose the aggregate at read time
 The value locks live in PostgreSQL's lock manager as advisory locks of pg_tviews'
 own: `objsubid` is 21622 for a value (or the key of a row being created) and 21623 for
 a relation's intent and escalated locks, `classid` is the relation, `objid` a hash of
-the value keyed with a secret the server makes at start: no role can tell from it which
+the value (for a relation lock, 0 for the whole relation, 1 for a TVIEW's keys, or the hash
+of the columns whose values it covers) keyed with a secret the server makes at start: no role can tell from it which
 value is locked, and a superuser computes the tag of a value with
 [`pg_tviews_value_lock_tag`](reference/api.md#pg_tviews_value_lock_tag). A registration lock has `objsubid` 21624 and a hash of the entity, keyed with the same server secret, as
 `classid`; a boundary lock has `objsubid` 21625 and the TVIEW as `classid`. `pg_advisory_lock()` uses other `objsubid` values, so it can neither take
@@ -155,10 +156,11 @@ groups by its identity), a `DISTINCT`, a window, the `ORDER BY` of a subquery un
 of those. A definition the analysis cannot follow (a `UNION` that removes duplicates,
 an aggregate compared above its level) counts every column as a link.
 
-Past `pg_tviews.lock_escalation_threshold` values of one relation (64 by default), a
-transaction locks the relation instead of its values, so a bulk write never exhausts
-the shared lock table: one transaction renaming 20,000 users holds a few dozen locks, and
-writes linking rows to any of those users wait for it.
+Past `pg_tviews.lock_escalation_threshold` values of one set of columns of a relation (64
+by default), a transaction locks those columns of the relation instead of their values, so a
+bulk write never exhausts the shared lock table: one transaction renaming 20,000 users holds a
+few dozen locks, and writes linking rows to any of those users wait for it. A refresh that
+looks rows of the relation up by other columns does not wait for it.
 
 A refresh escalates the same way only for a relation the role that called into
 pg_tviews (the writer, not the TVIEW's owner the refresh runs as) may write itself, with
@@ -218,8 +220,8 @@ write's full refresh does, and no reader waits.
 The settings are listed in the [README's Configuration table](../README.md#configuration).
 The ones that bear on concurrent writers:
 
-- `pg_tviews.lock_escalation_threshold` (superuser): value locks per relation before a transaction
-  locks the relation (minimum 0, which always locks relations);
+- `pg_tviews.lock_escalation_threshold` (superuser): value locks per set of columns of a relation
+  before a transaction locks those columns of the relation (minimum 0, which always does);
 - `pg_tviews.max_queue_size` (superuser, hidden): refresh keys one transaction may queue
   before it fails;
 - `pg_tviews.direct_patch_enabled` (superuser, hidden): the direct-patch fast path (on

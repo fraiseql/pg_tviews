@@ -4,9 +4,9 @@ starting permutation: w_begin w_two w_held w_rollback w_held o_place1 w_four w_h
 step w_begin: BEGIN; SAVEPOINT s;
 step w_two: UPDATE tb_item SET deleted_at = now() WHERE pk_item IN (1, 3);
 step w_held: SELECT held();
-held                    
-------------------------
-{relation:ExclusiveLock}
+held                                              
+--------------------------------------------------
+{relation:ExclusiveLock,relation:RowExclusiveLock}
 (1 row)
 
 step w_rollback: ROLLBACK TO SAVEPOINT s;
@@ -19,9 +19,9 @@ held
 step o_place1: UPDATE tb_item SET deleted_at = now() WHERE pk_item = 2;
 step w_four: UPDATE tb_item SET deleted_at = now() WHERE pk_item = 4;
 step w_held: SELECT held();
-held                                           
------------------------------------------------
-{relation:RowExclusiveLock,value:ExclusiveLock}
+held                                                                     
+-------------------------------------------------------------------------
+{relation:RowExclusiveLock,relation:RowExclusiveLock,value:ExclusiveLock}
 (1 row)
 
 step w_commit: COMMIT;

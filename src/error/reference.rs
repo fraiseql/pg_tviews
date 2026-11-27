@@ -170,7 +170,8 @@ const RAISED_ELSEWHERE: &[(&str, PgSqlErrorCode, &str)] = &[
         PgSqlErrorCode::ERRCODE_CARDINALITY_VIOLATION,
         "PostgreSQL's `ON CONFLICT DO UPDATE command cannot affect row a second time` from a \
          refresh's upsert: seen once under the concurrency fuzzer, never reproduced (#278). \
-         Retry the transaction, and report it: test builds log what conflicted \
+         A key the source returns twice is reported as `DuplicateKey` instead, so this message \
+         means a row written twice in one command. Retry the transaction, and report it: test builds log what conflicted \
          (`pg_tviews.test_diag_21000`).",
     ),
     (
