@@ -25,6 +25,7 @@ test: partition-drop-vs-subpartition-write
 test: crossed-value-writes
 test: crossed-value-writes-after-rollback
 test: rr-crossed-value-writes
+test: crossed-numeric-link
 test: embed-patch-vs-repoint
 test: serializable-vs-read-committed
 test: partition-truncate-vs-write
@@ -47,6 +48,7 @@ test: created-row-vs-lock-pass
 test: rr-created-row-vs-lock-pass
 test: lock-pass-order
 test: savepoint-after-escalation
+test: escalation-other-column
 test: prepared-holds-value-locks
 test: mixed-plan-versions
 test: deferred-mutations
