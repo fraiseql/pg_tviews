@@ -125,6 +125,24 @@ ALTER SYSTEM SET wal_buffers = '16MB';
 ALTER SYSTEM SET effective_cache_size = '6GB';
 ```
 
+#### Kept plans per backend
+
+Each backend keeps the plans of the statements it ran for the TVIEWs it wrote. Measured
+on PostgreSQL 18 (`test/bench/kept_plans/measure.sh`), an insert, an update and a delete in
+each of N single-table TVIEWs keep about 4 plans per TVIEW, 39 kB each on average:
+
+| TVIEWs written by one backend | Kept plans | Counted (`kept_plan_bytes`) | Plan memory |
+|---|---|---|---|
+| 100 | 405 | 12.2 MB | 15.6 MB |
+| 300 | 1,205 | 36.2 MB | 46.2 MB |
+| 1,000 | 2,127 of 4,005 (budget reached) | 64.0 MB | 81.6 MB (153.6 MB unbounded) |
+
+A backend's kept plans are counted at preparation, at most 64 MB; the generic plans PostgreSQL
+caches for them later add about a quarter. Past the budget, the least recently used are freed
+and prepared again at their next use. `pg_tviews_show_queue()` reports `kept_plans` and
+`kept_plan_bytes`, and `plans_prepared` rises when freed plans are prepared again. Plan for
+about 80 MB per connection in the worst case, less when the backends write fewer TVIEWs.
+
 ### CPU Configuration
 
 Optimize for concurrent workloads:

@@ -14,6 +14,8 @@
 //! in it. The callbacks only touch a `Cell`: they can run in the middle of a
 //! catalog access, so they must neither take a lock nor call SPI.
 
+pub mod lru;
+
 use pgrx::pg_sys::{self, Oid};
 use pgrx::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -106,6 +108,80 @@ impl<K: Eq + Hash, V: Clone> Memo<K, V> {
             let keep = self.keep;
             self.map.borrow_mut().retain(|k, _| keep(k));
             self.epoch.set(epoch);
+        }
+    }
+}
+
+/// A [`Memo`] bounded by the bytes its values take instead of a count: past
+/// its budget the least recently used entries are dropped (after its borrow
+/// ends, so a value's `Drop` may use the backend freely).
+pub struct SizedMemo<K, V> {
+    lru: RefCell<lru::SizedLru<K, V>>,
+    epoch: Cell<u64>,
+    keep: fn(&K) -> bool,
+}
+
+impl<K: Eq + Hash + Clone, V: Clone> SizedMemo<K, V> {
+    /// A memo holding at most `budget` bytes, whose entries `keep` keeps outlive
+    /// an invalidation.
+    #[must_use]
+    pub fn keeping(budget: usize, keep: fn(&K) -> bool) -> Self {
+        Self {
+            lru: RefCell::new(lru::SizedLru::new(budget)),
+            epoch: Cell::new(EPOCH.with(Cell::get)),
+            keep,
+        }
+    }
+
+    /// The value for `key`, now the most recently used, after any pending
+    /// invalidation.
+    pub fn get(&self, key: &K) -> Option<V> {
+        self.sync();
+        self.lru.borrow_mut().get(key)
+    }
+
+    /// Remember `value` for `key`, taking `bytes`, within `budget`: unless an
+    /// invalidation arrived since the lookup that missed it (but a key the memo
+    /// keeps across invalidations).
+    pub fn insert(&self, key: K, value: V, bytes: usize, budget: usize) {
+        let read_in = self.epoch.get();
+        self.sync();
+        if self.epoch.get() != read_in && !(self.keep)(&key) {
+            return;
+        }
+        let evicted = {
+            let mut lru = self.lru.borrow_mut();
+            lru.set_budget(budget);
+            lru.insert(key, value, bytes)
+        };
+        drop(evicted);
+    }
+
+    /// Record that `key`'s value now takes `bytes`.
+    pub fn resize(&self, key: &K, bytes: usize) {
+        let evicted = self.lru.borrow_mut().resize(key, bytes);
+        drop(evicted);
+    }
+
+    /// How many entries it holds.
+    pub fn count(&self) -> usize {
+        self.lru.borrow().count()
+    }
+
+    /// The bytes its entries take.
+    pub fn total(&self) -> usize {
+        self.lru.borrow().total()
+    }
+
+    /// Forget what was read before the last invalidation.
+    fn sync(&self) {
+        sync_generation();
+        let epoch = EPOCH.with(Cell::get);
+        if self.epoch.get() != epoch {
+            let keep = self.keep;
+            let gone = self.lru.borrow_mut().retain(keep);
+            self.epoch.set(epoch);
+            drop(gone);
         }
     }
 }

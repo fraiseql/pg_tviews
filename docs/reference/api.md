@@ -711,7 +711,8 @@ key.
 | `view_recomputes` | rows recomputed from the backing view |
 | `refresh_noop_skipped` | recomputed rows not rewritten because their content was unchanged |
 | `catalog_lookups` | catalog reads by writes (TVIEWs' catalog rows, mapping-query names, columns, keys); none on a warm write |
-| `plans_prepared` | statements the backend prepared and kept: refresh statements and catalog reads, each once per backend |
+| `plans_prepared` | statements the backend prepared and kept: refresh statements and catalog reads, each once per backend, again after its plan was freed for the budget |
+| `kept_plans`, `kept_plan_bytes` | the plans the backend keeps now and the memory they took when prepared: at most 64 MB, the least recently used freed first |
 | `per_execution_plans` | lookups planned at their execution: those by more than 128 keys, and statements compared with the latest snapshot without a kept plan ([how statements are planned](../benchmarks/write-path.md#how-pg_tviews-plans-its-statements)) |
 | `propagation_pruned` | cascades skipped because the changed columns are not read by the parent |
 | `value_locks`, `value_lock_escalations` | value and key locks this transaction took, and relations it locked in place of their values ([Concurrency](../concurrency.md)) |

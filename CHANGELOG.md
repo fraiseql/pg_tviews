@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows up by. Escalation now locks one set of columns. A refresh by another column goes on;
   a full refresh still waits. In `pg_locks`, a relation lock's `objid` is 0 for the whole
   relation, 1 for a TVIEW's keys, or the keyed hash of a column set (ADR 0207).
+- **A backend's kept plans are bounded by memory** (#300). They were bounded by count
+  (10,000 per cache) and cleared whole past it: a backend writing 1,000 TVIEWs kept about
+  150 MB of plans. They now take at most 64 MB as measured when prepared (about 80 MB with
+  the generic plans PostgreSQL adds), the least recently used freed first and prepared
+  again at their next use. `pg_tviews_show_queue()` reports `kept_plans` and
+  `kept_plan_bytes`. Expected memory per backend:
+  `docs/operations/performance-tuning.md#kept-plans-per-backend`.
 - The stored plan's `set_operation` is now `keys_may_repeat`. A plan stored by an
   earlier release still reads.
 
