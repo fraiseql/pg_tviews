@@ -209,8 +209,12 @@ The tag is `LOCKTAG_ADVISORY` with a field PostgreSQL's own advisory functions n
   equal values with different text forms (`5` and `5.00`, `Ann` and `ann` under a
   case-insensitive collation) take the same lock on both sides;
 - `field4` = `0x5476` for value locks, `0x5477` for relation (intent and escalated) locks,
-  whose `field3` is 0 for the values of the relation and 1 for the keys of a TVIEW's rows
-  being created.
+  whose `field3` is 0 for the relation as a whole, 1 for the keys of a TVIEW's rows being
+  created, and, with its high bit set, the keyed hash of a lock target's columns for the
+  values of those columns. A lock in a column set also takes the whole relation's intent, in
+  the same side's mode, so a lock on all of the relation (a full refresh, a read set with no
+  column) still conflicts with every value lock. An escalation locks its column set: it stops
+  the transactions locking values of those columns, not those looking rows up by another.
 
 `pg_advisory_lock()` uses `field4` 1 and 2, so a user can neither take nor block these locks. A
 hash collision gives an extra wait, never a missed conflict.
@@ -363,3 +367,11 @@ recomputed instead of patching (the concurrent fuzzer's `values` kind with the d
 off: 37 of 79 transactions; also writes of a `numeric`, floating-point or `jsonb` column, which
 no patch copies). The delta trigger now ignores a statement whose transition table is empty
 (`regress_recompute_upsert_no_link`).
+
+**0.1.0-beta.42 (#294): escalation per column set.** A bulk write through an embedded TVIEW
+escalated its value locks on the TVIEW's table to the relation tag, and every refresh looking
+rows of that table up then waited, whatever column it looked them up by. The relation tag now
+has one space per lock target (its columns' keyed hash in `field3`, high bit set), plus the whole
+relation's space (`field3` 0), whose intent every column-set lock also takes. A refresh by
+another column goes on; one by the escalated column, and a full refresh, still wait
+(`escalation-other-column`).

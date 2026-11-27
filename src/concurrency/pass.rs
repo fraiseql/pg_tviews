@@ -70,14 +70,16 @@ pub(super) enum Op {
 }
 
 impl Op {
-    /// Where the lock comes in the pass: by relation, then space, the
-    /// relation's own lock before its values, then by value.
-    const fn order(&self) -> (u32, Space, u8, u32) {
+    /// Where the lock comes in the pass: by relation, every relation lock of it
+    /// (by space) before any of its values, then the values by hash. A value's
+    /// tag does not name its space: two passes take one relation's values in
+    /// one order, whatever column sets they come from.
+    const fn order(&self) -> (u32, u8, Space, u32) {
         match *self {
-            Self::Relation { relid, space, mode } => (relid, space, 0, mode as u32),
+            Self::Relation { relid, space, mode } => (relid, 0, space, mode as u32),
             Self::Value {
                 relid, space, hash, ..
-            } => (relid, space, 1, hash),
+            } => (relid, 1, space.value_order(), hash),
         }
     }
 }
@@ -181,11 +183,16 @@ pub(super) fn plan(
     may_lock_whole: &dyn Fn(u32) -> bool,
     key: &super::key::Key,
 ) -> Result<(Vec<Op>, usize), TooManyLinks> {
-    // The values asked for, per relation, space and side, writers first.
+    // The values asked for, per relation, space and side, writers first. Values
+    // live in their columns' space: an escalation covers those columns only.
     let mut asked: BTreeMap<(u32, Space, Side), BTreeSet<u32>> = BTreeMap::new();
     for (space, target, side, values) in &pass.values {
+        let space = match space {
+            Space::Values => super::columns_space(key, &target.attnums),
+            other => *other,
+        };
         asked
-            .entry((target.relid, *space, *side))
+            .entry((target.relid, space, *side))
             .or_default()
             .extend(values.iter().map(|v| value_hash(key, &target.attnums, v)));
     }
@@ -205,10 +212,7 @@ pub(super) fn plan(
                         .get(&(relid, space, Side::Writer))
                         .is_some_and(|w| w.contains(&hash))))
     };
-    let escalated = |relid, space, side| {
-        registry.escalated(relid, space, side)
-            || (side == Side::Refresh && registry.escalated(relid, space, Side::Writer))
-    };
+    let escalated = |relid, space: Space, side| held_escalated(registry, relid, space, side);
     let mut wants: BTreeMap<(u32, Space), Wants> = BTreeMap::new();
     let mut ops = Vec::new();
     for &(relid, space, side) in &pass.relations {
@@ -263,14 +267,45 @@ pub(super) fn plan(
             side,
         }));
     }
-    // A relation escalated for a side takes none of that side's values.
+    // A lock in a column set takes the whole relation's intent too, so that a
+    // lock on all of it waits for it.
+    // A refresh covered by the writer's escalation of the set needs none; a
+    // writer's intent on the relation covers a refresh's.
+    let wholes: Vec<(u32, Space, bool, bool)> = wants
+        .iter()
+        .filter_map(|(&(relid, space), w)| {
+            space.whole().map(|whole| {
+                let writer = w.writer > Want::Nothing;
+                let refresh = w.refresh > Want::Nothing && w.writer < Want::Escalated;
+                (relid, whole, writer, refresh)
+            })
+        })
+        .collect();
+    for (relid, whole, writer, refresh) in wholes {
+        let entry = wants.entry((relid, whole)).or_default();
+        if writer {
+            entry.raise(Side::Writer, Want::Intent);
+        }
+        if refresh {
+            entry.raise(Side::Refresh, Want::Intent);
+        }
+        if entry.writer >= Want::Intent && entry.refresh == Want::Intent {
+            entry.refresh = Want::Nothing;
+        }
+    }
+    // A space escalated for a side, or its relation as a whole, takes none of
+    // that side's values.
+    let covered = |w: &Wants, side| match side {
+        Side::Writer => w.writer == Want::Escalated,
+        Side::Refresh => w.refresh == Want::Escalated || w.writer == Want::Escalated,
+    };
     ops.retain(|op| match *op {
         Op::Value {
             relid, space, side, ..
-        } => wants.get(&(relid, space)).is_none_or(|w| match side {
-            Side::Writer => w.writer < Want::Escalated,
-            Side::Refresh => w.refresh < Want::Escalated && w.writer < Want::Escalated,
-        }),
+        } => {
+            let escalated_in = |space| wants.get(&(relid, space)).is_some_and(|w| covered(w, side));
+            !escalated_in(space) && !space.whole().is_some_and(escalated_in)
+        }
         Op::Relation { .. } => true,
     });
     ops.extend(relation_ops(&wants, registry));
@@ -278,12 +313,19 @@ pub(super) fn plan(
     Ok((ops, escalations))
 }
 
-/// The relation locks `wants` asks for that `registry` doesn't hold.
-fn relation_ops(wants: &BTreeMap<(u32, Space), Wants>, registry: &Registry) -> Vec<Op> {
-    let escalated = |relid, space, side| {
+/// Whether `registry` holds `space` of `relid` escalated for `side`, or the
+/// relation as a whole: a writer's escalation covers a refresh's.
+fn held_escalated(registry: &Registry, relid: u32, space: Space, side: Side) -> bool {
+    let in_space = |space| {
         registry.escalated(relid, space, side)
             || (side == Side::Refresh && registry.escalated(relid, space, Side::Writer))
     };
+    in_space(space) || space.whole().is_some_and(in_space)
+}
+
+/// The relation locks `wants` asks for that `registry` doesn't hold.
+fn relation_ops(wants: &BTreeMap<(u32, Space), Wants>, registry: &Registry) -> Vec<Op> {
+    let escalated = |relid, space: Space, side| held_escalated(registry, relid, space, side);
     let mut ops = Vec::new();
     for (&(relid, space), w) in wants {
         let holds = |lock| registry.holds(&lock);
@@ -348,9 +390,20 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(order, sorted);
-        assert!(matches!(ops[0], Op::Relation { relid: 10, .. }));
-        assert!(matches!(ops[2], Op::Relation { relid: 20, .. }));
-        assert_eq!(ops.len(), 5);
+        // Per relation: the whole relation's intent, the column set's, the values.
+        let columns = crate::concurrency::columns_space(&TEST_KEY, &[1]);
+        let relation = |relid, space, mode| Op::Relation { relid, space, mode };
+        assert_eq!(
+            ops[0],
+            relation(10, Space::Values, RelationMode::WriterIntent)
+        );
+        assert_eq!(ops[1], relation(10, columns, RelationMode::WriterIntent));
+        assert_eq!(
+            ops[3],
+            relation(20, Space::Values, RelationMode::RefreshIntent)
+        );
+        assert_eq!(ops[4], relation(20, columns, RelationMode::RefreshIntent));
+        assert_eq!(ops.len(), 7);
     }
 
     #[test]
@@ -428,12 +481,19 @@ mod tests {
             plan(&pass, &Registry::default(), 1, &|_| true, &TEST_KEY).unwrap();
         assert_eq!(escalations, 1);
         assert_eq!(
-            ops.first(),
-            Some(&Op::Relation {
-                relid: 10,
-                space: Space::Values,
-                mode: RelationMode::WriterIntentRefreshEscalated,
-            })
+            ops[..2],
+            [
+                Op::Relation {
+                    relid: 10,
+                    space: Space::Values,
+                    mode: RelationMode::WriterIntent,
+                },
+                Op::Relation {
+                    relid: 10,
+                    space: crate::concurrency::columns_space(&TEST_KEY, &[1]),
+                    mode: RelationMode::WriterIntentRefreshEscalated,
+                },
+            ]
         );
         assert!(ops.iter().all(|op| !matches!(
             op,
@@ -452,25 +512,84 @@ mod tests {
         let (ops, _) = plan(&pass, &Registry::default(), 1, &|_| true, &TEST_KEY).unwrap();
         assert_eq!(
             ops,
-            vec![Op::Relation {
-                relid: 10,
-                space: Space::Values,
-                mode: RelationMode::WriterEscalated,
-            }]
+            vec![
+                Op::Relation {
+                    relid: 10,
+                    space: Space::Values,
+                    mode: RelationMode::WriterIntent,
+                },
+                Op::Relation {
+                    relid: 10,
+                    space: crate::concurrency::columns_space(&TEST_KEY, &[1]),
+                    mode: RelationMode::WriterEscalated,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_escalation_covers_its_columns_only() {
+        let by = |attnum| LockTarget {
+            relid: 10,
+            attnums: vec![attnum],
+        };
+        let mut registry = Registry::default();
+        let mut first = Pass::default();
+        first.values(&by(1), Side::Writer, &strings(&["a", "b"]));
+        let (ops, escalations) = plan(&first, &registry, 1, &|_| true, &TEST_KEY).unwrap();
+        assert_eq!(escalations, 1);
+        for op in ops {
+            if let Op::Relation { relid, space, mode } = op {
+                for held in mode.held(relid, space) {
+                    registry.record(held);
+                }
+            }
+        }
+        // A refresh by another column locks its value; by the same one, nothing.
+        let mut other = Pass::default();
+        other.values(&by(2), Side::Refresh, &strings(&["x"]));
+        let (ops, _) = plan(&other, &registry, 64, &|_| true, &TEST_KEY).unwrap();
+        assert!(ops.iter().any(|op| matches!(op, Op::Value { .. })));
+        let mut same = Pass::default();
+        same.values(&by(1), Side::Refresh, &strings(&["c"]));
+        assert!(
+            plan(&same, &registry, 64, &|_| true, &TEST_KEY)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_whole_relation_lock_covers_every_column() {
+        let mut registry = Registry::default();
+        for held in RelationMode::WriterEscalated.held(10, Space::Values) {
+            registry.record(held);
+        }
+        let mut pass = Pass::default();
+        pass.values(&target(10), Side::Writer, &strings(&["a"]));
+        pass.values(&target(10), Side::Refresh, &strings(&["b"]));
+        let (ops, _) = plan(&pass, &registry, 64, &|_| true, &TEST_KEY).unwrap();
+        assert!(
+            ops.iter().all(|op| !matches!(op, Op::Value { .. })),
+            "{ops:?}"
         );
     }
 
     #[test]
     fn held_locks_are_not_taken_again() {
+        let columns = crate::concurrency::columns_space(&TEST_KEY, &[1]);
         let mut registry = Registry::default();
-        registry.record(Held::Intent {
-            relid: 10,
-            space: Space::Values,
-            side: Side::Writer,
-        });
+        for space in [Space::Values, columns] {
+            registry.record(Held::Intent {
+                relid: 10,
+                space,
+                side: Side::Writer,
+            });
+        }
         registry.record(Held::Value {
             relid: 10,
-            space: Space::Values,
+            space: columns,
             side: Side::Writer,
             hash: value_hash(&TEST_KEY, &[1], "a"),
         });

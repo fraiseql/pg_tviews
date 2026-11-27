@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A bulk write delays only the refreshes that look its rows up by the same columns**
+  (#294). Past `pg_tviews.lock_escalation_threshold` values, a transaction locked the
+  whole relation, so every refresh reading that table waited, whatever column it looked
+  rows up by. Escalation now locks one set of columns. A refresh by another column goes on;
+  a full refresh still waits. In `pg_locks`, a relation lock's `objid` is 0 for the whole
+  relation, 1 for a TVIEW's keys, or the keyed hash of a column set (ADR 0207).
 - The stored plan's `set_operation` is now `keys_may_repeat`. A plan stored by an
   earlier release still reads.
 

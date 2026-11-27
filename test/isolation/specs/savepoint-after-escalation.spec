@@ -5,10 +5,11 @@
 # link, so the writer locks its place's value on tb_item.
 #
 # The writer soft-deletes items of two places (escalated past a threshold of
-# one: tb_item locked whole) and rolls the statement back: it holds nothing. A
+# one: tb_item's place values locked whole, with the relation's intent) and
+# rolls the statement back: it holds nothing. A
 # concurrent soft-delete in place 1 goes through at once (no lock leaked). The
-# writer then soft-deletes an item of place 2 and holds that value and the
-# relation's intent again: taken, not skipped as covered by the rolled-back
+# writer then soft-deletes an item of place 2 and holds that value and its
+# intents (the place column set's and the relation's) again: taken, not skipped as covered by the rolled-back
 # relation lock. Both commit and tv_item is fresh.
 
 setup

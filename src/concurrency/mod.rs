@@ -45,14 +45,24 @@ pub enum Side {
     Writer,
 }
 
-/// Where in a relation a lock lives: the values of its columns, or (a TVIEW's
-/// table) the keys of rows being created. Each has its own intent and
+/// Where in a relation a lock lives. Each space has its own intent and
 /// escalated locks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Space {
+    /// The relation as a whole: a lock on all of it (a full refresh, a read set
+    /// without a column), and the intent every lock in [`Space::Columns`] takes
+    /// with its own, so that the two conflict.
     Values,
+    /// A TVIEW's table: the keys of rows being created.
     Keys,
+    /// The values of one lock target's columns, by the keyed hash of their
+    /// attnums ([`columns_space`]): an escalation stops only the transactions
+    /// locking values of the same columns.
+    Columns(u32),
 }
+
+/// The bit set in a [`Space::Columns`] tag's `field3`, apart from 0 and 1.
+const COLUMNS_BIT: u32 = 0x8000_0000;
 
 impl Space {
     /// `field3` of the space's relation tag.
@@ -60,8 +70,34 @@ impl Space {
         match self {
             Self::Values => 0,
             Self::Keys => 1,
+            Self::Columns(hash) => hash | COLUMNS_BIT,
         }
     }
+
+    /// Where a value of this space comes among a relation's values: the column
+    /// sets share one value tag space, the keys have their own.
+    pub(super) const fn value_order(self) -> Self {
+        match self {
+            Self::Keys => Self::Keys,
+            Self::Values | Self::Columns(_) => Self::Values,
+        }
+    }
+
+    /// The space a lock in this one also takes an intent in: the whole
+    /// relation's, for a column set.
+    pub(super) const fn whole(self) -> Option<Self> {
+        match self {
+            Self::Columns(_) => Some(Self::Values),
+            Self::Values | Self::Keys => None,
+        }
+    }
+}
+
+/// The space of the values of `attnums`, keyed with the server's `key` as value
+/// tags are.
+#[must_use]
+pub fn columns_space(key: &key::Key, attnums: &[i16]) -> Space {
+    Space::Columns(value_hash(key, attnums, ""))
 }
 
 /// The columns of a relation whose values are locked: one value per row, the
@@ -727,6 +763,13 @@ mod tests {
         assert_eq!(relation.locktag_field4, 0x5477);
         assert_eq!(relation.locktag_field3, 0);
         assert_eq!(relation_tag(5, 16_384, Space::Keys).locktag_field3, 1);
+        for hash in [0, 1, 7, u32::MAX] {
+            let columns = relation_tag(5, 16_384, Space::Columns(hash)).locktag_field3;
+            assert!(
+                columns > 1,
+                "a column set's tag is apart from the whole and key tags"
+            );
+        }
         let registration = registration_tag(5, 99);
         assert_eq!(registration.locktag_field4, 0x5478);
         assert_eq!(
