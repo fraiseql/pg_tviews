@@ -595,8 +595,8 @@ One row per check. `status` is `OK`, `WARNING` or `ERROR`; `severity` is `info`,
 `warning` or `error`; `component` is one of `extension`, `catalog`, `metadata`,
 `plans` (stored plans that do not decode), `columns` (column numbers a plan holds that
 no longer match the table), `seq_scans`, `contents`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `tv_writers`, `tv_triggers`, `change_feed`, `time_handoff`,
-`reregister` (TVIEWs marked `needs_reregister`), `triggers` and `tviews`. A check that cannot run is
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`,
+`time_handoff`, `reregister` (TVIEWs marked `needs_reregister`), `triggers` and `tviews`. A check that cannot run is
 an `ERROR` row.
 
 `function_paths` is an `ERROR` listing the functions a TVIEW's refresh runs (those its
@@ -608,6 +608,12 @@ before the rule stays, and is reported here and warned about whenever it is re-d
 `frame_settings` lists, per TVIEW, the custom settings its definition reads by name and the
 value its refreshes read (its `settings` option's, else the server's, the database's or `ALTER
 ROLE ALL`'s), never a session's; a `WARNING` when one is unset there.
+
+`full_refresh_routes` lists, per TVIEW a write refreshes in full (a table no cascade reaches,
+under the `full_refresh` policy), the relations that refresh locks as a whole: the tables it
+joins and the TVIEWs it embeds. A write by a role other than the owner that may not write
+(`INSERT` or `UPDATE`) each of them is refused with `42501` before any lock is taken, since the
+lock would block that relation's writers to the end of the writer's transaction.
 
 `tv_writers` is a `WARNING` listing, per TVIEW table, each role other than its owner
 granted `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on it (`PUBLIC` included). pg_tviews is a

@@ -28,7 +28,7 @@ WHERE severity <> 'info';
 
 `severity` is `info`, `warning` or `error`. The components are `extension`, `catalog`,
 `metadata`, `plans`, `columns`, `seq_scans`, `contents`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `tv_writers`, `tv_triggers`, `change_feed`, `time_handoff`,
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`, `time_handoff`,
 `reregister`, `triggers` and `tviews`. `contents` warns about TVIEWs that are empty while their
 definition yields rows, and lists the TVIEWs it could not check: it is `OK` only when it
 checked every TVIEW. `function_paths` is an error naming each function a refresh runs
@@ -38,6 +38,9 @@ longer read what it reads, with the role and the privilege. `frame_settings` lis
 custom settings each TVIEW's definition reads by name (`current_setting('app.locale', true)`)
 with the value its refreshes read, and warns about one unset there: a per-request setting,
 which no refresh sees ([owner frame](../reference/owner-frame.md#custom-settings)).
+`full_refresh_routes` lists the TVIEWs a write refreshes in full (a table no cascade reaches,
+under the `full_refresh` policy) with the relations that refresh locks as a whole. A writer
+other than the owner needs `INSERT` or `UPDATE` on each, or its write is refused (`42501`).
 `tv_writers` warns about each role other than its owner granted `INSERT`, `UPDATE`,
 `DELETE` or `TRUNCATE` on a TVIEW table: pg_tviews is its only writer. `tv_triggers` warns
 about each user trigger or rule on a TVIEW table: it changes what pg_tviews writes there, so

@@ -169,9 +169,12 @@ fails with `54000` ("too many rows linked in one statement"), naming no relation
 write's own locks on the values it changed escalate without this check: the writer may
 write those rows, but they include the keys of embedded TVIEW rows its flush changed, so
 a bulk write can lock a whole TVIEW table that other TVIEWs read. A full refresh
-(`TRUNCATE` of a base table, the catch-up after `pg_tviews_resume_triggers()`) locks
-every relation its TVIEW reads, whatever the caller may write. Both hold until the
-transaction ends.
+caused by a write (`TRUNCATE` of a base table, a table under the `full_refresh` policy, the
+catch-up after `pg_tviews_resume_triggers()`) locks every relation its TVIEW reads, so it
+follows the same rule: a role without the privileges of the TVIEW's owner must be able to
+write each of them, or its statement is refused with `42501` before any lock is taken, naming
+the relation. The health check's `full_refresh_routes` lists the relations per TVIEW. Both
+hold until the transaction ends.
 
 ```sql
 -- Who waits for whom

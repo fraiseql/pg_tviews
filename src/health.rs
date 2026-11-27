@@ -51,6 +51,7 @@ pub(crate) fn health_check() -> Vec<(String, String, String, String)> {
             owner_reads_check(),
             tv_policies_check(),
             frame_settings_check(),
+            full_refresh_routes_check(),
             tv_writers_check(),
             tv_triggers_check(),
             change_feed_check(),
@@ -549,6 +550,53 @@ fn frame_settings_check() -> Check {
                 sample(&unset)
             ),
         )
+    }
+}
+
+/// TVIEWs a write refreshes in full (a table no cascade reaches, under the
+/// `full_refresh` policy), each with the relations that refresh locks as a
+/// whole: a writer other than the owner needs INSERT or UPDATE on each, or its
+/// write is refused (42501).
+fn full_refresh_routes_check() -> Check {
+    const COMPONENT: &str = "full_refresh_routes";
+    let routes = crate::catalog::TviewMeta::load_all().and_then(|metas| {
+        let mut routes = Vec::new();
+        for meta in &metas {
+            let routed = meta.plan.tables.iter().any(|m| {
+                m.kind == crate::lineage::MappingKind::AllKeys
+                    && meta.policy_for(pgrx::pg_sys::Oid::from(m.relid))
+                        == crate::config::UncascadedPolicy::FullRefresh
+            });
+            if !routed {
+                continue;
+            }
+            let relations = crate::concurrency::reads::whole_read_set(meta)?
+                .into_iter()
+                .map(|relid| {
+                    crate::utils::qualified_relname_from_oid(pgrx::pg_sys::Oid::from(relid))
+                })
+                .collect::<crate::TViewResult<Vec<_>>>()?;
+            if !relations.is_empty() {
+                routes.push(format!(
+                    "tv_{} locks {}",
+                    meta.entity_name,
+                    relations.join(", ")
+                ));
+            }
+        }
+        Ok(routes)
+    });
+    match routes {
+        Err(e) => error(COMPONENT, format!("could not be checked: {e}")),
+        Ok(routes) if routes.is_empty() => ok(COMPONENT, "No write refreshes a TVIEW in full"),
+        Ok(routes) => ok(
+            COMPONENT,
+            format!(
+                "{}: a write refreshing it in full locks each as a whole, and is refused \
+                 (42501) to a writer other than the owner that may not write each",
+                sample(&routes)
+            ),
+        ),
     }
 }
 
