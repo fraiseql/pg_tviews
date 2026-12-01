@@ -284,6 +284,65 @@ are mostly active while young, which keeps their pages together.
 What could prove this wrong: an HDD that handles concurrent requests worse than assumed, pg_tviews
 writes that also dirty base tables on the same disk, or long-lived active entities.
 
+### Results (2026-11-30 and 2026-12-01)
+
+Hardware: an i7-4770K with 16 GB of RAM, a Samsung 840 Pro 256 GB SATA SSD (no power-loss
+protection) standing in for NVMe, and a WD Red 3 TB HDD at 5,400 rpm. PostgreSQL 18 limited
+to 6 GB (`shared_buffers` 2 GB). The rows are ~8 kB each (one per page, 76 GB per setup).
+D's `lvmcache`: 7.6 GB of SSD in front of 100 GB of HDD, `smq`, writeback, 64 kB chunks.
+Indexes are on the SSD in B, C and D. One run per setup and client count.
+
+**Recent activity** (2026-11-30), 10 clients, p50 / p99 in ms:
+
+| | A | B | C | D |
+|---|---|---|---|---|
+| `read_active` | 0.15 / 6.6 | 0.17 / 163 | 0.18 / 45 | 0.15 / 40 |
+| `read_settled` | 2.7 / 15 | 54 / 397 | 36 / 1,210 | 36 / 198 |
+| `write_active` | 7.8 / 21 | 5.2 / 171 | 2.9 / 51 | 3.3 / 44 |
+| bulk 10k (s) | 1.7 | 16.2 | 3.3 | 1.9 |
+| transactions/s | 4,143 | 390 | 945 | 1,388 |
+
+C does not beat D: **fails**. D and C were each vacuumed by autovacuum during their own
+runs, which may make both slightly pessimistic.
+
+**Scattered activity**, clean rerun (2026-12-01, after `VACUUM (ANALYZE)` of every table,
+autovacuum off; the server log shows none during the runs). 10 clients:
+
+| | A | B | C | D |
+|---|---|---|---|---|
+| `read_active` | 0.16 / 7.6 | 10 / 247 | 0.23 / **52** | 49 / 194 |
+| `read_settled` | 1.9 / 260 | 32 / 313 | 31 / 186 | 64 / 228 |
+| `write_active` | 7.2 / 440 | 13 / 260 | 5.4 / 347 | 51 / 192 |
+| bulk 10k (s) | 17.9 | 5.0 | 9.8 | 2.2 |
+| transactions/s | 980 | 311 | 791 | 205 |
+
+50 clients:
+
+| | A | B | C | D |
+|---|---|---|---|---|
+| `read_active` | 0.22 / 3.8 | 0.17 / 641 | 0.34 / 306 | 301 / 668 |
+| `write_active` | 12 / 654 | 18 / 716 | 6.8 / 464 | 304 / 701 |
+| transactions/s | 2,696 | 607 | 866 | 204 |
+
+- **10-client rule: passes on reads.** C's p99 on `read_active` is 4.8× better than B's
+  and 3.8× better than D's. On writes C is worse than both (347 against 260 and 192 ms).
+- **50-client rule ([Amendment](#amendment-2026-12-01-set-before-the-clean-rerun-of-scattered-activity)):
+  fails against B.** Against D it passes by far (4.2× the transactions); against B, 1.4× the
+  transactions and a p50 on `read_active` 2× higher (0.34 against 0.17 ms).
+- **The gate passes**, on the 10-client rule in the scattered scenario.
+
+What the [Prediction](#prediction) got wrong: it assumed the active rows stay together. With
+one active row in 50, B's active pages are spread over the whole heap and its cold-start
+reads and checkpoint writes are random. D cannot hold the active set: covering 200,000
+scattered rows takes ~12.5 GB of 64 kB chunks against a 7.6 GB cache, and it ends up slower
+than B. A block cache is therefore not a safe substitute for the tiers when active entities
+are spread over the table; when they are recent (the first scenario), it is.
+
+Caveats: one run per cell; B's `read_active` p50 is 10 ms at 10 clients and 0.17 ms at 50,
+which suggests run-to-run variance in HDD warm-up; the rows were not reloaded between the
+void run and the rerun. A repeat of B and C at 10 clients (2026-12-01) is pending to
+confirm the 4.8×. The void first run is kept apart in `results-s2-void/`.
+
 ## Consequences
 
 - Decision 1: two options, no new write path. `registry.options` reports them; confiture's
