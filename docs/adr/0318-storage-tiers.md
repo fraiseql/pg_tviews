@@ -340,8 +340,19 @@ are spread over the table; when they are recent (the first scenario), it is.
 
 Caveats: one run per cell; B's `read_active` p50 is 10 ms at 10 clients and 0.17 ms at 50,
 which suggests run-to-run variance in HDD warm-up; the rows were not reloaded between the
-void run and the rerun. A repeat of B and C at 10 clients (2026-12-01) is pending to
-confirm the 4.8×. The void first run is kept apart in `results-s2-void/`.
+void run and the rerun. The void first run is kept apart in `results-s2-void/`.
+
+**Repeat of B and C at 10 clients** (2026-12-01, same conditions):
+
+| | B, run 1 → repeat | C, run 1 → repeat |
+|---|---|---|
+| `read_active` p50 / p99 | 10 / 247 → 11 / 258 | 0.23 / 52 → 0.45 / 91 |
+| `write_active` p50 / p99 | 13 / 260 → 13 / 269 | 5.4 / 347 → 6.4 / 257 |
+| transactions/s | 311 → 295 | 791 → 640 |
+
+B is stable. C's advantage holds but is smaller: 2.8× on `read_active` p99 against B, and
+2.1× against D's single run (194 ms), which was not repeated. On writes C and B are now
+level. The gate still passes, with a thin margin against D.
 
 ## Consequences
 
