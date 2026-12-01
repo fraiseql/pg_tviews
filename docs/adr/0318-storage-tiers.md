@@ -222,6 +222,32 @@ Decision 2 proceeds if C beats both B and D by 2× on p99 of reads or writes at 
 either scenario. A, the all-NVMe reference, prices what each layout gives up. Otherwise Decision 1 ships alone and this
 ADR records the numbers.
 
+### Amendment (2026-12-01, set before the clean rerun of scattered activity)
+
+The first run of scattered activity (2026-12-01) is void: no table had been vacuumed after
+loading, so autovacuum scanned the 76 GB tables during every run and was killed at each
+restart between runs. The all-NVMe reference A had a p99 of 505 ms on active reads (6.6 ms in
+the recent-activity scenario). Its numbers are kept apart and not used.
+
+The rule above measures p99 at 10 clients. The [Prediction](#prediction) already says that
+the p99 there is the HDD queue in every setup, so it cannot show what the tiers are for:
+serving the active rows from fast storage when the load rises. For **scattered activity**,
+Decision 2 also proceeds if, at **50 clients**, C against both B and D:
+
+- serves at least **2× the transactions** in the measured 15 minutes, **or** has a p50 at
+  least **2× lower** on both `read_active` and `write_active`;
+- **and** its p99 on `read_active` and `write_active` is no more than 10 % above theirs.
+
+The 10-client rule still applies; either rule passing is enough. Run conditions for the
+rerun: every table is vacuumed (`VACUUM (ANALYZE)`) and checkpointed before the first run,
+autovacuum is off on the benchmark tables for the duration, and the server log is checked
+for autovacuum activity during the runs. The rows are not reloaded, so all setups start
+from the state the void run left.
+
+Reasons outside the benchmark (no root-level cache setup on rented machines, no writeback
+cache device that loses data when it dies) are a product decision, recorded separately,
+and do not change this gate.
+
 ### Prediction
 
 Where each request of the gate's workload finds its data, at 10 clients:
