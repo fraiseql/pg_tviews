@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/operations/performance-tuning.md#kept-plans-per-backend`.
 - The stored plan's `set_operation` is now `keys_may_repeat`. A plan stored by an
   earlier release still reads.
+- `uuid` 1.29.3.
+
+### Build
+
+- The nightly assertion build finds its PostgreSQL through `cargo pgrx info pg-config`
+  and retries its download. It had picked an unpacking directory on most nights since
+  mid-November and stopped before its fuzzers.
+- The nightly runs `test/bench/time_refresh/deadlock_check.sh` and fails on any failed
+  concurrent save (#322).
 
 ## [0.1.0-beta.41] - 2026-11-26
 
