@@ -1,8 +1,9 @@
 # ADR 0318: Storage tiers for TVIEW tables
 
-- Status: **Proposed, gated on measurement** (2026-11-15). Decision 1 (tablespace options)
-  stands on its own. Decision 2 (hot and cold tiers) is built only if the benchmark in
-  [Gate](#gate) shows it pays for itself against Decision 1 and against a block-level cache.
+- Status: **Accepted** (2026-12-02). Decision 1 (tablespace options) stands on its own.
+  Decision 2 (hot and cold tiers) passed its [Gate](#gate) for scattered activity only
+  ([Results](#results-2026-11-30-and-2026-12-01)) and is built after Decision 1.
+  Proposed 2026-11-15, gated on measurement.
 - Issue: #318
 - Related: [ADR 0207](0207-concurrent-maintenance.md) (value and key locks),
   [ADR 0211](0211-api-surface.md) (read contract), [ADR 0220](0220-settings.md) (options),
