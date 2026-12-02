@@ -212,6 +212,7 @@ impl Flush {
     /// of the entity, and queue the parents of the rows that changed.
     fn refresh_all(&mut self, frame: &OwnerFrame, entity: &str) -> TViewResult<()> {
         let meta = self.meta(entity)?;
+        crate::concurrency::reads::require_may_lock_whole_read_set(&meta)?;
         if self.max_rows.is_some() {
             let rows = crate::utils::spi::count_rows(meta.tview_oid)?;
             self.charge(&meta, "by a full refresh", rows)?;

@@ -155,23 +155,70 @@ pub fn read_set(
     Ok(())
 }
 
-/// Refresh side, for a computation of every row of `meta` (a full refresh, a
-/// rebuild, a fill): every table its mappings join and every TVIEW it embeds,
-/// locked whole.
+/// The relations a computation of every row of `meta` (a full refresh, a
+/// rebuild, a fill) locks whole on the refresh side: every table its mappings
+/// join and every TVIEW it embeds.
+///
+/// # Errors
+/// Returns an error if an embedded TVIEW's catalog row cannot be read.
+pub(crate) fn whole_read_set(meta: &crate::catalog::TviewMeta) -> TViewResult<Vec<u32>> {
+    let mut relids: Vec<u32> = meta
+        .plan
+        .tables
+        .iter()
+        .filter(|m| !m.reads.is_empty())
+        .map(|m| m.relid)
+        .collect();
+    for embed in &meta.plan.embeds {
+        if let Some(child) = crate::catalog::TviewMeta::load_by_entity(&embed.entity)? {
+            relids.push(child.tview_oid.to_u32());
+        }
+    }
+    Ok(relids)
+}
+
+/// Refresh side, for a computation of every row of `meta`: its
+/// [`whole_read_set`], locked whole.
 ///
 /// # Errors
 /// Returns an error if an embedded TVIEW's catalog row cannot be read.
 pub fn lock_whole_read_set(meta: &crate::catalog::TviewMeta) -> TViewResult<()> {
-    use super::Side;
-    for mapping in meta.plan.tables.iter().filter(|m| !m.reads.is_empty()) {
-        super::lock_relation(mapping.relid, Side::Refresh);
-    }
-    for embed in &meta.plan.embeds {
-        if let Some(child) = crate::catalog::TviewMeta::load_by_entity(&embed.entity)? {
-            super::lock_relation(child.tview_oid.to_u32(), Side::Refresh);
-        }
+    for relid in whole_read_set(meta)? {
+        super::lock_relation(relid, super::Side::Refresh);
     }
     Ok(())
+}
+
+/// Before a write refreshes every row of `meta`: the caller must be able to
+/// lock its [`whole_read_set`] itself, that is write each relation of it,
+/// unless it has the privileges of the TVIEW's owner. A whole-relation lock
+/// blocks every writer of the relation to the end of the transaction, which a
+/// role that may not write it could not cause otherwise. Checked before any
+/// lock is taken.
+///
+/// # Errors
+/// [`crate::TViewError::PermissionDenied`] naming the first relation the
+/// caller may not write; an error reading the catalog.
+pub fn require_may_lock_whole_read_set(meta: &crate::catalog::TviewMeta) -> TViewResult<()> {
+    let caller = crate::owner::Owner::of_role(crate::owner::caller());
+    if caller.has_privileges_of(crate::owner::Owner::of_tview(meta)?) {
+        return Ok(());
+    }
+    let Some(relid) = whole_read_set(meta)?
+        .into_iter()
+        .find(|&relid| !super::may_write(relid, caller.oid()))
+    else {
+        return Ok(());
+    };
+    let tview = crate::utils::qualified_relname_from_oid(meta.tview_oid)?;
+    let relation = crate::utils::qualified_relname_from_oid(pgrx::pg_sys::Oid::from(relid))?;
+    Err(crate::TViewError::PermissionDenied {
+        reason: format!(
+            "TVIEW {tview} refreshes in full on this write, which locks {relation} as a whole, \
+             and the current role may not write {relation}: grant it INSERT or UPDATE on \
+             {relation}, or write as the TVIEW's owner"
+        ),
+    })
 }
 
 /// `SELECT DISTINCT <lookup>::text FROM <backing view> WHERE <identity> = <keys>`,

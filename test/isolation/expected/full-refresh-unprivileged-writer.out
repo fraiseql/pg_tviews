@@ -1,0 +1,38 @@
+Parsed test spec with 3 sessions
+
+starting permutation: w_begin w_flag o_user w_rollback o_count
+step w_begin: BEGIN;
+step w_flag: INSERT INTO tb_flag VALUES (2, true);
+ERROR:  TVIEW refresh failed: TVIEW public.tv_item refreshes in full on this write, which locks public.tb_user as a whole, and the current role may not write public.tb_user: grant it INSERT or UPDATE on public.tb_user, or write as the TVIEW's owner
+step o_user: INSERT INTO tb_user (pk_user, name) VALUES (9, 'new');
+step w_rollback: ROLLBACK;
+step o_count: SELECT data->>'flags' AS flags FROM tv_item WHERE pk_item = 1;
+flags
+-----
+    1
+(1 row)
+
+
+starting permutation: u_begin u_flag o_user u_commit o_count
+step u_begin: BEGIN;
+step u_flag: INSERT INTO tb_flag VALUES (4, true);
+step o_user: INSERT INTO tb_user (pk_user, name) VALUES (9, 'new'); <waiting ...>
+step u_commit: COMMIT;
+step o_user: <... completed>
+step o_count: SELECT data->>'flags' AS flags FROM tv_item WHERE pk_item = 1;
+flags
+-----
+    2
+(1 row)
+
+
+starting permutation: o_begin o_flag o_commit o_count
+step o_begin: BEGIN;
+step o_flag: INSERT INTO tb_flag VALUES (3, true);
+step o_commit: COMMIT;
+step o_count: SELECT data->>'flags' AS flags FROM tv_item WHERE pk_item = 1;
+flags
+-----
+    2
+(1 row)
+

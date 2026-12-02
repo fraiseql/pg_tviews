@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A write no longer locks whole a relation its role may not write** (E1-06c). A write
+  that refreshed its TVIEW in full (a table under the `full_refresh` policy, a `TRUNCATE`,
+  the catch-up after `pg_tviews_resume_triggers()`) locked every table the TVIEW joins
+  and every TVIEW it embeds as a whole, until the writer's transaction ended. A role that
+  may write one table could hold back every writer of the others. Such a write by a role
+  without the TVIEW owner's privileges must now be able to write each of those relations,
+  or it is refused with `42501` before any lock, the relation named. The health check's
+  new component `full_refresh_routes` lists the relations per TVIEW.
+
 ### Fixed
 
 - **A definition that returns one key twice is refused on every path** (#327). A table
