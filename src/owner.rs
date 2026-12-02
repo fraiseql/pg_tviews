@@ -860,10 +860,8 @@ unsafe fn set_local(name: &CStr, value: &CStr) {
 
 /// SAFETY: a GUC nest level must be open.
 unsafe fn pin_settings() {
-    for (name, value) in RENDER_SETTINGS.into_iter().chain(PLAN_SETTINGS) {
-        // SAFETY: the caller opened the nest level.
-        unsafe { pin(name, value) };
-    }
+    // SAFETY: the caller opened the nest level.
+    unsafe { fixed::pin_all() };
     // SAFETY: the caller opened the nest level.
     unsafe { planner::pin_all() };
     // SAFETY: the caller opened the nest level.
@@ -1275,7 +1273,7 @@ mod planner {
 
     /// A setting's value as its record holds it.
     #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Value {
+    pub(super) enum Value {
         Bool(bool),
         Int(i32),
         Real(f64),
@@ -1378,7 +1376,7 @@ mod planner {
     }
 
     /// SAFETY: a NUL-terminated name.
-    unsafe fn record(name: &CStr) -> Option<*mut pg_sys::config_generic> {
+    pub(super) unsafe fn record(name: &CStr) -> Option<*mut pg_sys::config_generic> {
         // SAFETY: forwarded; missing_ok, so a setting this server lacks is None.
         let record = unsafe {
             pg_sys::find_option(name.as_ptr(), false, true, pg_sys::DEBUG1.cast_signed())
@@ -1407,7 +1405,7 @@ mod planner {
     }
 
     /// SAFETY: as [`reset_of`].
-    unsafe fn current_of(record: *mut pg_sys::config_generic) -> Value {
+    pub(super) unsafe fn current_of(record: *mut pg_sys::config_generic) -> Value {
         // SAFETY: as above; each record's variable is the setting's C variable.
         unsafe {
             match (*record).vartype {
@@ -1429,7 +1427,7 @@ mod planner {
     /// it does not parse.
     ///
     /// SAFETY: as [`reset_of`].
-    unsafe fn parse(record: *mut pg_sys::config_generic, text: &CStr) -> Option<Value> {
+    pub(super) unsafe fn parse(record: *mut pg_sys::config_generic, text: &CStr) -> Option<Value> {
         // SAFETY: as above; the parsers only read `text` and write the result.
         unsafe {
             let flags = (*record).flags;
@@ -1518,6 +1516,88 @@ mod planner {
                 Some((name.to_string(), value.to_string()))
             })
             .collect()
+    }
+}
+
+/// The [`RENDER_SETTINGS`] and [`PLAN_SETTINGS`] by their records, found once per
+/// backend, each with the value its text sets: a frame whose settings hold them
+/// already reads one variable per setting and looks none up by name. A string
+/// setting is compared on the text it holds, which equals the pin's only when
+/// setting the pin would leave it as it is.
+mod fixed {
+    use super::planner::{Value, current_of, parse, record};
+    use pgrx::pg_sys;
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+
+    struct Fixed {
+        name: &'static CStr,
+        text: &'static CStr,
+        /// None for a setting this server lacks: pinned by name.
+        record: Option<*mut pg_sys::config_generic>,
+        /// The value `text` sets; None for a string setting.
+        value: Option<Value>,
+    }
+
+    thread_local! {
+        static FIXED: RefCell<Vec<Fixed>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Set every fixed setting whose value differs from its pin.
+    ///
+    /// SAFETY: the caller opened the GUC nest level the settings are restored at.
+    pub(super) unsafe fn pin_all() {
+        FIXED.with(|fixed| {
+            let mut fixed = fixed.borrow_mut();
+            if fixed.is_empty() {
+                *fixed = super::RENDER_SETTINGS
+                    .into_iter()
+                    .chain(super::PLAN_SETTINGS)
+                    .map(|(name, text)| {
+                        // SAFETY: built-in settings, looked up by name.
+                        let record = unsafe { record(name) };
+                        let value = record
+                            // SAFETY: a live record.
+                            .filter(|r| unsafe { (**r).vartype } != pg_sys::config_type::PGC_STRING)
+                            // SAFETY: a live record of a typed setting.
+                            .and_then(|r| unsafe { parse(r, text) });
+                        Fixed {
+                            name,
+                            text,
+                            record,
+                            value,
+                        }
+                    })
+                    .collect();
+            }
+            for pin in fixed.iter() {
+                // SAFETY: built-in records live as long as the backend.
+                if !unsafe { holds(pin) } {
+                    // SAFETY: the caller opened the nest level.
+                    unsafe { super::set_local(pin.name, pin.text) };
+                }
+            }
+        });
+    }
+
+    /// Whether the setting has its pin's value now.
+    ///
+    /// SAFETY: `pin.record` is live.
+    unsafe fn holds(pin: &Fixed) -> bool {
+        let Some(record) = pin.record else {
+            return false;
+        };
+        // SAFETY: the record's vartype says which struct it is.
+        unsafe {
+            match pin.value {
+                Some(value) => current_of(record) == value,
+                None if (*record).vartype == pg_sys::config_type::PGC_STRING => {
+                    let current = *(*record.cast::<pg_sys::config_string>()).variable;
+                    !current.is_null() && CStr::from_ptr(current) == pin.text
+                }
+                None => false,
+            }
+        }
     }
 }
 
