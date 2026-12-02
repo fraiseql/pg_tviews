@@ -580,22 +580,37 @@ fn statement(
     over: Option<Oid>,
 ) -> pgrx::spi::Result<std::rc::Rc<pgrx::spi::OwnedPreparedStatement>> {
     let types: Vec<Oid> = args.iter().map(DatumWithOid::oid).collect();
-    let key = (sql.to_string(), types, mutating, over);
-    if let Some(kept) = STATEMENTS.with(|m| m.get(&key)) {
+    let key = KeptKey::Statement((sql.to_string(), types, mutating, over));
+    if let Some(Kept::Statement(kept)) = KEPT.with(|m| m.get(&key)) {
         return Ok(kept);
     }
-    let pg_types: Vec<pgrx::PgOid> = key.1.iter().map(|&t| pgrx::PgOid::from(t)).collect();
+    let KeptKey::Statement((_, types, _, _)) = &key else {
+        unreachable!("a statement's key")
+    };
+    let pg_types: Vec<pgrx::PgOid> = types.iter().map(|&t| pgrx::PgOid::from(t)).collect();
     let prepared = if mutating {
         client.prepare_mut(sql, &pg_types)?
     } else {
         client.prepare(sql, &pg_types)?
     };
+    // Kept, its contexts become the newest children of CacheMemoryContext.
+    // SAFETY: CacheMemoryContext exists once the backend is initialized.
+    let before = unsafe { (*pg_sys::CacheMemoryContext).firstchild };
     let kept = std::rc::Rc::new(prepared.keep());
+    // SAFETY: `before` was a child of CacheMemoryContext, or null.
+    let bytes = unsafe { cache_children_since(before) };
     crate::metrics::metrics_api::record_plan_prepared();
     if let Some(table) = over {
         crate::cache::watch(&[table]);
     }
-    STATEMENTS.with(|m| m.insert(key, kept.clone()));
+    KEPT.with(|m| {
+        m.insert(
+            key,
+            Kept::Statement(kept.clone()),
+            bytes,
+            kept_plan_budget(),
+        );
+    });
     Ok(kept)
 }
 
@@ -675,18 +690,41 @@ fn in_frame(frame: &impl Frame) {
 pub type TextRow = Vec<Option<String>>;
 
 thread_local! {
-    /// `(how it is planned, SQL)` → its kept statement, for the queries every
-    /// refresh runs and the catalog reads. Kept across an invalidation:
-    /// PostgreSQL revalidates a kept plan when what it reads changes, and a TVIEW
-    /// changed changes the SQL generated for it.
-    static PLANS: crate::cache::Memo<(Plan, String), std::rc::Rc<KeptPlan>> =
-        crate::cache::Memo::keeping(|_| true);
-    /// `(SQL, argument types, mutating, the table whose transition tables it
-    /// reads)` → the statement kept for the backend. Kept across an invalidation
-    /// as [`PLANS`] are, but for the statements over transition tables:
-    /// PostgreSQL does not revalidate those when their table changes.
-    static STATEMENTS: crate::cache::Memo<StatementKey, std::rc::Rc<pgrx::spi::OwnedPreparedStatement>> =
-        crate::cache::Memo::keeping(|(_, _, _, over)| over.is_none());
+    /// The plans this backend keeps, bounded by the memory they take
+    /// ([`KEPT_PLAN_BUDGET`]), the least recently used freed first. A plan
+    /// ([`KeptKey::Plan`]) is kept across an invalidation: PostgreSQL revalidates
+    /// it when what it reads changes, and a changed TVIEW changes the SQL
+    /// generated for it. So is a statement ([`KeptKey::Statement`]), but one
+    /// over transition tables: PostgreSQL does not revalidate those when their
+    /// table changes.
+    static KEPT: crate::cache::SizedMemo<KeptKey, Kept> =
+        crate::cache::SizedMemo::keeping(KEPT_PLAN_BUDGET, KeptKey::outlives_invalidation);
+}
+
+/// What a kept plan is found by.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum KeptKey {
+    /// How it is planned and its SQL, for the queries every refresh runs and the
+    /// catalog reads.
+    Plan(Plan, String),
+    /// A statement run through pgrx.
+    Statement(StatementKey),
+}
+
+impl KeptKey {
+    const fn outlives_invalidation(&self) -> bool {
+        match self {
+            Self::Plan(..) => true,
+            Self::Statement((_, _, _, over)) => over.is_none(),
+        }
+    }
+}
+
+/// A kept plan.
+#[derive(Clone)]
+enum Kept {
+    Plan(std::rc::Rc<KeptPlan>),
+    Statement(std::rc::Rc<pgrx::spi::OwnedPreparedStatement>),
 }
 
 /// What a kept statement is found by: its SQL, its argument types, whether it
@@ -720,7 +758,80 @@ impl Plan {
 
 /// A statement prepared once per backend and kept across transactions, planned
 /// as its [`Plan`] says. PostgreSQL revalidates it when what it reads changes.
-pub struct KeptPlan(std::ptr::NonNull<pg_sys::_SPI_plan>);
+pub struct KeptPlan(std::ptr::NonNull<pg_sys::_SPI_plan>, std::cell::Cell<bool>);
+
+/// The memory a backend's kept plans may take as measured when prepared (#300).
+/// A TVIEW written by insert, update and delete keeps 4 plans, about 30 kB each
+/// counted so: the working set of 300 TVIEWs (36 MB) fits, 1,000 stop at about
+/// 2,100 plans.
+const KEPT_PLAN_BUDGET: usize = 64 << 20;
+
+/// The plans this backend keeps.
+#[must_use]
+pub fn kept_plans() -> usize {
+    KEPT.with(crate::cache::SizedMemo::count)
+}
+
+/// The memory this backend's kept plans take, as last measured.
+#[must_use]
+pub fn kept_plan_bytes() -> usize {
+    KEPT.with(crate::cache::SizedMemo::total)
+}
+
+/// The memory of the children of `CacheMemoryContext` added in front of
+/// `before`, its first child earlier: what was just kept there.
+///
+/// SAFETY: `before` is a child of `CacheMemoryContext`, or null.
+unsafe fn cache_children_since(before: pg_sys::MemoryContext) -> usize {
+    let mut bytes = 0;
+    // SAFETY: walks CacheMemoryContext's child list, from its head to `before`.
+    unsafe {
+        let mut child = (*pg_sys::CacheMemoryContext).firstchild;
+        while !child.is_null() && child != before {
+            bytes += pg_sys::MemoryContextMemAllocated(child, true);
+            child = (*child).nextchild;
+        }
+    }
+    bytes
+}
+
+/// The budget in force: a test build can lower it.
+// Reason: a test build reads a setting here, which is not const.
+#[allow(clippy::missing_const_for_fn)]
+fn kept_plan_budget() -> usize {
+    #[cfg(feature = "test-hooks")]
+    if let Some(budget) = crate::config::test_kept_plan_budget() {
+        return budget;
+    }
+    KEPT_PLAN_BUDGET
+}
+
+impl KeptPlan {
+    /// The memory the plan takes: its plan sources, with their query trees, and
+    /// the generic plan each caches once it ran. The SPI plan's own small context
+    /// is not counted.
+    fn bytes(&self) -> usize {
+        // SAFETY: the plan is kept and valid; its plan sources and their cached
+        // plans are read, not changed.
+        unsafe {
+            let sources = pg_sys::SPI_plan_get_plan_sources(self.0.as_ptr());
+            if sources.is_null() {
+                return 0;
+            }
+            (0..(*sources).length)
+                .map(|i| {
+                    let source = pg_sys::list_nth(sources, i).cast::<pg_sys::CachedPlanSource>();
+                    let mut bytes = pg_sys::MemoryContextMemAllocated((*source).context, true);
+                    if !(*source).gplan.is_null() {
+                        bytes +=
+                            pg_sys::MemoryContextMemAllocated((*(*source).gplan).context, true);
+                    }
+                    bytes
+                })
+                .sum()
+        }
+    }
+}
 
 impl Drop for KeptPlan {
     fn drop(&mut self) {
@@ -840,8 +951,12 @@ pub fn catalog_one<T: OwnedColumn>(sql: &str, args: &[DatumWithOid<'_>]) -> TVie
 /// `sql` for arguments of `types`, kept with `mode`, prepared on first use.
 /// Inside an SPI connection.
 fn kept_plan(sql: &str, types: &mut [Oid], mode: Plan) -> TViewResult<std::rc::Rc<KeptPlan>> {
-    let key = (mode, sql.to_string());
-    if let Some(plan) = PLANS.with(|m| m.get(&key)) {
+    let key = KeptKey::Plan(mode, sql.to_string());
+    if let Some(Kept::Plan(plan)) = KEPT.with(|m| m.get(&key)) {
+        // Measured again at its second use: its first run cached its generic plan.
+        if !plan.1.replace(true) {
+            KEPT.with(|m| m.resize(&key, plan.bytes()));
+        }
         return Ok(plan);
     }
     let src = std::ffi::CString::new(sql).map_err(|e| error(sql, &e))?;
@@ -862,10 +977,18 @@ fn kept_plan(sql: &str, types: &mut [Oid], mode: Plan) -> TViewResult<std::rc::R
             )
         })?;
         pg_sys::SPI_keepplan(plan.as_ptr());
-        std::rc::Rc::new(KeptPlan(plan))
+        std::rc::Rc::new(KeptPlan(plan, std::cell::Cell::new(false)))
     };
     crate::metrics::metrics_api::record_plan_prepared();
-    PLANS.with(|m| m.insert(key, plan.clone()));
+    // A plan the budget frees while a caller holds it lives until it lets it go.
+    KEPT.with(|m| {
+        m.insert(
+            key,
+            Kept::Plan(plan.clone()),
+            plan.bytes(),
+            kept_plan_budget(),
+        );
+    });
     Ok(plan)
 }
 

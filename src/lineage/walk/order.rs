@@ -527,6 +527,34 @@ impl Level<'_> {
     }
 }
 
+/// Whether the output `output` of view `view_oid` determines its row: two rows
+/// never hold one value of it, by the analysis of [`check`]'s *at most one row*
+/// (unique keys of the relations it reads, the closure of its equalities,
+/// groups, `DISTINCT`, `LIMIT 1`). `false` when it cannot be shown.
+///
+/// # Errors
+/// The error opening the view.
+pub fn determines_rows(view_oid: Oid, output: &str) -> TViewResult<bool> {
+    let mut checker = Checker {
+        keys: HashMap::new(),
+        views: Vec::new(),
+        view_name: None,
+        refused: None,
+    };
+    // SAFETY: `view_query` returns a copy in the current memory context; the
+    // analysis only reads it.
+    unsafe {
+        let query = view_query(view_oid)?;
+        let resno = elements::<pg_sys::TargetEntry>((*query).targetList)
+            .into_iter()
+            .find(|&te| !(*te).resjunk && cstr((*te).resname) == output)
+            .map(|te| (*te).resno);
+        Ok(resno.is_some_and(|resno| {
+            checker.sub_determined(query, &BTreeSet::from([resno]), &Vec::new())
+        }))
+    }
+}
+
 impl Checker {
     /// The unique keys of table `relid`.
     fn keys(&mut self, relid: Oid) -> &Vec<UniqueKey> {

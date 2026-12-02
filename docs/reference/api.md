@@ -711,7 +711,8 @@ key.
 | `view_recomputes` | rows recomputed from the backing view |
 | `refresh_noop_skipped` | recomputed rows not rewritten because their content was unchanged |
 | `catalog_lookups` | catalog reads by writes (TVIEWs' catalog rows, mapping-query names, columns, keys); none on a warm write |
-| `plans_prepared` | statements the backend prepared and kept: refresh statements and catalog reads, each once per backend |
+| `plans_prepared` | statements the backend prepared and kept: refresh statements and catalog reads, each once per backend, again after its plan was freed for the budget |
+| `kept_plans`, `kept_plan_bytes` | the plans the backend keeps now and the memory they took when prepared: at most 64 MB, the least recently used freed first |
 | `per_execution_plans` | lookups planned at their execution: those by more than 128 keys, and statements compared with the latest snapshot without a kept plan ([how statements are planned](../benchmarks/write-path.md#how-pg_tviews-plans-its-statements)) |
 | `propagation_pruned` | cascades skipped because the changed columns are not read by the parent |
 | `value_locks`, `value_lock_escalations` | value and key locks this transaction took, and relations it locked in place of their values ([Concurrency](../concurrency.md)) |
@@ -888,7 +889,7 @@ definition in `DETAIL` and the fix in `HINT`. Every message is listed in the
 | `25000` | `invalid_transaction_state` | `PREPARE TRANSACTION` of a transaction that refilled a reset UNLOGGED TVIEW, or that changed TVIEW rows while `pg_tviews.publish_changes` is on |
 | `42883` | `undefined_function` | `jsonb_delta` is missing |
 | `22023` | `invalid_parameter_value` | an invalid argument or option; a definition reading a table no cascade reaches, a function that may read tables or the current time, without declaring what to do about it |
-| `21000` | `cardinality_violation` | two rows for one key of a UNION TVIEW (ADR 0216) |
+| `21000` | `cardinality_violation` | two rows for one key: a UNION, or a table joined by a column that is not a key of it (ADR 0216) |
 | `XX000` | `internal_error` | internal failures |
 
 ```sql

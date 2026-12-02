@@ -1,6 +1,6 @@
 //! The plan assembled from a lineage: key mappings with their fan-out patches.
 
-use super::super::plan::{FanoutPatch, MappingKind, PlanKey, assemble, key_column};
+use super::super::plan::{FanoutPatch, MappingKind, PlanKey, TviewPlan, assemble, key_column};
 use super::super::*;
 
 fn table(relid: u32, relname: &str, kind: TableKind) -> TableLineage {
@@ -59,7 +59,7 @@ fn post_lineage(kind: IdentityKind) -> Lineage {
             kind,
             columns: vec![(10, 1)],
         },
-        set_operation: false,
+        keys_may_repeat: false,
         aggregate_embeds: Vec::new(),
         functions: Vec::new(),
         time_reads: Vec::new(),
@@ -205,4 +205,13 @@ fn a_restored_plan_is_rebound_by_relid_and_column_number() {
             3
         ))
     );
+}
+
+#[test]
+fn a_plan_stored_before_keys_may_repeat_is_read() {
+    let old: TviewPlan = serde_json::from_str(r#"{"version": 2, "set_operation": true}"#).unwrap();
+    assert!(old.keys_may_repeat);
+    let new = serde_json::to_value(&old).unwrap();
+    assert_eq!(new["keys_may_repeat"], serde_json::Value::Bool(true));
+    assert!(new.get("set_operation").is_none());
 }

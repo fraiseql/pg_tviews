@@ -5,6 +5,7 @@
     "column": "pk_custbadge",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "custbadge",
@@ -40,7 +41,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

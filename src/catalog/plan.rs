@@ -151,7 +151,7 @@ mod tests {
     fn a_plan_round_trips() {
         let plan = TviewPlan {
             version: PLAN_VERSION,
-            set_operation: false,
+            keys_may_repeat: false,
             embeds: vec![PlanEmbed {
                 entity: "user".into(),
                 lookups: vec!["author_pk".into()],

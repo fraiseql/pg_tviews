@@ -11,10 +11,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Lineage {
     pub tables: Vec<TableLineage>,
     pub identity: Identity,
-    /// The backing view's own SELECT is a set operation (UNION, INTERSECT,
-    /// EXCEPT), or its key comes from the branches of one: its rows are
-    /// recomputed, never patched.
-    pub set_operation: bool,
+    /// The backing view may return one key twice: its SELECT is a set operation
+    /// (UNION, INTERSECT, EXCEPT), its key comes from the branches of one, or its
+    /// key does not determine its row (a table joined by a column that is not a
+    /// key of it). Its rows are recomputed, never patched, and a key returned
+    /// twice is refused (ADR 0216).
+    pub keys_may_repeat: bool,
     /// The aggregate TVIEWs the view reads, each with the output column
     /// equal to its key, if any: no `fk_<aggregate>` column propagates a
     /// change of one of its groups, this column does.
@@ -136,7 +138,7 @@ impl Lineage {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        if self.set_operation || self.identity.kind == IdentityKind::DistinctOn || data.opaque {
+        if self.keys_may_repeat || self.identity.kind == IdentityKind::DistinctOn || data.opaque {
             return Vec::new();
         }
         let Some(&(root, _)) = self.identity.columns.first() else {
@@ -390,6 +392,22 @@ fn read_set(
     })
 }
 
+/// Whether the backing view `view_oid` may return one key twice
+/// ([`Lineage::keys_may_repeat`]): a set operation, a UNION read through a view or
+/// subquery (one root per branch), or a key that does not determine the row.
+///
+/// # Errors
+/// The error opening the view.
+fn keys_may_repeat(
+    graph: &super::QueryGraph,
+    view_oid: pgrx::pg_sys::Oid,
+    identity: &Identity,
+) -> crate::TViewResult<bool> {
+    Ok(graph.set_operation
+        || graph.roots.len() > 1
+        || !walk::order::determines_rows(view_oid, &identity.name)?)
+}
+
 /// Analyze the backing view `view_oid` of `entity`.
 ///
 /// The TVIEWs it embeds are the ones it reads with an output column equal to
@@ -535,10 +553,8 @@ pub fn analyze(
     };
     Ok(Lineage {
         tables,
+        keys_may_repeat: keys_may_repeat(&graph, view_oid, &identity)?,
         identity,
-        // A UNION read through a view or subquery gives the key one root per
-        // branch too: its rows are recomputed, and two rows for one key refused.
-        set_operation: graph.set_operation || graph.roots.len() > 1,
         aggregate_embeds,
         functions,
         time_reads: graph.time_reads.clone(),

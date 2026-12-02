@@ -39,8 +39,16 @@ jobs:
       - name: Build PostgreSQL 18 with assertions (pgrx)
         run: |
           cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
-          cargo pgrx init --pg18 download
-          pgdir="$(find "$HOME/.pgrx" -mindepth 1 -maxdepth 1 -type d -name '18.*' | head -1)/"
+          # The download is retried: postgresql.org sometimes drops the connection.
+          for attempt in 1 2 3; do
+            cargo pgrx init --pg18 download && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 30))
+          done
+          # pgrx names the build it registered; a glob on $HOME/.pgrx also matches
+          # the leftover <version>_unpack directory.
+          pg_config="$(cargo pgrx info pg-config pg18)"
+          pgdir="$(dirname "$(dirname "$(dirname "$pg_config")")")/"
           # dblink and pg_stat_statements are used by the regression suite.
           make -C "${pgdir}contrib" -j"$(nproc)" install >/dev/null
           {
@@ -132,9 +140,18 @@ jobs:
           MIX=100 EXTRA_PGOPTIONS="-c pg_tviews.test_diag_21000=on" KEEP=1 \
             ./test/concurrency/fuzz/run.sh 600 "1" 32 mixed
 
+      # Every night, so that a night without one counts as evidence too.
       - name: 21000 diagnostics
-        if: failure()
-        run: grep -A3 DIAG21000 "$HOME/.pgrx/18.log" || echo "no DIAG21000 in the server log"
+        if: ${{ !cancelled() }}
+        run: |
+          echo "DIAG21000 lines in the server log: $(grep -c DIAG21000 "$HOME/.pgrx/18.log" || true)"
+          grep -A3 DIAG21000 "$HOME/.pgrx/18.log" || true
+
+      # #322: concurrent single-row saves reaching overlapping TVIEW rows through
+      # different tables must never deadlock.
+      - name: Concurrent saves never fail (5 min, time_refresh mix)
+        if: ${{ !cancelled() }}
+        run: ./test/bench/time_refresh/deadlock_check.sh
 
       - name: Keep a failed fuzz seed's database
         if: failure()

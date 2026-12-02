@@ -5,9 +5,9 @@
     "column": "pk_ncast",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

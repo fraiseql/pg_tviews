@@ -5,6 +5,7 @@
     "column": "pk_contract",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "contract",
@@ -30,7 +31,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

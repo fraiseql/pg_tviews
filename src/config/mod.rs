@@ -11,7 +11,7 @@
 //! |-----------|------|---------|---------|-------------|
 //! | `pg_tviews.publish_changes` | enum | off | superuser | Publish changed TVIEW rows at commit on `tviews_changes`: `off`, `types`, `rows` (ADR 0231) |
 //! | `pg_tviews.max_refresh_rows` | int | 0 | superuser | TVIEW rows one statement's refresh may write (0 = no limit, ADR 0233) |
-//! | `pg_tviews.lock_escalation_threshold` | int | 64 | superuser | Value locks per relation before a transaction locks the relation (ADR 0207); 0 always |
+//! | `pg_tviews.lock_escalation_threshold` | int | 64 | superuser | Value locks per column set of a relation before a transaction locks that set (ADR 0207); 0 always |
 //! | `pg_tviews.audit_enabled` | bool | false | superuser | Audit logging (opt-in) |
 //! | `pg_tviews.graph_cache_enabled` | bool | true | superuser, hidden | Cache dependency graphs |
 //! | `pg_tviews.table_cache_enabled` | bool | true | superuser, hidden | Cache TVIEW catalog rows and plans |
@@ -19,7 +19,8 @@
 //! | `pg_tviews.max_queue_size` | int | 1000000 | superuser, hidden | Refresh keys a transaction may queue |
 //! | `pg_tviews.test_skip_ctas_intercept` | bool | false | superuser, hidden | Test builds only (`test-hooks`) |
 //! | `pg_tviews.test_diag_21000` | bool | false | superuser, hidden | Test builds only: log what a 21000 upsert conflicted with (#278) |
-//! | `pg_tviews.test_duplicate_source` | bool | false | superuser, hidden | Test builds only: every refresh source returns each row twice |
+//! | `pg_tviews.test_double_insert` | bool | false | superuser, hidden | Test builds only: every refresh upsert inserts each row twice |
+//! | `pg_tviews.test_kept_plan_budget_kb` | int | 0 | superuser, hidden | Test builds only: lower the kept-plan memory budget (#300) |
 //! | `pg_tviews.test_ffi_fault` | bool | false | superuser, hidden | Test builds only: the row trigger's datum comparison passes an invalid type length (E1-13) |
 //! | `pg_tviews.auto_rebuild_databases` | string | `*` | postmaster | Databases whose reset UNLOGGED TVIEWs are rebuilt after recovery: `*` every one, a list, or empty for none |
 
@@ -88,7 +89,9 @@ static TEST_SKIP_CTAS_INTERCEPT_GUC: GucSetting<bool> = GucSetting::<bool>::new(
 #[cfg(feature = "test-hooks")]
 static TEST_DIAG_21000_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
-static TEST_DUPLICATE_SOURCE_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+static TEST_DOUBLE_INSERT_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+#[cfg(feature = "test-hooks")]
+static TEST_KEPT_PLAN_BUDGET_KB_GUC: GucSetting<i32> = GucSetting::<i32>::new(0);
 #[cfg(feature = "test-hooks")]
 static TEST_FFI_FAULT_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
@@ -142,8 +145,8 @@ fn register_limits() {
     );
     GucRegistry::define_int_guc(
         c"pg_tviews.lock_escalation_threshold",
-        c"Value locks a transaction takes on one relation before it locks the relation instead.",
-        c"Counted per relation and per side (writes, refreshes). 0 always locks relations.",
+        c"Value locks a transaction takes on one set of columns of a relation before it locks the set instead.",
+        c"Counted per relation, column set and side (writes, refreshes). 0 always escalates.",
         &LOCK_ESCALATION_THRESHOLD_GUC,
         0,
         1_000_000,
@@ -256,11 +259,23 @@ fn register_diagnostics() {
     );
     #[cfg(feature = "test-hooks")]
     GucRegistry::define_bool_guc(
-        c"pg_tviews.test_duplicate_source",
-        c"TEST ONLY: make every refresh source return each row twice.",
-        c"Forces the 21000 an upsert raises on a key it meets twice, to test \
-          pg_tviews.test_diag_21000. Never enable in production.",
-        &TEST_DUPLICATE_SOURCE_GUC,
+        c"pg_tviews.test_double_insert",
+        c"TEST ONLY: make every refresh upsert insert each row twice.",
+        c"Forces the 21000 an upsert raises on a row it writes twice in one command, \
+          to test pg_tviews.test_diag_21000. Never enable in production.",
+        &TEST_DOUBLE_INSERT_GUC,
+        GucContext::Suset,
+        GucFlags::NO_SHOW_ALL,
+    );
+    #[cfg(feature = "test-hooks")]
+    GucRegistry::define_int_guc(
+        c"pg_tviews.test_kept_plan_budget_kb",
+        c"TEST ONLY: the memory a backend's kept plans may take, in kB (0: the built-in budget).",
+        c"Lowers the budget past which the least recently used kept plans are freed, so a \
+          test can see eviction with a few TVIEWs. Never set in production.",
+        &TEST_KEPT_PLAN_BUDGET_KB_GUC,
+        0,
+        i32::MAX,
         GucContext::Suset,
         GucFlags::NO_SHOW_ALL,
     );
@@ -365,6 +380,16 @@ pub fn test_skip_ctas_intercept() -> bool {
     TEST_SKIP_CTAS_INTERCEPT_GUC.get()
 }
 
+/// TEST ONLY: the kept-plan budget in bytes, when a test lowers it.
+#[cfg(feature = "test-hooks")]
+#[must_use]
+pub fn test_kept_plan_budget() -> Option<usize> {
+    usize::try_from(TEST_KEPT_PLAN_BUDGET_KB_GUC.get())
+        .ok()
+        .filter(|&kb| kb > 0)
+        .map(|kb| kb * 1024)
+}
+
 /// TEST ONLY: whether a refresh upsert logs what a 21000 conflicted with.
 #[cfg(feature = "test-hooks")]
 #[must_use]
@@ -386,11 +411,11 @@ pub fn test_skip_flush() -> bool {
     TEST_SKIP_FLUSH_GUC.get()
 }
 
-/// TEST ONLY: whether every refresh source returns each row twice.
+/// TEST ONLY: whether every refresh upsert inserts each row twice.
 #[cfg(feature = "test-hooks")]
 #[must_use]
-pub fn test_duplicate_source() -> bool {
-    TEST_DUPLICATE_SOURCE_GUC.get()
+pub fn test_double_insert() -> bool {
+    TEST_DOUBLE_INSERT_GUC.get()
 }
 
 /// TEST ONLY: the mutant `pg_tviews.test_mutant` names, if any.

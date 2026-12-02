@@ -1,6 +1,8 @@
 """Summarize time-refresh runs (run.sh): per run and save kind, latency percentiles of
 the saves that overlapped the time refresh against those that did not, the lock
-waits seen during it, and the full refreshes it ran.
+waits seen during it, and the full refreshes it ran. D16: the p99 of a save during
+the refresh is at most BUDGET (2) times its p99 outside it; each shape-run's ratio is
+printed and the misses counted.
 
 Usage: python3 -I summarize.py OUT_DIR [LABEL ...]   (default: every run in OUT_DIR)
 """
@@ -14,6 +16,7 @@ from pathlib import Path
 
 KINDS = ["placement", "asset", "site", "addon"]
 WARMUP = 30.0  # seconds at the start excluded from "outside"
+BUDGET = 2.0  # D16: p99 inside the refresh over p99 outside it
 
 
 def pct(values: list[float], q: float) -> float:
@@ -76,19 +79,29 @@ def run(dir_: Path) -> dict:
 def main() -> None:
     root = Path(sys.argv[1])
     labels = sys.argv[2:] or sorted(p.name for p in root.iterdir() if (p / "meta.json").exists())
-    print("| run | form | refresh s | save | n in/out | p50 in/out ms | p95 in/out ms | p99 in/out ms | max in ms | failed |")
-    print("|---|---|---:|---|---:|---:|---:|---:|---:|---:|")
+    print("| run | form | refresh s | save | n in/out | p50 in/out ms | p95 in/out ms | p99 in/out ms | p99 ratio | max in ms | failed |")
+    print("|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
     summaries = []
+    misses: list[str] = []
     for label in labels:
         r = run(root / label)
         summaries.append(r)
         for kind, k in r["kinds"].items():
+            ratio = k["in_p99"] / k["out_p99"] if k["out_p99"] > 0 else float("nan")
+            verdict = ""
+            if ratio > BUDGET:
+                verdict = " MISS"
+                misses.append(f"{label}/{kind} {ratio:.2f}x")
             print(
                 f"| {label} | {r['meta']['form']} | {r['refresh_s']:.2f} | {kind} | "
                 f"{k['n_in']}/{k['n_out']} | {k['in_p50']:.1f}/{k['out_p50']:.1f} | "
                 f"{k['in_p95']:.1f}/{k['out_p95']:.1f} | {k['in_p99']:.1f}/{k['out_p99']:.1f} | "
-                f"{k['in_max']:.0f} | {k['failed']} |"
+                f"{ratio:.2f}{verdict} | {k['in_max']:.0f} | {k['failed']} |"
             )
+    runs = len(summaries) * len(KINDS)
+    print()
+    print(f"D16 (p99 in <= {BUDGET:g}x out): {runs - len(misses)} of {runs} shape-runs met"
+          + (f"; misses: {', '.join(misses)}" if misses else ""))
     print()
     print("| run | refreshes failed | full refreshes | lock waits during the refresh (waiter-samples of 100 ms) |")
     print("|---|---|---:|---|")

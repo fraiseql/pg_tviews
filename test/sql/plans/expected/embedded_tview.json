@@ -21,6 +21,7 @@
     "column": "pk_post",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "post",
@@ -54,7 +55,6 @@
       "unique": false
     }
   ],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

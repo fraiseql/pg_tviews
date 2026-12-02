@@ -118,7 +118,7 @@ pub fn recompute(
             &lookup.args,
             locked.old.as_ref(),
         )?;
-        // A key produces at most one row (the upsert refuses duplicates): as many
+        // A key produces at most one row (a duplicate fails the upsert): as many
         // rows as keys means none is gone.
         // Mutant S33: keys the view no longer produces are kept.
         let deleted = if crate::mutant::on("S33") || produced.keys.len() == chunk.len() {

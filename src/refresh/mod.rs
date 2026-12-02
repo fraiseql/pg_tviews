@@ -87,10 +87,10 @@ pub(crate) struct Written {
     pub updated: Vec<i64>,
 }
 
-/// Refuse a UNION TVIEW whose backing view returns several rows for one key
-/// (ADR 0216), among the rows `filter` selects (`$1`… bound to `args`): a key
-/// names one row, and no path picks one of several. Nothing to check for a
-/// TVIEW without a set operation.
+/// Refuse a TVIEW whose backing view returns several rows for one key (ADR 0216),
+/// among the rows `filter` selects (`$1`… bound to `args`): a key names one row,
+/// and no path picks one of several. Nothing to check for a TVIEW whose
+/// definition shows its key cannot repeat.
 ///
 /// # Errors
 /// [`TViewError::DuplicateKey`](crate::TViewError::DuplicateKey) for the first
@@ -101,7 +101,7 @@ pub(crate) fn refuse_duplicate_keys(
     filter: &str,
     args: &[DatumWithOid],
 ) -> crate::TViewResult<()> {
-    if !meta.plan.set_operation {
+    if !meta.plan.keys_may_repeat {
         return Ok(());
     }
     refuse_duplicate_keys_in(
@@ -237,6 +237,43 @@ pub(crate) struct UpsertInto<'a> {
     pub conflict: &'a str,
 }
 
+/// How a refresh upsert refuses a key its source returns twice (ADR 0216): from
+/// the rows it reads, writing none, so the view is read once. Only for a TVIEW
+/// whose definition does not show its key determines its row
+/// (`keys_may_repeat`): the check is SQL every write of the TVIEW pays. Where
+/// the definition shows it, a second row for a key cannot come from the view;
+/// should one come all the same, PostgreSQL's `ON CONFLICT` refuses the command
+/// (21000, which `pg_tviews.test_diag_21000` explains), and nothing is written.
+struct DuplicateCheck {
+    /// The `dup` CTE, with its trailing comma, or nothing.
+    cte: String,
+    /// The INSERT's filter: no row when `dup` found a key.
+    unless: &'static str,
+    /// The duplicate key the statement returns, or NULL.
+    key: &'static str,
+}
+
+impl DuplicateCheck {
+    fn new(keys_may_repeat: bool, qi_key: &str) -> Self {
+        if keys_may_repeat {
+            Self {
+                cte: format!(
+                    "dup AS (SELECT {qi_key}::pg_catalog.text AS key FROM src \
+                     GROUP BY {qi_key} HAVING pg_catalog.count(*) > 1 LIMIT 1), "
+                ),
+                unless: "WHERE NOT EXISTS (SELECT FROM dup)",
+                key: "(SELECT key FROM dup)",
+            }
+        } else {
+            Self {
+                cte: String::new(),
+                unless: "",
+                key: "NULL::pg_catalog.text",
+            }
+        }
+    }
+}
+
 /// Run `INSERT INTO qi_tv (col_list) <source_sql> ON CONFLICT (<conflict_key>) <action>`,
 /// record the rows its no-op guard skipped and journal the
 /// rows it inserted or updated.
@@ -263,38 +300,28 @@ pub(crate) fn run_counted_upsert(
     let entity = &meta.entity_name;
     let qi_pk = ident::quoted(meta.key_column());
     let qi_key = ident::quoted(&meta.identity.column);
+    // Test builds can make the upsert write each row twice in one command, the
+    // conflict `pg_tviews.test_diag_21000` reports (#278).
     #[cfg(feature = "test-hooks")]
-    let doubled =
-        format!("SELECT * FROM ({source_sql}) a UNION ALL SELECT * FROM ({source_sql}) b");
-    #[cfg(feature = "test-hooks")]
-    let source_sql = if crate::config::test_duplicate_source() {
-        doubled.as_str()
+    let insert_from = if crate::config::test_double_insert() {
+        "(SELECT * FROM src UNION ALL SELECT * FROM src) src"
     } else {
-        source_sql
+        "src"
     };
-    // A UNION view returning several rows for one key is refused (ADR 0216) from
-    // the rows the upsert reads, which then writes none: the view is read once.
-    let (duplicate, unless_duplicate, duplicate_key) = if meta.plan.set_operation {
-        (
-            format!(
-                "dup AS (SELECT {qi_key}::pg_catalog.text AS key FROM src \
-                         GROUP BY {qi_key} HAVING pg_catalog.count(*) > 1 LIMIT 1), "
-            ),
-            "WHERE NOT EXISTS (SELECT FROM dup)",
-            "(SELECT key FROM dup)",
-        )
-    } else {
-        (String::new(), "", "NULL::pg_catalog.text")
-    };
+    #[cfg(not(feature = "test-hooks"))]
+    let insert_from = "src";
+    let DuplicateCheck { cte, unless, key } =
+        DuplicateCheck::new(meta.plan.keys_may_repeat, &qi_key);
     let sql = format!(
-        "WITH src AS ({source_sql}), {duplicate}\
-         written AS (INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM src {unless_duplicate} \
+        "WITH src AS ({source_sql}), {cte}\
+         written AS (INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM {insert_from} \
+                     {unless} \
                      {conflict} RETURNING {qi_pk}::pg_catalog.int8 AS k, {} AS i, {} AS r, \
                                           xmax = 0 AS inserted, \
                                           {qi_key}::pg_catalog.text AS key) \
          SELECT (SELECT array_agg({qi_key}::pg_catalog.text) FROM src), \
                 (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(k, i, inserted, r, key)) \
-                 FROM written), {duplicate_key}",
+                 FROM written), {key}",
         meta.id_text(qi_tv),
         meta.reference_values(qi_tv, old.is_none())
     );
@@ -590,6 +617,24 @@ pub(crate) fn run_journaled_delete(
 mod tests {
     fn cols(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn duplicate_check_runs_only_where_keys_may_repeat() {
+        let check = super::DuplicateCheck::new(true, r#""pk_post""#);
+        assert_eq!(
+            (check.cte.as_str(), check.unless, check.key),
+            (
+                r#"dup AS (SELECT "pk_post"::pg_catalog.text AS key FROM src GROUP BY "pk_post" HAVING pg_catalog.count(*) > 1 LIMIT 1), "#,
+                "WHERE NOT EXISTS (SELECT FROM dup)",
+                "(SELECT key FROM dup)"
+            )
+        );
+        let none = super::DuplicateCheck::new(false, r#""pk_post""#);
+        assert_eq!(
+            (none.cte.as_str(), none.unless, none.key),
+            ("", "", "NULL::pg_catalog.text")
+        );
     }
 
     #[test]

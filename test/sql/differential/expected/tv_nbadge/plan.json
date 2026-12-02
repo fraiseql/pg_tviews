@@ -5,6 +5,7 @@
     "column": "pk_nbadge",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "nbadge",
@@ -26,7 +27,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

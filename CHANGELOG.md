@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A definition that returns one key twice is refused on every path** (#327). A table
+  joined by a column that is not a key of it (`LEFT JOIN tb_tag t ON t.fk_post =
+  p.pk_post`) returns the key once per joined row. Before this fix a write stored one of
+  the rows silently, a recompute failed with PostgreSQL's `ON CONFLICT … a second time`,
+  and a fill or full refresh failed with `23505`. Now every path refuses with
+  `DuplicateKey` (`21000`, the key named), as for a UNION (ADR 0216). Such a TVIEW is
+  recomputed, never patched. A definition whose key provably names one row (joins by
+  unique keys, groups, `DISTINCT`) is unchanged.
+- **Every TVIEW whose key may repeat names a key its source returns twice** (#278). The
+  check ADR 0216 made for UNION TVIEWs covers each TVIEW of the fix above. A TVIEW whose
+  definition shows its key names one row carries no check, so its writes cost what they
+  did: its source cannot return a key twice. PostgreSQL's `ON CONFLICT … a second time`
+  from a refresh therefore means a row written twice in one command, which test builds'
+  `pg_tviews.test_diag_21000` explains.
+
+### Changed
+
+- **A bulk write delays only the refreshes that look its rows up by the same columns**
+  (#294). Past `pg_tviews.lock_escalation_threshold` values, a transaction locked the
+  whole relation, so every refresh reading that table waited, whatever column it looked
+  rows up by. Escalation now locks one set of columns. A refresh by another column goes on;
+  a full refresh still waits. In `pg_locks`, a relation lock's `objid` is 0 for the whole
+  relation, 1 for a TVIEW's keys, or the keyed hash of a column set (ADR 0207).
+- **A backend's kept plans are bounded by memory** (#300). They were bounded by count
+  (10,000 per cache) and cleared whole past it: a backend writing 1,000 TVIEWs kept about
+  150 MB of plans. They now take at most 64 MB as measured when prepared (about 80 MB with
+  the generic plans PostgreSQL adds), the least recently used freed first and prepared
+  again at their next use. `pg_tviews_show_queue()` reports `kept_plans` and
+  `kept_plan_bytes`. Expected memory per backend:
+  `docs/operations/performance-tuning.md#kept-plans-per-backend`.
+- The stored plan's `set_operation` is now `keys_may_repeat`. A plan stored by an
+  earlier release still reads.
+- `uuid` 1.29.3.
+
+### Performance
+
+- **Writes that patch a TVIEW are 3–6 % faster than in 0.1.0-beta.41.** Entering the owner's
+  settings now reads only the settings a session moved off their default, by record, not by
+  name; a kept plan's reuse no longer reorders the cache; and a TVIEW whose definition rules
+  out a repeated key skips the duplicate check. They remain about 5 % slower than
+  0.1.0-beta.40 for the single-row patches that beta.41's owner checks made dearer
+  (`test/bench/write_path/compare.sh`, 7 interleaved rounds on one quiet machine).
+- With the narrower escalation (#294), a save that reads a table by another column no
+  longer waits behind a bulk write on it: in `test/bench/escalation/run.sh`, the save p99
+  with a bulk write running went from 2,052 ms to 13 ms.
+
+### Build
+
+- The nightly assertion build finds its PostgreSQL through `cargo pgrx info pg-config`
+  and retries its download. It had picked an unpacking directory on most nights since
+  mid-November and stopped before its fuzzers.
+- The nightly runs `test/bench/time_refresh/deadlock_check.sh` and fails on any failed
+  concurrent save (#322).
+
 ## [0.1.0-beta.41] - 2026-11-26
 
 ### Security

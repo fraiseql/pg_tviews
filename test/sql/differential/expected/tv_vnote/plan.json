@@ -5,6 +5,7 @@
     "column": "pk_vnote",
     "type": "integer"
   },
+  "keys_may_repeat": false,
   "paths": [
     {
       "entity_name": "vnote",
@@ -28,7 +29,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [

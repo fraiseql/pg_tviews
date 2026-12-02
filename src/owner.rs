@@ -860,10 +860,8 @@ unsafe fn set_local(name: &CStr, value: &CStr) {
 
 /// SAFETY: a GUC nest level must be open.
 unsafe fn pin_settings() {
-    for (name, value) in RENDER_SETTINGS.into_iter().chain(PLAN_SETTINGS) {
-        // SAFETY: the caller opened the nest level.
-        unsafe { pin(name, value) };
-    }
+    // SAFETY: the caller opened the nest level.
+    unsafe { fixed::pin_all() };
     // SAFETY: the caller opened the nest level.
     unsafe { planner::pin_all() };
     // SAFETY: the caller opened the nest level.
@@ -883,8 +881,8 @@ unsafe fn pin_settings() {
 /// '')` for one value in both.
 ///
 /// The settings a session changed are those of PostgreSQL's list of settings not
-/// at their built-in default, read through the serialization a parallel worker
-/// receives: one pass over a few dozen settings, no catalog read.
+/// at their built-in default ([`nondef`]): one pass over a few dozen settings, no
+/// catalog read.
 mod custom {
     use pgrx::pg_sys;
     use std::cell::RefCell;
@@ -913,32 +911,22 @@ mod custom {
     ///
     /// SAFETY: reads backend-global state.
     unsafe fn session_given() -> Vec<CString> {
-        // SAFETY: the state is serialized into a buffer of the size estimated
-        // just before, in the current memory context, and freed after parsing.
-        unsafe {
-            let size = pg_sys::EstimateGUCStateSpace();
-            let buffer = pg_sys::palloc(size).cast::<u8>();
-            pg_sys::SerializeGUCState(size, buffer.cast());
-            let used = buffer.cast::<usize>().read_unaligned();
-            let state = std::slice::from_raw_parts(
-                buffer.add(std::mem::size_of::<usize>()),
-                used.min(size - std::mem::size_of::<usize>()),
-            );
-            let given = super::guc_state::entries(state)
-                .filter(|(name, source)| {
-                    *source > pg_sys::GucSource::PGC_S_DATABASE.cast_signed() && is_custom(name)
-                })
-                .map(|(name, _)| name.to_owned())
-                .collect();
-            pg_sys::pfree(buffer.cast());
-            given
-        }
+        // SAFETY: live records, read in place; the name only of one a session gave.
+        unsafe { super::nondef::records() }
+            .filter(|&record| unsafe { (*record).source } > pg_sys::GucSource::PGC_S_DATABASE)
+            .map(|record| unsafe { CStr::from_ptr((*record).name) })
+            .filter(|name| is_custom(name))
+            .map(CStr::to_owned)
+            .collect()
     }
 
     /// A setting with a dot in its name, other than `pg_tviews`' own.
     pub(super) fn is_custom(name: &CStr) -> bool {
         let bytes = name.to_bytes();
-        bytes.contains(&b'.') && !bytes.to_ascii_lowercase().starts_with(b"pg_tviews.")
+        bytes.contains(&b'.')
+            && !bytes
+                .get(..10)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pg_tviews."))
     }
 
     /// Set `name` to the value of its server, database and `ALTER ROLE ALL`
@@ -1053,79 +1041,194 @@ mod custom {
         };
         CString::new(text).unwrap_or_default()
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::is_custom;
+
+        #[test]
+        fn custom_settings_are_dotted_and_not_pg_tviews() {
+            for (name, custom) in [
+                (c"app.locale", true),
+                (c"a.b", true),
+                (c"pg_stat_statements.track", true),
+                (c"pg_tviews.lock_escalation_threshold", false),
+                (c"PG_TVIEWS.x", false),
+                (c"pg_tviews.", false),
+                (c"pg_tviewsx.y", true),
+                (c"work_mem", false),
+            ] {
+                assert_eq!(is_custom(name), custom, "{name:?}");
+            }
+        }
+    }
 }
 
-/// The entries of PostgreSQL's serialized settings (`SerializeGUCState`, what a
-/// parallel worker receives): per setting not at its built-in default, its name,
-/// value and source file as NUL-terminated strings, the source line when there is
-/// a file, then its source, context and role as 4-byte integers.
-mod guc_state {
-    use std::ffi::CStr;
+/// The settings not at their built-in default: PostgreSQL's `guc_nondef_list`,
+/// a ring of the `nondef_link`s of every setting whose source is not
+/// `PGC_S_DEFAULT`. Its head is a static of `guc.c`, not exported: the one node of
+/// the ring that is no setting's link, found once per backend. A walk reads a few
+/// dozen links, where serializing the settings formatted every value.
+mod nondef {
+    use pgrx::pg_sys;
+    use std::cell::Cell;
+    use std::collections::HashSet;
 
-    /// Each entry's name and source; stops at the first malformed entry.
-    pub(super) fn entries(state: &[u8]) -> impl Iterator<Item = (&CStr, i32)> {
-        let mut rest = state;
-        std::iter::from_fn(move || {
-            let (name, after) = string(rest)?;
-            let (_value, after) = string(after)?;
-            let (file, mut after) = string(after)?;
-            if !file.is_empty() {
-                after = after.get(4..)?;
+    thread_local! {
+        static HEAD: Cell<*mut pg_sys::dlist_node> = const { Cell::new(std::ptr::null_mut()) };
+    }
+
+    /// The setting whose `nondef_link` is `node`.
+    const fn record_of(node: *mut pg_sys::dlist_node) -> *mut pg_sys::config_generic {
+        node.wrapping_byte_sub(std::mem::offset_of!(pg_sys::config_generic, nondef_link))
+            .cast()
+    }
+
+    /// Every setting not at its built-in default.
+    ///
+    /// SAFETY: reads backend-global state; the records live as long as the
+    /// backend.
+    pub(super) unsafe fn records() -> impl Iterator<Item = *mut pg_sys::config_generic> {
+        let mut head = HEAD.with(Cell::get);
+        if head.is_null() {
+            // SAFETY: forwarded. None: no setting is off its default, the list is
+            // empty.
+            if let Some(found) = unsafe { find_head() } {
+                HEAD.with(|cell| cell.set(found));
+                head = found;
             }
-            let source = i32::from_ne_bytes(after.get(..4)?.try_into().ok()?);
-            // The source, the context and the role.
-            rest = after.get(12..)?;
-            Some((name, source))
+        }
+        // SAFETY: a ring of live nodes through the head.
+        (!head.is_null())
+            .then(|| unsafe { walk(head) })
+            .into_iter()
+            .flatten()
+    }
+
+    /// The settings of the ring whose head is `head`, read as the walk goes.
+    ///
+    /// SAFETY: `head` is the head of a ring of `nondef_link`s, which nothing
+    /// changes while the walk is read.
+    unsafe fn walk(
+        head: *mut pg_sys::dlist_node,
+    ) -> impl Iterator<Item = *mut pg_sys::config_generic> {
+        // SAFETY: every node of the ring is live.
+        let mut node = unsafe { (*head).next };
+        std::iter::from_fn(move || {
+            (node != head).then(|| {
+                let record = record_of(node);
+                // SAFETY: as above.
+                node = unsafe { (*node).next };
+                record
+            })
         })
     }
 
-    fn string(bytes: &[u8]) -> Option<(&CStr, &[u8])> {
-        let text = CStr::from_bytes_until_nul(bytes).ok()?;
-        Some((text, bytes.get(text.to_bytes().len() + 1..)?))
+    /// The head of the list, from a setting off its default; `None` when every
+    /// setting is at its default (the list is empty).
+    ///
+    /// SAFETY: reads backend-global state.
+    unsafe fn find_head() -> Option<*mut pg_sys::dlist_node> {
+        let mut count = 0;
+        // SAFETY: an array of `count` live records, in the current memory context.
+        let (records, start) = unsafe {
+            let array = pg_sys::get_guc_variables(&raw mut count);
+            let all = std::slice::from_raw_parts(array, usize::try_from(count).unwrap_or(0));
+            let records: HashSet<usize> = all.iter().map(|r| r.addr()).collect();
+            let start = all
+                .iter()
+                .find(|r| (***r).source != pg_sys::GucSource::PGC_S_DEFAULT)
+                .map(|r| &raw mut (**r).nondef_link);
+            pg_sys::pfree(array.cast());
+            (records, start)
+        };
+        // SAFETY: `start` is a node of the ring.
+        let head = unsafe { head_among(start?, |record| records.contains(&record.addr())) };
+        if head.is_none() {
+            pgrx::error!("pg_tviews: the list of settings off their default has no single head");
+        }
+        head
+    }
+
+    /// The one node of the ring through `start` that is no setting's link, as
+    /// `is_record` tells settings; `None` unless exactly one.
+    ///
+    /// SAFETY: `start` is a node of a ring of live nodes.
+    unsafe fn head_among(
+        start: *mut pg_sys::dlist_node,
+        is_record: impl Fn(*mut pg_sys::config_generic) -> bool,
+    ) -> Option<*mut pg_sys::dlist_node> {
+        let mut heads = Vec::new();
+        // SAFETY: every node of the ring is live.
+        let mut node = unsafe { (*start).next };
+        while node != start {
+            if !is_record(record_of(node)) {
+                heads.push(node);
+            }
+            // SAFETY: as above.
+            node = unsafe { (*node).next };
+        }
+        match heads[..] {
+            [head] => Some(head),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
     mod tests {
-        use super::entries;
+        use super::{head_among, record_of, walk};
+        use pgrx::pg_sys;
 
-        fn entry(name: &str, value: &str, file: &str, source: i32) -> Vec<u8> {
-            let mut bytes = Vec::new();
-            for part in [name, value, file] {
-                bytes.extend_from_slice(part.as_bytes());
-                bytes.push(0);
+        /// A ring of `n` settings and a head, linked as `dlist_push_tail` would.
+        fn ring(n: usize) -> (Box<pg_sys::dlist_node>, Vec<pg_sys::config_generic>) {
+            let mut head = Box::new(pg_sys::dlist_node {
+                prev: std::ptr::null_mut(),
+                next: std::ptr::null_mut(),
+            });
+            // Never grown after this: the links point into it.
+            let mut records: Vec<pg_sys::config_generic> =
+                (0..n).map(|_| pg_sys::config_generic::default()).collect();
+            let mut nodes: Vec<*mut pg_sys::dlist_node> = vec![&raw mut *head];
+            nodes.extend(records.iter_mut().map(|r| &raw mut r.nondef_link));
+            for i in 0..nodes.len() {
+                let next = nodes[(i + 1) % nodes.len()];
+                let prev = nodes[(i + nodes.len() - 1) % nodes.len()];
+                // SAFETY: boxed nodes outlive the test.
+                unsafe {
+                    (*nodes[i]).next = next;
+                    (*nodes[i]).prev = prev;
+                }
             }
-            if !file.is_empty() {
-                bytes.extend_from_slice(&7_i32.to_ne_bytes());
-            }
-            for n in [source, 2, 10] {
-                bytes.extend_from_slice(&n.to_ne_bytes());
-            }
-            bytes
+            (head, records)
         }
 
         #[test]
-        fn reads_names_and_sources() {
-            let mut state = entry("work_mem", "4096", "/etc/pg.conf", 3);
-            state.extend(entry("app.locale", "xx", "", 13));
-            state.extend(entry("app.empty", "", "", 7));
-            let read: Vec<(String, i32)> = entries(&state)
-                .map(|(name, source)| (name.to_string_lossy().into_owned(), source))
-                .collect();
-            assert_eq!(
-                read,
-                [
-                    ("work_mem".to_string(), 3),
-                    ("app.locale".to_string(), 13),
-                    ("app.empty".to_string(), 7)
-                ]
-            );
+        fn walk_lists_every_setting_once() {
+            let (mut head, mut records) = ring(3);
+            let expected: Vec<_> = records.iter_mut().map(|r| &raw mut *r).collect();
+            // SAFETY: a well-formed ring.
+            let walked: Vec<_> = unsafe { walk(&raw mut *head) }.collect();
+            assert_eq!(walked, expected);
         }
 
         #[test]
-        fn stops_at_a_truncated_entry() {
-            let mut state = entry("app.a", "1", "", 13);
-            state.extend_from_slice(b"app.b\0");
-            assert_eq!(entries(&state).count(), 1);
+        fn head_is_the_node_no_setting_owns() {
+            let (mut head, mut records) = ring(3);
+            let known: Vec<usize> = records.iter_mut().map(|r| (&raw mut *r).addr()).collect();
+            let start = &raw mut records[1].nondef_link;
+            // SAFETY: a well-formed ring.
+            let found = unsafe { head_among(start, |r| known.contains(&r.addr())) };
+            assert_eq!(found, Some(&raw mut *head));
+            assert_eq!(record_of(start), &raw mut records[1]);
+        }
+
+        #[test]
+        fn no_head_when_two_nodes_are_unknown() {
+            let (_head, mut records) = ring(3);
+            let known = (&raw mut records[0]).addr();
+            let start = &raw mut records[0].nondef_link;
+            // SAFETY: a well-formed ring.
+            assert_eq!(unsafe { head_among(start, |r| r.addr() == known) }, None);
         }
     }
 }
@@ -1196,7 +1299,7 @@ mod planner {
 
     /// A setting's value as its record holds it.
     #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Value {
+    pub(super) enum Value {
         Bool(bool),
         Int(i32),
         Real(f64),
@@ -1299,7 +1402,7 @@ mod planner {
     }
 
     /// SAFETY: a NUL-terminated name.
-    unsafe fn record(name: &CStr) -> Option<*mut pg_sys::config_generic> {
+    pub(super) unsafe fn record(name: &CStr) -> Option<*mut pg_sys::config_generic> {
         // SAFETY: forwarded; missing_ok, so a setting this server lacks is None.
         let record = unsafe {
             pg_sys::find_option(name.as_ptr(), false, true, pg_sys::DEBUG1.cast_signed())
@@ -1328,7 +1431,7 @@ mod planner {
     }
 
     /// SAFETY: as [`reset_of`].
-    unsafe fn current_of(record: *mut pg_sys::config_generic) -> Value {
+    pub(super) unsafe fn current_of(record: *mut pg_sys::config_generic) -> Value {
         // SAFETY: as above; each record's variable is the setting's C variable.
         unsafe {
             match (*record).vartype {
@@ -1350,7 +1453,7 @@ mod planner {
     /// it does not parse.
     ///
     /// SAFETY: as [`reset_of`].
-    unsafe fn parse(record: *mut pg_sys::config_generic, text: &CStr) -> Option<Value> {
+    pub(super) unsafe fn parse(record: *mut pg_sys::config_generic, text: &CStr) -> Option<Value> {
         // SAFETY: as above; the parsers only read `text` and write the result.
         unsafe {
             let flags = (*record).flags;
@@ -1439,6 +1542,88 @@ mod planner {
                 Some((name.to_string(), value.to_string()))
             })
             .collect()
+    }
+}
+
+/// The [`RENDER_SETTINGS`] and [`PLAN_SETTINGS`] by their records, found once per
+/// backend, each with the value its text sets: a frame whose settings hold them
+/// already reads one variable per setting and looks none up by name. A string
+/// setting is compared on the text it holds, which equals the pin's only when
+/// setting the pin would leave it as it is.
+mod fixed {
+    use super::planner::{Value, current_of, parse, record};
+    use pgrx::pg_sys;
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+
+    struct Fixed {
+        name: &'static CStr,
+        text: &'static CStr,
+        /// None for a setting this server lacks: pinned by name.
+        record: Option<*mut pg_sys::config_generic>,
+        /// The value `text` sets; None for a string setting.
+        value: Option<Value>,
+    }
+
+    thread_local! {
+        static FIXED: RefCell<Vec<Fixed>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Set every fixed setting whose value differs from its pin.
+    ///
+    /// SAFETY: the caller opened the GUC nest level the settings are restored at.
+    pub(super) unsafe fn pin_all() {
+        FIXED.with(|fixed| {
+            let mut fixed = fixed.borrow_mut();
+            if fixed.is_empty() {
+                *fixed = super::RENDER_SETTINGS
+                    .into_iter()
+                    .chain(super::PLAN_SETTINGS)
+                    .map(|(name, text)| {
+                        // SAFETY: built-in settings, looked up by name.
+                        let record = unsafe { record(name) };
+                        let value = record
+                            // SAFETY: a live record.
+                            .filter(|r| unsafe { (**r).vartype } != pg_sys::config_type::PGC_STRING)
+                            // SAFETY: a live record of a typed setting.
+                            .and_then(|r| unsafe { parse(r, text) });
+                        Fixed {
+                            name,
+                            text,
+                            record,
+                            value,
+                        }
+                    })
+                    .collect();
+            }
+            for pin in fixed.iter() {
+                // SAFETY: built-in records live as long as the backend.
+                if !unsafe { holds(pin) } {
+                    // SAFETY: the caller opened the nest level.
+                    unsafe { super::set_local(pin.name, pin.text) };
+                }
+            }
+        });
+    }
+
+    /// Whether the setting has its pin's value now.
+    ///
+    /// SAFETY: `pin.record` is live.
+    unsafe fn holds(pin: &Fixed) -> bool {
+        let Some(record) = pin.record else {
+            return false;
+        };
+        // SAFETY: the record's vartype says which struct it is.
+        unsafe {
+            match pin.value {
+                Some(value) => current_of(record) == value,
+                None if (*record).vartype == pg_sys::config_type::PGC_STRING => {
+                    let current = *(*record.cast::<pg_sys::config_string>()).variable;
+                    !current.is_null() && CStr::from_ptr(current) == pin.text
+                }
+                None => false,
+            }
+        }
     }
 }
 

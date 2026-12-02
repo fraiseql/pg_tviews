@@ -316,8 +316,8 @@ fn create_tview_inner(
     Ok(rows)
 }
 
-/// Fill a new TVIEW's table from its backing view `view_oid`: a UNION view
-/// returning one key twice is refused first, instead of failing on the primary
+/// Fill a new TVIEW's table from its backing view `view_oid`: a view that may
+/// return one key twice is refused first if it does, instead of failing on the primary
 /// key (ADR 0216). Returns the rows written.
 fn fill_new(
     schema: &str,
@@ -326,7 +326,7 @@ fn fill_new(
     lineage: &crate::lineage::Lineage,
     settings: &[(String, String)],
 ) -> TViewResult<u64> {
-    if lineage.set_operation {
+    if lineage.keys_may_repeat {
         // The current user, the creator or a replace's owner frame, owns the new
         // TVIEW: its SQL runs in that role's frame.
         // SAFETY: reads backend-global state.

@@ -1,10 +1,5 @@
 {
-  "direct": [
-    [
-      "text",
-      "text"
-    ]
-  ],
+  "direct": [],
   "embeds": [
     {
       "entity": "doc",
@@ -19,6 +14,7 @@
     "column": "pk_note",
     "type": "integer"
   },
+  "keys_may_repeat": true,
   "paths": [
     {
       "entity_name": "note",
@@ -42,7 +38,6 @@
     }
   ],
   "references": [],
-  "set_operation": false,
   "tables": [
     {
       "attnums": [
