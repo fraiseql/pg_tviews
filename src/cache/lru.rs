@@ -9,7 +9,10 @@ use std::hash::Hash;
 /// bytes but for the one entry last inserted.
 pub struct SizedLru<K, V> {
     entries: HashMap<K, Entry<V>>,
-    /// Last use → key: the first is the least recently used.
+    /// The use each entry was filed under → key. A use since then only stamps the
+    /// entry; eviction files it again before judging it, so the first entry
+    /// whose stamp matches is the least recently used, and a hit costs no
+    /// reordering.
     order: BTreeMap<u64, K>,
     tick: u64,
     total: usize,
@@ -19,7 +22,10 @@ pub struct SizedLru<K, V> {
 struct Entry<V> {
     value: V,
     bytes: usize,
+    /// Its last use.
     used: u64,
+    /// The use it is filed under in `order`.
+    filed: u64,
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> SizedLru<K, V> {
@@ -44,9 +50,7 @@ impl<K: Eq + Hash + Clone, V: Clone> SizedLru<K, V> {
     pub fn get(&mut self, key: &K) -> Option<V> {
         let tick = self.next_tick();
         let entry = self.entries.get_mut(key)?;
-        self.order.remove(&entry.used);
         entry.used = tick;
-        self.order.insert(tick, key.clone());
         Some(entry.value.clone())
     }
 
@@ -63,6 +67,7 @@ impl<K: Eq + Hash + Clone, V: Clone> SizedLru<K, V> {
                 value,
                 bytes,
                 used: tick,
+                filed: tick,
             },
         );
         self.total += bytes;
@@ -108,7 +113,7 @@ impl<K: Eq + Hash + Clone, V: Clone> SizedLru<K, V> {
     /// Forget `key`, returning its value.
     fn remove(&mut self, key: &K) -> Option<V> {
         let entry = self.entries.remove(key)?;
-        self.order.remove(&entry.used);
+        self.order.remove(&entry.filed);
         self.total -= entry.bytes;
         Some(entry.value)
     }
@@ -117,16 +122,29 @@ impl<K: Eq + Hash + Clone, V: Clone> SizedLru<K, V> {
     /// until the budget holds.
     fn evict_but(&mut self, keep: u64) -> Vec<V> {
         let mut evicted = Vec::new();
+        let mut skipped = None;
         while self.total > self.budget {
-            let Some(oldest) = self
+            let Some((filed, key)) = self
                 .order
-                .iter()
-                .find(|&(&used, _)| used != keep)
-                .map(|(_, key)| key.clone())
+                .range(skipped.map_or(0, |s: u64| s + 1)..)
+                .next()
+                .map(|(&filed, key)| (filed, key.clone()))
             else {
                 break;
             };
-            evicted.extend(self.remove(&oldest));
+            let used = self.entries.get(&key).map_or(filed, |entry| entry.used);
+            if used != filed {
+                // Used since it was filed: file it under that use.
+                self.order.remove(&filed);
+                self.order.insert(used, key.clone());
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    entry.filed = used;
+                }
+            } else if used == keep {
+                skipped = Some(filed);
+            } else {
+                evicted.extend(self.remove(&key));
+            }
         }
         evicted
     }
@@ -156,6 +174,33 @@ mod tests {
         assert_eq!(lru.get(&"a"), Some(1));
         assert_eq!(lru.insert("d", 4, 10), vec![2]);
         assert_eq!(lru.get(&"a"), Some(1));
+    }
+
+    #[test]
+    fn uses_since_filing_count_in_the_order() {
+        let mut lru = SizedLru::new(30);
+        lru.insert("a", 1, 10);
+        lru.insert("b", 2, 10);
+        lru.insert("c", 3, 10);
+        lru.get(&"b");
+        lru.get(&"a");
+        lru.get(&"b");
+        assert_eq!(lru.insert("d", 4, 10), vec![3]);
+        assert_eq!(lru.insert("e", 5, 10), vec![1]);
+        lru.get(&"d");
+        assert_eq!(lru.insert("f", 6, 10), vec![2]);
+        assert_eq!(lru.insert("g", 7, 10), vec![5]);
+        assert_eq!((lru.count(), lru.total()), (3, 30));
+    }
+
+    #[test]
+    fn a_grown_entry_used_before_stays() {
+        let mut lru = SizedLru::new(30);
+        lru.insert("a", 1, 10);
+        lru.insert("b", 2, 10);
+        lru.get(&"a");
+        assert_eq!(lru.resize(&"a", 25), vec![2]);
+        assert_eq!((lru.count(), lru.total()), (1, 25));
     }
 
     #[test]
