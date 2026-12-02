@@ -82,5 +82,6 @@ branch), or keep one row per key with `DISTINCT ON` over the UNION, ordered by p
   fill or full refresh with `23505`. The plan's `set_operation` became `keys_may_repeat`, set
   also when the key does not determine the row by the order rule's *at most one row* analysis
   (`lineage::walk::order::determines_rows`). Such a TVIEW is recomputed, never patched, and
-  refused with `DuplicateKey` on every path. The refresh upsert checks its source for a key
-  returned twice for every TVIEW, so a duplicate is always named (#278).
+  refused with `DuplicateKey` on every path. A TVIEW whose definition shows its key determines
+  its row carries no duplicate check: a check on every TVIEW (#278) cost price-like recompute
+  writes 8 % and could only ever see what the definition rules out.
