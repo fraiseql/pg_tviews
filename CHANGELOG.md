@@ -7,16 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-beta.42] - 2026-12-02
+
 ### Security
 
-- **A write no longer locks whole a relation its role may not write** (E1-06c). A write
-  that refreshed its TVIEW in full (a table under the `full_refresh` policy, a `TRUNCATE`,
-  the catch-up after `pg_tviews_resume_triggers()`) locked every table the TVIEW joins
-  and every TVIEW it embeds as a whole, until the writer's transaction ended. A role that
-  may write one table could hold back every writer of the others. Such a write by a role
-  without the TVIEW owner's privileges must now be able to write each of those relations,
-  or it is refused with `42501` before any lock, the relation named. The health check's
-  new component `full_refresh_routes` lists the relations per TVIEW.
+- **A write no longer locks a whole relation its role may not write**
+  (GHSA-7rfp-rgfm-5wjp). A write that refreshed its TVIEW in full (a table under the
+  `full_refresh` policy, a `TRUNCATE`, the catch-up after `pg_tviews_resume_triggers()`)
+  locked every table the TVIEW joins and every TVIEW it embeds as a whole, until the
+  writer's transaction ended. A role that may write one table could hold back every writer
+  of the others. Such a write by a role without the TVIEW owner's privileges must now be
+  able to write each of those relations, or it is refused with `42501` before any lock,
+  the relation named. The health check's new component `full_refresh_routes` lists the
+  relations per TVIEW.
 
 ### Fixed
 
@@ -3159,7 +3162,8 @@ First beta: a feature-complete transactional materialized JSONB view system.
 
 - Initial project structure on pgrx.
 
-[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.41...HEAD
+[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.42...HEAD
+[0.1.0-beta.42]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.41...v0.1.0-beta.42
 [0.1.0-beta.41]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.40...v0.1.0-beta.41
 [0.1.0-beta.40]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.39...v0.1.0-beta.40
 [0.1.0-beta.39]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.38...v0.1.0-beta.39
