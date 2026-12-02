@@ -350,9 +350,12 @@ void run and the rerun. The void first run is kept apart in `results-s2-void/`.
 | `write_active` p50 / p99 | 13 / 260 → 13 / 269 | 5.4 / 347 → 6.4 / 257 |
 | transactions/s | 311 → 295 | 791 → 640 |
 
-B is stable. C's advantage holds but is smaller: 2.8× on `read_active` p99 against B, and
-2.1× against D's single run (194 ms), which was not repeated. On writes C and B are now
-level. The gate still passes, with a thin margin against D.
+D was repeated too (2026-12-02): `read_active` 45 / 201, `write_active` 50 / 279, 206
+transactions/s, against 49 / 194, 51 / 192 and 205 in its first run.
+
+B and D are stable. C's advantage holds but is smaller than the first run showed: on
+`read_active` p99, 2.8× against B and 2.2× against D (repeat against repeat). On writes C
+is level with B and D. **The gate passes**, on reads, in the scattered scenario only.
 
 ## Consequences
 
