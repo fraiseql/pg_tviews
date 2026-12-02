@@ -19,6 +19,8 @@
 #   TIMEOUT=120s             a step's statement_timeout (default)
 #   OUT=dir                  keep each run's plans in dir
 set -euo pipefail
+# psql's \timing line is parsed below: in English whatever the locale.
+export LC_ALL=C
 read -r -a sizes <<<"${SIZES:-20000 200000}"
 read -r -a shapes <<<"${SHAPES:-plain aggregate}"
 timeout="${TIMEOUT:-120s}"
