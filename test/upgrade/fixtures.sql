@@ -207,11 +207,11 @@ INSERT INTO tb_event (pk_event, kind) VALUES (1, 'a'), (150, 'b');
 SELECT pg_tviews_create('tv_event', $$
     SELECT pk_event, id, jsonb_build_object('kind', kind) AS data FROM tb_event $$);
 
--- A materialized view read under full_refresh (#189, from 0.1.0-beta.26): no
--- trigger watches it, and re-registering the TVIEW installs none (#308).
-SELECT COALESCE(NULLIF(pg_catalog.split_part(extversion, 'beta.', 2), '')::int >= 26, false)
-       AS matview_fixture
-FROM pg_catalog.pg_extension WHERE extname = 'pg_tviews' \gset
+-- A materialized view read under full_refresh (#189): no trigger watches it, and
+-- re-registering the TVIEW installs none (#308). It needs pg_tviews_create's
+-- options argument, which a release has only from 0.1.0-beta.30 on.
+SELECT EXISTS (SELECT FROM pg_catalog.pg_proc
+               WHERE proname = 'pg_tviews_create' AND pronargs = 3) AS matview_fixture \gset
 \if :matview_fixture
 CREATE MATERIALIZED VIEW mv_user_name AS SELECT pk_user, name FROM tb_user;
 SELECT pg_tviews_create('tv_byline', $$
