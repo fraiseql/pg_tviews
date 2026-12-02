@@ -54,6 +54,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier release still reads.
 - `uuid` 1.29.3.
 
+### Performance
+
+- **Writes that patch a TVIEW are 3–6 % faster than in 0.1.0-beta.41.** Entering the owner's
+  settings now reads only the settings a session moved off their default, by record, not by
+  name; a kept plan's reuse no longer reorders the cache; and a TVIEW whose definition rules
+  out a repeated key skips the duplicate check. They remain about 5 % slower than
+  0.1.0-beta.40 for the single-row patches that beta.41's owner checks made dearer
+  (`test/bench/write_path/compare.sh`, 7 interleaved rounds on one quiet machine).
+- With the narrower escalation (#294), a save that reads a table by another column no
+  longer waits behind a bulk write on it: in `test/bench/escalation/run.sh`, the save p99
+  with a bulk write running went from 2,052 ms to 13 ms.
+
 ### Build
 
 - The nightly assertion build finds its PostgreSQL through `cargo pgrx info pg-config`
