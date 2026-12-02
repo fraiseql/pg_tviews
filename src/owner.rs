@@ -911,22 +911,22 @@ mod custom {
     ///
     /// SAFETY: reads backend-global state.
     unsafe fn session_given() -> Vec<CString> {
-        // SAFETY: live records, read in place.
+        // SAFETY: live records, read in place; the name only of one a session gave.
         unsafe { super::nondef::records() }
-            .into_iter()
-            .filter_map(|record| {
-                // SAFETY: a live record and its NUL-terminated name.
-                let (name, source) = unsafe { (CStr::from_ptr((*record).name), (*record).source) };
-                (source > pg_sys::GucSource::PGC_S_DATABASE && is_custom(name))
-                    .then(|| name.to_owned())
-            })
+            .filter(|&record| unsafe { (*record).source } > pg_sys::GucSource::PGC_S_DATABASE)
+            .map(|record| unsafe { CStr::from_ptr((*record).name) })
+            .filter(|name| is_custom(name))
+            .map(CStr::to_owned)
             .collect()
     }
 
     /// A setting with a dot in its name, other than `pg_tviews`' own.
     pub(super) fn is_custom(name: &CStr) -> bool {
         let bytes = name.to_bytes();
-        bytes.contains(&b'.') && !bytes.to_ascii_lowercase().starts_with(b"pg_tviews.")
+        bytes.contains(&b'.')
+            && !bytes
+                .get(..10)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pg_tviews."))
     }
 
     /// Set `name` to the value of its server, database and `ALTER ROLE ALL`
@@ -1041,6 +1041,27 @@ mod custom {
         };
         CString::new(text).unwrap_or_default()
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::is_custom;
+
+        #[test]
+        fn custom_settings_are_dotted_and_not_pg_tviews() {
+            for (name, custom) in [
+                (c"app.locale", true),
+                (c"a.b", true),
+                (c"pg_stat_statements.track", true),
+                (c"pg_tviews.lock_escalation_threshold", false),
+                (c"PG_TVIEWS.x", false),
+                (c"pg_tviews.", false),
+                (c"pg_tviewsx.y", true),
+                (c"work_mem", false),
+            ] {
+                assert_eq!(is_custom(name), custom, "{name:?}");
+            }
+        }
+    }
 }
 
 /// The settings not at their built-in default: PostgreSQL's `guc_nondef_list`,
@@ -1067,36 +1088,40 @@ mod nondef {
     ///
     /// SAFETY: reads backend-global state; the records live as long as the
     /// backend.
-    pub(super) unsafe fn records() -> Vec<*mut pg_sys::config_generic> {
+    pub(super) unsafe fn records() -> impl Iterator<Item = *mut pg_sys::config_generic> {
         let mut head = HEAD.with(Cell::get);
         if head.is_null() {
-            // SAFETY: forwarded.
-            match unsafe { find_head() } {
-                Some(found) => {
-                    HEAD.with(|cell| cell.set(found));
-                    head = found;
-                }
-                // No setting is off its default: the list is empty.
-                None => return Vec::new(),
+            // SAFETY: forwarded. None: no setting is off its default, the list is
+            // empty.
+            if let Some(found) = unsafe { find_head() } {
+                HEAD.with(|cell| cell.set(found));
+                head = found;
             }
         }
         // SAFETY: a ring of live nodes through the head.
-        unsafe { walk(head) }
+        (!head.is_null())
+            .then(|| unsafe { walk(head) })
+            .into_iter()
+            .flatten()
     }
 
-    /// The settings of the ring whose head is `head`.
+    /// The settings of the ring whose head is `head`, read as the walk goes.
     ///
-    /// SAFETY: `head` is the head of a ring of `nondef_link`s.
-    unsafe fn walk(head: *mut pg_sys::dlist_node) -> Vec<*mut pg_sys::config_generic> {
-        let mut records = Vec::new();
+    /// SAFETY: `head` is the head of a ring of `nondef_link`s, which nothing
+    /// changes while the walk is read.
+    unsafe fn walk(
+        head: *mut pg_sys::dlist_node,
+    ) -> impl Iterator<Item = *mut pg_sys::config_generic> {
         // SAFETY: every node of the ring is live.
         let mut node = unsafe { (*head).next };
-        while node != head {
-            records.push(record_of(node));
-            // SAFETY: as above.
-            node = unsafe { (*node).next };
-        }
-        records
+        std::iter::from_fn(move || {
+            (node != head).then(|| {
+                let record = record_of(node);
+                // SAFETY: as above.
+                node = unsafe { (*node).next };
+                record
+            })
+        })
     }
 
     /// The head of the list, from a setting off its default; `None` when every
@@ -1182,7 +1207,8 @@ mod nondef {
             let (mut head, mut records) = ring(3);
             let expected: Vec<_> = records.iter_mut().map(|r| &raw mut *r).collect();
             // SAFETY: a well-formed ring.
-            assert_eq!(unsafe { walk(&raw mut *head) }, expected);
+            let walked: Vec<_> = unsafe { walk(&raw mut *head) }.collect();
+            assert_eq!(walked, expected);
         }
 
         #[test]
