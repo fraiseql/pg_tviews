@@ -237,6 +237,43 @@ pub(crate) struct UpsertInto<'a> {
     pub conflict: &'a str,
 }
 
+/// How a refresh upsert refuses a key its source returns twice (ADR 0216): from
+/// the rows it reads, writing none, so the view is read once. Only for a TVIEW
+/// whose definition does not show its key determines its row
+/// (`keys_may_repeat`): the check is SQL every write of the TVIEW pays. Where
+/// the definition shows it, a second row for a key cannot come from the view;
+/// should one come all the same, PostgreSQL's `ON CONFLICT` refuses the command
+/// (21000, which `pg_tviews.test_diag_21000` explains), and nothing is written.
+struct DuplicateCheck {
+    /// The `dup` CTE, with its trailing comma, or nothing.
+    cte: String,
+    /// The INSERT's filter: no row when `dup` found a key.
+    unless: &'static str,
+    /// The duplicate key the statement returns, or NULL.
+    key: &'static str,
+}
+
+impl DuplicateCheck {
+    fn new(keys_may_repeat: bool, qi_key: &str) -> Self {
+        if keys_may_repeat {
+            Self {
+                cte: format!(
+                    "dup AS (SELECT {qi_key}::pg_catalog.text AS key FROM src \
+                     GROUP BY {qi_key} HAVING pg_catalog.count(*) > 1 LIMIT 1), "
+                ),
+                unless: "WHERE NOT EXISTS (SELECT FROM dup)",
+                key: "(SELECT key FROM dup)",
+            }
+        } else {
+            Self {
+                cte: String::new(),
+                unless: "",
+                key: "NULL::pg_catalog.text",
+            }
+        }
+    }
+}
+
 /// Run `INSERT INTO qi_tv (col_list) <source_sql> ON CONFLICT (<conflict_key>) <action>`,
 /// record the rows its no-op guard skipped and journal the
 /// rows it inserted or updated.
@@ -273,24 +310,18 @@ pub(crate) fn run_counted_upsert(
     };
     #[cfg(not(feature = "test-hooks"))]
     let insert_from = "src";
-    // A key the view returns twice is refused (ADR 0216) from the rows the upsert
-    // reads, which then writes none: the view is read once. Checked for every
-    // TVIEW, a key that cannot repeat by its definition included: two rows for
-    // one key are always named, never PostgreSQL's ON CONFLICT error.
-    let duplicate = format!(
-        "dup AS (SELECT {qi_key}::pg_catalog.text AS key FROM src \
-                 GROUP BY {qi_key} HAVING pg_catalog.count(*) > 1 LIMIT 1), "
-    );
+    let DuplicateCheck { cte, unless, key } =
+        DuplicateCheck::new(meta.plan.keys_may_repeat, &qi_key);
     let sql = format!(
-        "WITH src AS ({source_sql}), {duplicate}\
+        "WITH src AS ({source_sql}), {cte}\
          written AS (INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM {insert_from} \
-                     WHERE NOT EXISTS (SELECT FROM dup) \
+                     {unless} \
                      {conflict} RETURNING {qi_pk}::pg_catalog.int8 AS k, {} AS i, {} AS r, \
                                           xmax = 0 AS inserted, \
                                           {qi_key}::pg_catalog.text AS key) \
          SELECT (SELECT array_agg({qi_key}::pg_catalog.text) FROM src), \
                 (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(k, i, inserted, r, key)) \
-                 FROM written), (SELECT key FROM dup)",
+                 FROM written), {key}",
         meta.id_text(qi_tv),
         meta.reference_values(qi_tv, old.is_none())
     );
@@ -586,6 +617,24 @@ pub(crate) fn run_journaled_delete(
 mod tests {
     fn cols(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn duplicate_check_runs_only_where_keys_may_repeat() {
+        let check = super::DuplicateCheck::new(true, r#""pk_post""#);
+        assert_eq!(
+            (check.cte.as_str(), check.unless, check.key),
+            (
+                r#"dup AS (SELECT "pk_post"::pg_catalog.text AS key FROM src GROUP BY "pk_post" HAVING pg_catalog.count(*) > 1 LIMIT 1), "#,
+                "WHERE NOT EXISTS (SELECT FROM dup)",
+                "(SELECT key FROM dup)"
+            )
+        );
+        let none = super::DuplicateCheck::new(false, r#""pk_post""#);
+        assert_eq!(
+            (none.cte.as_str(), none.unless, none.key),
+            ("", "", "NULL::pg_catalog.text")
+        );
     }
 
     #[test]

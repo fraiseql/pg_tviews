@@ -28,10 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DuplicateKey` (`21000`, the key named), as for a UNION (ADR 0216). Such a TVIEW is
   recomputed, never patched. A definition whose key provably names one row (joins by
   unique keys, groups, `DISTINCT`) is unchanged.
-- **Every refresh names a key its source returns twice** (#278). The check ADR 0216
-  made for UNION TVIEWs now covers every TVIEW. PostgreSQL's
-  `ON CONFLICT … a second time` from a refresh therefore means a row written twice in one
-  command, never a duplicate in the source.
+- **Every TVIEW whose key may repeat names a key its source returns twice** (#278). The
+  check ADR 0216 made for UNION TVIEWs covers each TVIEW of the fix above. A TVIEW whose
+  definition shows its key names one row carries no check, so its writes cost what they
+  did: its source cannot return a key twice. PostgreSQL's `ON CONFLICT … a second time`
+  from a refresh therefore means a row written twice in one command, which test builds'
+  `pg_tviews.test_diag_21000` explains.
 
 ### Changed
 
@@ -50,6 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/operations/performance-tuning.md#kept-plans-per-backend`.
 - The stored plan's `set_operation` is now `keys_may_repeat`. A plan stored by an
   earlier release still reads.
+- `uuid` 1.29.3.
+
+### Build
+
+- The nightly assertion build finds its PostgreSQL through `cargo pgrx info pg-config`
+  and retries its download. It had picked an unpacking directory on most nights since
+  mid-November and stopped before its fuzzers.
+- The nightly runs `test/bench/time_refresh/deadlock_check.sh` and fails on any failed
+  concurrent save (#322).
 
 ## [0.1.0-beta.41] - 2026-11-26
 
