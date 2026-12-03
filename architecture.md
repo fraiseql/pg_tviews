@@ -10,7 +10,7 @@ says how. The decisions behind it are in `docs/adr/`; the SQL surface is in
 
 | Object | What it is |
 |---|---|
-| `tv_<entity>` | The materialized table, in the schema the user chose. Its primary key is the TVIEW's identity column. UNLOGGED unless `pg_tviews.unlogged_by_default` is off. |
+| `tv_<entity>` | The materialized table, in the schema the user chose. Its primary key is the TVIEW's identity column. LOGGED unless the TVIEW declares `logged: false` ([ADR 0220](docs/adr/0220-settings.md)). |
 | Backing view `tviews.<schema>__tv_<entity>` | The definition, as a view. Every refresh reads it. Owned like its table, `SELECT` granted as on its table ([ADR 0136, #181 amendment](docs/adr/0136-tool-facing-surface.md)). |
 | `tviews.pg_tview_meta` | One row per TVIEW: entity, OIDs, definition, identity, policies and declarations, and the propagation plan (`plan`). Internal: tools read `tviews.registry` instead. |
 | Triggers on base tables | Installed per TVIEW from its plan (below). |
