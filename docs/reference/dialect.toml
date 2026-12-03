@@ -305,8 +305,8 @@ id = "partitioned"
 axis = "B"
 shape = "Partitioned base table"
 example = "`tb_event` partitioned by range"
-maintained = "row by row through a row trigger on the root; every partition gets the flush and `TRUNCATE` triggers, so writes naming a partition refresh too. `DROP`, `DETACH` and `ATTACH` of a partition refresh the rows it carries"
-tests = ["refresh/regress_partition_direct_write.sql", "refresh/regress_partitioned_entity_table.sql", "ddl/regress_partition_truncate_attach.sql", "ddl/regress_issue_261_partition_drop.sql"]
+maintained = "row by row through a row trigger on the root; every partition gets the flush and `TRUNCATE` triggers, so writes naming a partition refresh too. `DROP`, `DETACH` and `ATTACH` of a partition refresh the rows it carries. A definition naming a partition is refused (`0A000`): read the root"
+tests = ["refresh/regress_partition_direct_write.sql", "refresh/regress_partitioned_entity_table.sql", "ddl/regress_partition_truncate_attach.sql", "ddl/regress_issue_261_partition_drop.sql", "ddl/regress_partition_read_refused.sql"]
 walker = ["src/dependency/triggers.rs"]
 gen_exempt = "the regression tests named"
 

@@ -590,6 +590,12 @@ impl FollowUps {
 
     /// What must happen before `PostgreSQL` runs the statement.
     fn prepare(&self) {
+        if let Some(ddl) = &self.partition_ddl {
+            // SAFETY: the statement's parse tree outlives the statement.
+            if let Err(e) = unsafe { ddl.refuse_attaching_read() } {
+                e.raise();
+            }
+        }
         for &(partition, lock_parent) in &self.leaving_partitions {
             if let Err(e) = crate::delta::map_leaving_partition(partition, lock_parent) {
                 e.raise_in("pg_tviews: could not map the rows of a partition leaving its tree");

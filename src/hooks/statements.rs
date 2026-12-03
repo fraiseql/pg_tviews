@@ -354,6 +354,45 @@ pub(super) struct PartitionDdl {
 }
 
 impl PartitionDdl {
+    /// Refuse an `ATTACH PARTITION` of a table a TVIEW reads directly (#331): once
+    /// a partition, writes routed through the root, rows moving between
+    /// partitions and a `TRUNCATE` of the root would reach it past the triggers
+    /// installed for that read, as for a definition naming a partition, which
+    /// create refuses.
+    ///
+    /// SAFETY: the `RangeVar`s come from the statement's parse tree, which outlives
+    /// the statement.
+    pub(super) unsafe fn refuse_attaching_read(&self) -> TViewResult<()> {
+        for &rv in &self.attached {
+            // SAFETY: see above.
+            let oid = unsafe { resolve_relation_oid(rv) };
+            if oid == pg_sys::InvalidOid {
+                continue;
+            }
+            let readers: Vec<String> = crate::catalog::plans()?
+                .iter()
+                .filter(|entry| entry.plan.tables.iter().any(|t| t.relid == oid.to_u32()))
+                .map(|entry| format!("tv_{}", entry.entity))
+                .collect();
+            if readers.is_empty() {
+                continue;
+            }
+            let table = crate::utils::qualified_relname_from_oid(oid)?;
+            return Err(crate::TViewError::DefinitionRefused {
+                reason: format!(
+                    "{table} may not become a partition: {} read{} it directly, and writes \
+                     routed through its new root would reach it past the triggers \
+                     pg_tviews installs for that read; drop or re-create {} to read the \
+                     root with a condition on its partition key first",
+                    readers.join(", "),
+                    if readers.len() == 1 { "s" } else { "" },
+                    if readers.len() == 1 { "it" } else { "them" },
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Give each added partition the triggers its tree's TVIEWs need, and take
     /// ours off each removed one.
     ///

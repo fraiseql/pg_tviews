@@ -309,6 +309,55 @@ fn refuse_inheritance(tables: &std::collections::BTreeSet<u32>) -> crate::TViewR
     }
 }
 
+/// Refuse a read of a table whose writes can bypass the triggers `pg_tviews`
+/// installs on it: an inheritance parent read with its children, a partition.
+fn refuse_hidden_table_writes(graph: &super::QueryGraph) -> crate::TViewResult<()> {
+    refuse_inheritance(&graph.inherited_reads)?;
+    refuse_partition_read(graph)
+}
+
+/// A partition read directly is refused (#331): a write routed through the
+/// root, a row moving between partitions, or a `TRUNCATE` of the partition
+/// reaches it past the triggers `pg_tviews` installs for that read, which would
+/// leave the TVIEW stale. The definition reads the root, with a condition on the
+/// partition key. Checked by `relispartition`, so a sub-partition at any depth,
+/// a partition read through a view, and a tiered TVIEW's own partitions are
+/// covered alike.
+fn refuse_partition_read(graph: &super::QueryGraph) -> crate::TViewResult<()> {
+    let oids: std::collections::BTreeSet<u32> = graph
+        .occurrences
+        .iter()
+        .map(|o| o.relid)
+        .chain(graph.unread_tables.iter().copied())
+        .collect();
+    if oids.is_empty() {
+        return Ok(());
+    }
+    let oids: Vec<pgrx::pg_sys::Oid> = oids.into_iter().map(Into::into).collect();
+    let found = crate::utils::spi::two::<String, String>(
+        "SELECT c.oid::pg_catalog.regclass::pg_catalog.text, \
+                pg_catalog.pg_partition_root(c.oid)::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text \
+         FROM pg_catalog.pg_class c \
+         WHERE c.oid = ANY ($1) AND c.relispartition ORDER BY 1 LIMIT 1",
+        &[crate::utils::spi::oid_array(oids)],
+    );
+    match found {
+        Ok((Some(partition), Some(root))) => Err(crate::TViewError::DefinitionRefused {
+            reason: format!(
+                "the definition reads {partition}, a partition of {root}: a write routed \
+                 through {root}, a row moving between partitions or a TRUNCATE reaches it \
+                 past the triggers pg_tviews installs for that read, and the TVIEW would go \
+                 stale; read {root} with a condition on its partition key instead"
+            ),
+        }),
+        Ok(_) => Ok(()),
+        Err(e) => Err(crate::TViewError::CatalogError {
+            operation: "Read which tables a TVIEW reads are partitions".to_string(),
+            pg_error: e.to_string(),
+        }),
+    }
+}
+
 /// `pg_depend` and the query tree must agree on the base tables `entity` reads.
 fn check_tables_agree(
     entity: &str,
@@ -465,7 +514,7 @@ pub fn analyze(
 
     crate::utils::log_debug!("lineage of tv_{entity}: {graph:?}");
     let settings = walk::dialect::check(view_oid).and_then(|()| walk::settings::check(view_oid))?;
-    refuse_inheritance(&graph.inherited_reads)?;
+    refuse_hidden_table_writes(&graph)?;
     let identity = identity_of(entity, view_oid, &graph)?;
     check_tables_agree(entity, &graph, base_tables)?;
     // After the shape's own refusals, which name what to change more precisely.

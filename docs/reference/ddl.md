@@ -586,6 +586,15 @@ trigger fires only on the table the statement names. So a write or a `TRUNCATE` 
 targets a partition directly refreshes the TVIEW like one through the partitioned
 table, and a `TRUNCATE` of the partitioned table refreshes it in full, once.
 
+A definition reads the partitioned table, never a partition: `pg_tviews_create`
+refuses one that names a partition (`0A000`), in `FROM`, a join, a subquery, a CTE,
+a `LATERAL` subquery or a view it reads, at any depth of the tree. Writes routed
+through the root, rows moving between partitions and a `TRUNCATE` would reach a
+partition read on its own past the triggers installed for that read. Read the root
+with a condition on its partition key instead (`FROM tb_m m WHERE m.part = 1`), which
+follows every write. For the same reason, `ALTER TABLE … ATTACH PARTITION` of a table
+a TVIEW reads directly is refused, naming the TVIEW: re-create it over the root first.
+
 Partitions created (`CREATE TABLE … PARTITION OF`, also from a function such as a
 partition manager's) or attached after the TVIEW get the same triggers, and a
 detached one loses them. `ATTACH`, `DETACH` and `DROP TABLE` of a partition move
