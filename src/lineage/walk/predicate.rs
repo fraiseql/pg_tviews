@@ -125,10 +125,7 @@ impl Walker<'_> {
     pub(super) unsafe fn tview_key_of(&self, var: *mut pg_sys::Var) -> Option<String> {
         // SAFETY: fields of a valid Var; RTE lists of valid levels.
         unsafe {
-            let index = self
-                .levels
-                .len()
-                .checked_sub(1 + (*var).varlevelsup as usize)?;
+            let index = self.level_of((*var).varlevelsup as usize)?;
             let rtindex = usize::try_from((*var).varno).ok()?;
             let Some(RteInfo::Tview { entity, relid, .. }) =
                 self.levels[index].rtes.get(rtindex.wrapping_sub(1))
@@ -411,15 +408,21 @@ impl Walker<'_> {
 
     /// Whether a row of the level `outer` levels above the innermost one exists
     /// only if every level below it, down to the innermost, returns a row: each is
-    /// a required subquery expression of the level above.
+    /// a required subquery expression of the level above. Levels are counted along
+    /// CTE parents ([`Walker::level_up`]); a CTE body is never required.
     pub(super) fn levels_required(&self, outer: i64) -> bool {
-        // walk: n/a(an index fits in i64)
-        let top = i64::try_from(self.levels.len()).unwrap_or(i64::MAX) - 1;
-        (0..outer).all(|up| {
-            usize::try_from(top - up).is_ok_and(|index| {
-                matches!(self.levels[index].link, Link::Sublink { required: true })
-            })
-        })
+        let mut index = self.levels.len().checked_sub(1);
+        for _ in 0..outer {
+            let Some(at) = index else {
+                // walk: n/a(the walk's own level arithmetic: above the top, nothing is required)
+                return false;
+            };
+            if !matches!(self.levels[at].link, Link::Sublink { required: true }) {
+                return false;
+            }
+            index = self.levels[at].cte_parent;
+        }
+        true
     }
 
     // ── Var resolution ──────────────────────────────────────────────────────

@@ -700,6 +700,21 @@ impl Walker<'_> {
         }
     }
 
+    /// The index of the level `levelsup` levels above the innermost one. Every
+    /// `varlevelsup`, `ctelevelsup` and `agglevelsup` the walker resolves goes
+    /// through here: see [`Walker::level_up`].
+    pub(super) fn level_of(&self, levelsup: usize) -> Option<usize> {
+        self.level_up(self.levels.len().checked_sub(1)?, levelsup)
+    }
+
+    /// The index of the level `levelsup` levels above level `from`. Levels are
+    /// counted along CTE parents: a CTE body is walked on top of the level that
+    /// references it, but its outer references count from the level that
+    /// defines it, as PostgreSQL numbers them.
+    pub(super) fn level_up(&self, from: usize, levelsup: usize) -> Option<usize> {
+        climb(from, levelsup, |level| self.levels.get(level)?.cte_parent)
+    }
+
     /// CTE `name`, defined `levelsup` levels above the innermost one, and the index
     /// of the level that defines it. Levels are counted along CTE parents: the
     /// references inside a CTE body count from where it is defined.
@@ -708,10 +723,7 @@ impl Walker<'_> {
         name: &str,
         levelsup: usize,
     ) -> Option<(*mut pg_sys::CommonTableExpr, usize)> {
-        let mut level = self.levels.len().checked_sub(1)?;
-        for _ in 0..levelsup {
-            level = self.levels[level].cte_parent?;
-        }
+        let level = self.level_of(levelsup)?;
         let query = self.levels[level].query;
         // SAFETY: the CTE list of a valid Query.
         unsafe {
@@ -813,4 +825,77 @@ impl Walker<'_> {
     }
 
     // ── subquery expressions ────────────────────────────────────────────────
+}
+
+/// The level `levelsup` steps above `from`, where `parent` gives each level's
+/// step up (its CTE parent).
+pub(super) fn climb(
+    from: usize,
+    levelsup: usize,
+    parent: impl Fn(usize) -> Option<usize>,
+) -> Option<usize> {
+    let mut level = from;
+    for _ in 0..levelsup {
+        level = parent(level)?;
+    }
+    Some(level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::climb;
+
+    /// `parents[i]` is level `i`'s step up.
+    fn up(parents: &[Option<usize>], from: usize, levelsup: usize) -> Option<usize> {
+        climb(from, levelsup, |level| {
+            parents.get(level).copied().flatten()
+        })
+    }
+
+    #[test]
+    fn a_plain_stack_steps_to_the_enclosing_level() {
+        let parents = [None, Some(0), Some(1)];
+        assert_eq!(up(&parents, 2, 0), Some(2));
+        assert_eq!(up(&parents, 2, 1), Some(1));
+        assert_eq!(up(&parents, 2, 2), Some(0));
+        assert_eq!(up(&parents, 2, 3), None);
+    }
+
+    #[test]
+    fn a_cte_body_counts_from_its_defining_level() {
+        // 0: top; 1: subquery defining c; 2: sublink of 1 referencing c; 3: c's body,
+        // walked on top of 2 but defined by 1.
+        let parents = [None, Some(0), Some(1), Some(1)];
+        assert_eq!(up(&parents, 3, 1), Some(1));
+        assert_eq!(up(&parents, 3, 2), Some(0));
+    }
+
+    #[test]
+    fn a_cte_referenced_two_levels_down() {
+        // 0 defines c; 1 and 2 nest below it; 3 is c's body, referenced from 2.
+        let parents = [None, Some(0), Some(1), Some(0)];
+        assert_eq!(up(&parents, 3, 1), Some(0));
+        assert_eq!(up(&parents, 3, 2), None);
+    }
+
+    #[test]
+    fn nested_ctes_chain_through_their_definers() {
+        // 0 defines a; 1 is a's body, which defines b; 2 references b from a
+        // sublink of 1; 3 is b's body.
+        let parents = [None, Some(0), Some(1), Some(1)];
+        assert_eq!(up(&parents, 3, 1), Some(1));
+        assert_eq!(up(&parents, 3, 2), Some(0));
+        // A sublink inside b's body steps to the body first.
+        let parents = [None, Some(0), Some(1), Some(1), Some(3)];
+        assert_eq!(up(&parents, 4, 1), Some(3));
+        assert_eq!(up(&parents, 4, 3), Some(0));
+    }
+
+    #[test]
+    fn a_cte_referenced_from_a_subquery_in_from() {
+        // 0 defines c; 1 is a subquery in FROM of 0 referencing c; 2 is c's body.
+        let parents = [None, Some(0), Some(0)];
+        assert_eq!(up(&parents, 2, 1), Some(0));
+        assert_eq!(up(&parents, 1, 1), Some(0));
+    }
 }

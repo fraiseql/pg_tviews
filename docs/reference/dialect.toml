@@ -111,10 +111,10 @@ axis = "A"
 shape = "CTE (`WITH`)"
 example = "`WITH ids AS (SELECT … FROM tb_node n) SELECT … FROM ids x JOIN …`"
 maintained = "row by row through the CTE: chains, multi-table bodies, set operations"
-tests = ["lineage/regress_cte_cascade.sql", "lineage/regress_complex_cte.sql", "lineage/regress_cte_levels.sql"]
+tests = ["lineage/regress_cte_cascade.sql", "lineage/regress_complex_cte.sql", "lineage/regress_cte_levels.sql", "lineage/regress_cte_outer_level.sql"]
 differential = ["tv_ncast"]
 walker = ["src/lineage/walk/level.rs"]
-gen = ["cte"]
+gen = ["cte", "cte_outer"]
 
 [[production]]
 id = "recursive-cte"
@@ -136,7 +136,7 @@ maintained = "row by row when a condition links the subquery to the key"
 tests = ["lineage/regress_key_mapping_queries.sql", "lineage/regress_statement_mapping.sql", "arrays/regress_array_path_joins.sql"]
 differential = ["tv_nlat"]
 walker = ["src/lineage/walk/level.rs"]
-gen = ["subagg", "array", "pick", "filter", "exists", "ordinality"]
+gen = ["subagg", "array", "pick", "filter", "exists", "ordinality", "cte_outer"]
 
 [[production]]
 id = "uncorrelated-subquery"

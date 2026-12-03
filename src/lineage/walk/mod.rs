@@ -213,8 +213,10 @@ struct Level {
     query: *mut pg_sys::Query,
     rtes: Vec<RteInfo>,
     link: Link,
-    /// The level a `ctelevelsup` of 1 names: the enclosing level, except for a
-    /// CTE body, whose references count from the level that defines the CTE.
+    /// The level one step up from this one: the enclosing level, except for a
+    /// CTE body, whose outer references count from the level that defines the
+    /// CTE. Every `varlevelsup` and `ctelevelsup` resolves along it, through
+    /// [`Walker::level_of`].
     cte_parent: Option<usize>,
 }
 

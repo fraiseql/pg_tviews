@@ -38,6 +38,10 @@ jobs:
         run: scripts/check-module-layers.sh
       - name: Check every fallback of the lineage walker is tagged
         run: scripts/check-walk-arms.sh
+      - name: Check the lineage walker resolves levels in one place (CTE bodies)
+        run: scripts/check-level-arith.sh
+      - name: Check the level check flags every form it should
+        run: test/scripts/check-level-arith-test.sh
       - name: Check the theorems and the decisions name each other, and every check exists
         run: scripts/check-theorems.sh
       - name: Check the theorems check flags every defect it should

@@ -10,9 +10,17 @@ impl Walker<'_> {
     ///
     /// SAFETY: `var` is a valid Var.
     pub(super) unsafe fn resolve_var(&self, var: *mut pg_sys::Var, levelsup: usize) -> Resolved {
+        // SAFETY: forwarded.
+        unsafe { self.resolve_var_at(var, self.level_of(levelsup)) }
+    }
+
+    /// What `var`, a Var of level `index`, stands for.
+    ///
+    /// SAFETY: `var` is a valid Var.
+    unsafe fn resolve_var_at(&self, var: *mut pg_sys::Var, index: Option<usize>) -> Resolved {
         // SAFETY: fields of a valid Var; RTE lists of valid levels.
         unsafe {
-            let Some(index) = self.levels.len().checked_sub(1 + levelsup) else {
+            let Some(index) = index else {
                 // walk: U a Var of a level the walk is not in: opaque
                 return Resolved::Opaque;
             };
@@ -65,8 +73,7 @@ impl Walker<'_> {
                 return Resolved::Opaque;
             }
             let var = node.cast::<pg_sys::Var>();
-            let levelsup = self.levels.len() - 1 - index + (*var).varlevelsup as usize;
-            self.resolve_var(var, levelsup)
+            self.resolve_var_at(var, self.level_up(index, (*var).varlevelsup as usize))
         }
     }
 

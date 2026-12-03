@@ -126,6 +126,7 @@ KINDS = [
     "array",
     "union",
     "cte",
+    "cte_outer",
     "group",
     "last",
     "top",
@@ -153,6 +154,7 @@ KIND_PRODUCTIONS = {
     "array": ["correlated-subquery", "order-rule"],
     "union": ["union"],
     "cte": ["cte"],
+    "cte_outer": ["cte", "correlated-subquery"],
     "group": ["group-by"],
     "last": ["distinct-on", "order-rule"],
     "top": ["distinct-on", "order-rule"],
@@ -205,6 +207,14 @@ class Table:
     @property
     def pk(self) -> str:
         return f"pk_{self.entity}"
+
+    @property
+    def columns(self) -> list[str]:
+        """The column names in attribute-number order (write_schema's)."""
+        names = [self.pk, "id", *(c for c, _ in self.cols), "tenant_id"]
+        if self.soft:
+            names.append("deleted_at")
+        return names + [fk.column for fk in self.fks]
 
     def cols_of(self, types: tuple[str, ...]) -> list[str]:
         return [c for c, t in self.cols if t in types]
@@ -755,6 +765,40 @@ class Case:
             )
         else:
             sql += ") AS data\n  FROM x"
+        return Shape(tv, key, sql, {}, [], t)
+
+    def shape_cte_outer(self) -> Shape | None:
+        """A CTE defined in a subquery and read from a sublink below it, whose body
+        reads the root row's fk_ column (an outer Var counted from the defining
+        level). The subquery's first table has a column at the same attribute
+        number, which it also reads: resolved on the plain level stack, the outer
+        Var lands on that column, and the walker links the wrong one (W1)."""
+        r = self.rng
+        options = []
+        for t in self.tables:
+            for fk in t.fks:
+                attno = t.columns.index(fk.column) + 1
+                options += [
+                    (t, fk, x, xfk)
+                    for x, xfk in self.children(t)
+                    if len(x.columns) >= attno and x.columns[attno - 1] != xfk.column
+                ]
+        if not options:
+            return None
+        t, fk, x, xfk = r.choice(options)
+        same = x.columns[t.columns.index(fk.column)]
+        tv = self.tv_name(f"{t.entity}_w")
+        key = "pk_" + tv[3:]
+        c = r.choice(fk.parent.cols)[0]
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, jsonb_build_object("
+            f"{self.obj('t', t)}, 'outer',\n"
+            f"    (WITH c AS (SELECT p.{c} AS v FROM {fk.parent.name} p "
+            f"WHERE p.{fk.parent.pk} = t.{fk.column})\n"
+            f"     SELECT jsonb_build_array((SELECT c.v FROM c), count(x.{same}))\n"
+            f"       FROM {x.name} x WHERE x.{xfk.column} = t.{t.pk})) AS data\n"
+            f"  FROM {t.name} t" + self.where([self.soft("t", t)])
+        )
         return Shape(tv, key, sql, {}, [], t)
 
     def child_pairs(self) -> list[tuple[Table, Table, Fk]]:
