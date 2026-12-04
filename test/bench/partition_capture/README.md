@@ -16,3 +16,4 @@ turn (the order alternating). The script prints the median times and the ratios.
 | Run | Plain INSERT | Partitioned INSERT | Plain UPDATE | Partitioned UPDATE |
 |---|---|---|---|---|
 | 2026-12-04, dev box (not quiet) | 616 ms | 5766 ms (×9.4) | 443 ms | 2794 ms (×6.3) |
+| 2026-12-04, Hetzner CCX33 (quiet), fc162d88 | 257 ms | 870 ms (×3.39) | 269 ms | 468 ms (×1.74) |
