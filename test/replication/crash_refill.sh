@@ -76,10 +76,13 @@ sql -d postgres -c "ALTER DATABASE settings SET search_path = own, pg_catalog"
 "$PGBIN/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null
 start
 
+# Wait on the rebuild state: a read of tv_item before the refill is refused
+# (reset), and its ERROR would land in the server log checked below.
 for db in app reporting; do
     filled=""
     for _ in $(seq 1 60); do
-        [[ "$(sql -d "$db" -c 'SELECT count(*) FROM tv_item')" == 3 ]] && { filled=yes; break; }
+        [[ "$(sql -d "$db" -c 'SELECT bool_and(NOT needs_rebuild) FROM tviews.pg_tviews_show_replication()')" == t ]] \
+            && [[ "$(sql -d "$db" -c 'SELECT count(*) FROM tv_item')" == 3 ]] && { filled=yes; break; }
         sleep 0.5
     done
     [[ -n "$filled" ]] || fail "tv_item of database $db was not refilled after the crash restart"
