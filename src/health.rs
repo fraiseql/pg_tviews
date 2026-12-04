@@ -648,15 +648,8 @@ fn reregister_check() -> Check {
 /// TVIEWs marked invalid ([`crate::invalid`]): their reads fail until they are
 /// repaired. Each is named with its marks; a TVIEW reading one is not listed.
 fn invalid_check() -> Check {
-    let sql = format!(
-        "SELECT pg_catalog.format('tv_%s: %s', m.entity, \
-                pg_catalog.string_agg(pg_catalog.replace(k, ':', ' ('), '), ' ORDER BY k) || ')') \
-         FROM {schema}.pg_tview_meta m, pg_catalog.jsonb_object_keys(m.invalid) k \
-         GROUP BY m.entity ORDER BY m.entity",
-        schema = crate::utils::ext_schema(),
-    );
-    let found = match crate::utils::spi::rows(&sql, &[], |row| Ok(row.get::<String>(1)?)) {
-        Ok(rows) => rows.into_iter().flatten().collect::<Vec<_>>(),
+    let found = match crate::catalog::invalid::marked_summaries() {
+        Ok(found) => found,
         Err(e) => return error("invalid", format!("could not be checked: {e}")),
     };
     if found.is_empty() {

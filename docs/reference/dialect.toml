@@ -39,7 +39,7 @@ maintained = "row by row (`local`)"
 tests = ["refresh/regress_incremental_refresh.sql"]
 differential = ["tv_customer"]
 walker = ["src/lineage/analyze.rs"]
-gen = ["plain", "derived", "fence"]
+gen = ["plain", "derived", "fence", "via"]
 
 [[production]]
 id = "join"

@@ -432,7 +432,7 @@ fn load(meta: Oid, snapshot: Option<pg_sys::Snapshot>) -> TViewResult<State> {
         if entity_at <= 0 || table_at <= 0 {
             return Err(TViewError::CatalogError {
                 operation: "Read which TVIEWs are invalid".to_string(),
-                pg_error: "pg_tview_meta has no entity or table_oid column".to_string(),
+                pg_error: "the catalog table has no entity or table_oid column".to_string(),
             });
         }
         let rel = pg_sys::table_open(meta, pg_sys::AccessShareLock.cast_signed());
@@ -596,20 +596,7 @@ pub fn mark(marks: &[(String, Mark, Option<String>)]) -> TViewResult<()> {
     crate::owner::as_extension_owner(|| {
         lock_rows(&entities)?;
         for (entity, mark, sqlstate) in marks {
-            crate::utils::spi::run(
-                &format!(
-                    "UPDATE {} SET invalid = invalid || pg_catalog.jsonb_build_object($2::pg_catalog.text, \
-                     pg_catalog.jsonb_build_object('sqlstate', $3::pg_catalog.text, \
-                                                   'since', pg_catalog.now())) \
-                     WHERE entity = $1",
-                    crate::catalog::meta_table()
-                ),
-                &[
-                    crate::utils::spi::text(entity.as_str()),
-                    crate::utils::spi::text(mark.key()),
-                    crate::utils::spi::text(sqlstate.as_deref()),
-                ],
-            )?;
+            crate::catalog::invalid::add_mark(entity, &mark.key(), sqlstate.as_deref())?;
         }
         Ok(())
     })?;
@@ -628,16 +615,7 @@ pub fn clear(entity: &str, marks: &[Mark]) -> TViewResult<()> {
     let keys: Vec<String> = marks.iter().map(Mark::key).collect();
     crate::owner::as_extension_owner(|| {
         lock_rows(&BTreeSet::from([entity]))?;
-        crate::utils::spi::run(
-            &format!(
-                "UPDATE {} SET invalid = invalid - $2::pg_catalog.text[] WHERE entity = $1",
-                crate::catalog::meta_table()
-            ),
-            &[
-                crate::utils::spi::text(entity),
-                crate::utils::spi::text_array_of(&keys),
-            ],
-        )
+        crate::catalog::invalid::remove_marks(entity, &keys)
     })?;
     invalidate();
     Ok(())
@@ -648,23 +626,12 @@ pub fn clear(entity: &str, marks: &[Mark]) -> TViewResult<()> {
 /// # Errors
 /// A failed catalog read.
 pub fn marks_of(entity: &str) -> TViewResult<BTreeSet<Mark>> {
-    let found = crate::utils::spi::catalog_one::<pgrx::JsonB>(
-        &format!(
-            "SELECT invalid FROM {} WHERE entity = $1",
-            crate::catalog::meta_table()
-        ),
-        &[crate::utils::spi::text(entity)],
-    )
-    .map_err(|e| TViewError::CatalogError {
-        operation: format!("Read the marks of tv_{entity}"),
-        pg_error: e.to_string(),
-    })?;
-    Ok(found
-        .and_then(|j| {
-            j.0.as_object()
-                .map(|o| o.keys().filter_map(|k| Mark::parse(k)).collect())
-        })
-        .unwrap_or_default())
+    let keys =
+        crate::catalog::invalid::mark_keys(entity).map_err(|e| TViewError::CatalogError {
+            operation: format!("Read the marks of tv_{entity}"),
+            pg_error: e.to_string(),
+        })?;
+    Ok(keys.iter().filter_map(|k| Mark::parse(k)).collect())
 }
 
 /// What runs a repair: what it may clear.
@@ -689,7 +656,7 @@ pub enum Repairing {
 /// (a refresh of a `refused` or `unbound` TVIEW, a trigger still disabled, a
 /// table still subscribed); a failed catalog read.
 pub fn prepare_repair(entity: &str, how: Repairing) -> TViewResult<Vec<Mark>> {
-    let sources = sources_of(entity)?;
+    let sources = crate::catalog::invalid::sources_of(entity)?;
     for &relid in &sources {
         // SAFETY: an existing relation's OID, locked until the transaction ends.
         unsafe {
@@ -739,25 +706,6 @@ pub fn prepare_repair(entity: &str, how: Repairing) -> TViewResult<Vec<Mark>> {
     Ok(marks.into_iter().filter(|m| !blocked(m)).collect())
 }
 
-/// The tables `entity` reads, each partition of one, and its own table, in OID
-/// order.
-fn sources_of(entity: &str) -> TViewResult<Vec<Oid>> {
-    let sql = format!(
-        "SELECT DISTINCT t.relid \
-         FROM (SELECT r.relid FROM {schema}.reads r \
-               JOIN pg_catalog.pg_class c ON c.oid = r.relid AND c.relkind IN ('r', 'p', 'f') \
-               WHERE r.entity = $1 \
-               UNION SELECT m.table_oid::pg_catalog.oid FROM {meta} m WHERE m.entity = $1) s, \
-              LATERAL (SELECT s.relid \
-                       UNION SELECT p.relid::pg_catalog.oid \
-                       FROM pg_catalog.pg_partition_tree(s.relid) p) t(relid) \
-         ORDER BY 1",
-        schema = crate::utils::ext_schema(),
-        meta = crate::catalog::meta_table(),
-    );
-    crate::utils::spi::oids(&sql, &[crate::utils::spi::text(entity)])
-}
-
 /// `pg_tviews`' triggers among `tables` that do not fire in a session of origin
 /// role, by name.
 fn disabled_triggers(tables: &[Oid]) -> TViewResult<Vec<String>> {
@@ -789,13 +737,7 @@ fn subscribed_tables(tables: &[Oid]) -> TViewResult<Vec<String>> {
 /// on each other in opposite orders.
 fn lock_rows(entities: &BTreeSet<&str>) -> TViewResult<()> {
     let list: Vec<String> = entities.iter().map(|e| (*e).to_string()).collect();
-    crate::utils::spi::run(
-        &format!(
-            "SELECT 1 FROM {} WHERE entity = ANY ($1) ORDER BY entity FOR NO KEY UPDATE",
-            crate::catalog::meta_table()
-        ),
-        &[crate::utils::spi::text_array_of(&list)],
-    )
+    crate::catalog::invalid::lock_rows(&list)
 }
 
 /// Every backend drops its cached validity once this transaction commits; this

@@ -1014,3 +1014,27 @@ fn tv_policy_warnings_sql() -> String {
         schema = crate::utils::ext_schema(),
     )
 }
+
+/// The first logged TVIEW (`entity`'s, or any when `None`) reading an UNLOGGED
+/// relation, a table its plan maps or a partition of one: the TVIEW's table and
+/// that relation, by name.
+///
+/// # Errors
+/// A failed catalog read.
+pub fn unlogged_read(entity: Option<&str>) -> TViewResult<(Option<String>, Option<String>)> {
+    let sql = format!(
+        "SELECT m.table_oid::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text, \
+                r.oid::pg_catalog.regclass::pg_catalog.text \
+         FROM {meta} m \
+         JOIN pg_catalog.pg_class tv ON tv.oid = m.table_oid AND tv.relpersistence <> 'u' \
+         CROSS JOIN LATERAL {schema}.pg_tviews_plan_tables(m.plan) e \
+         CROSS JOIN LATERAL (SELECT p.relid FROM pg_catalog.pg_partition_tree(e.relid) p \
+                             UNION SELECT e.relid) t \
+         JOIN pg_catalog.pg_class r ON r.oid = t.relid AND r.relpersistence = 'u' \
+         WHERE $1::pg_catalog.text IS NULL OR m.entity = $1 \
+         ORDER BY 1, 2 LIMIT 1",
+        schema = crate::utils::ext_schema(),
+        meta = super::meta_table(),
+    );
+    crate::utils::spi::two::<String, String>(&sql, &[entity.into()])
+}

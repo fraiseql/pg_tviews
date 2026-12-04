@@ -582,22 +582,7 @@ pub(crate) fn plan_of(entity: &str, view_oid: pgrx::pg_sys::Oid) -> TViewResult<
 /// [`crate::TViewError::DefinitionRefused`] naming the TVIEW and the relation;
 /// a failed catalog read.
 pub(crate) fn refuse_unlogged_reads(entity: Option<&str>) -> TViewResult<()> {
-    let sql = format!(
-        "SELECT m.table_oid::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text, \
-                r.oid::pg_catalog.regclass::pg_catalog.text \
-         FROM {schema}.pg_tview_meta m \
-         JOIN pg_catalog.pg_class tv ON tv.oid = m.table_oid AND tv.relpersistence <> 'u' \
-         CROSS JOIN LATERAL {schema}.pg_tviews_plan_tables(m.plan) e \
-         CROSS JOIN LATERAL (SELECT p.relid FROM pg_catalog.pg_partition_tree(e.relid) p \
-                             UNION SELECT e.relid) t \
-         JOIN pg_catalog.pg_class r ON r.oid = t.relid AND r.relpersistence = 'u' \
-         WHERE $1::pg_catalog.text IS NULL OR m.entity = $1 \
-         ORDER BY 1, 2 LIMIT 1",
-        schema = crate::utils::ext_schema(),
-    );
-    let (Some(tview), Some(relation)) =
-        crate::utils::spi::two::<String, String>(&sql, &[entity.into()])?
-    else {
+    let (Some(tview), Some(relation)) = crate::catalog::queries::unlogged_read(entity)? else {
         return Ok(());
     };
     Err(crate::TViewError::DefinitionRefused {

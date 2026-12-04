@@ -176,23 +176,24 @@ unsafe fn dropped_indexes(stmt: &pg_sys::DropStmt) -> Vec<Oid> {
 /// followed in its transaction: refused when it would drop a unique index of
 /// a table a TVIEW reads whose key the plan says names one row.
 fn refuse_concurrent_drop(indexes: &[Oid]) -> TViewResult<()> {
-    let sql = format!(
+    // Read-only, the catalog's read too: a read-write SPI call assigns a
+    // transaction ID, and DROP INDEX CONCURRENTLY must then be the first action
+    // of its transaction.
+    let (entities, tables) = crate::catalog::reach::keyed_table_pairs()?;
+    let found = crate::utils::spi::rows(
         "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname), m.entity \
          FROM pg_catalog.pg_index i \
          JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         JOIN {schema}.pg_tview_meta m \
-           ON NOT COALESCE((m.plan->>'keys_may_repeat')::pg_catalog.bool, false) \
-          AND i.indrelid IN (SELECT e.relid FROM {schema}.pg_tviews_plan_tables(m.plan) e) \
+         JOIN ROWS FROM (pg_catalog.unnest($2::pg_catalog.text[]), pg_catalog.unnest($3::pg_catalog.oid[])) AS m(entity, relid) \
+           ON m.relid = i.indrelid \
          WHERE i.indexrelid = ANY ($1) AND i.indisunique \
          ORDER BY 1, 2 LIMIT 1",
-        schema = crate::utils::ext_schema(),
-    );
-    // Read-only: a read-write SPI call assigns a transaction ID, and DROP INDEX
-    // CONCURRENTLY must then be the first action of its transaction.
-    let found = crate::utils::spi::rows(
-        &sql,
-        &[crate::utils::spi::oid_array(indexes.to_vec())],
+        &[
+            crate::utils::spi::oid_array(indexes.to_vec()),
+            crate::utils::spi::text_array_of(&entities),
+            crate::utils::spi::oid_array(tables),
+        ],
         |row| Ok((row.get::<String>(1)?, row.get::<String>(2)?)),
     )?;
     let Some((Some(index), Some(entity))) = found.into_iter().next() else {
@@ -228,104 +229,22 @@ unsafe fn last_name(names: *mut pg_sys::List) -> Option<String> {
 /// The objects of `target` some TVIEW reaches: OID → (fingerprint, name,
 /// readers).
 fn fingerprints(target: &Target) -> TViewResult<Prints> {
-    let schema = crate::utils::ext_schema();
-    // The views each TVIEW reads, its backing view first, and the functions
-    // they call (with those an SQL-standard body calls).
-    let reach = format!(
-        "WITH RECURSIVE views(entity, relid) AS ( \
-             SELECT m.entity, m.view_oid::pg_catalog.oid FROM {schema}.pg_tview_meta m \
-             UNION \
-             SELECT v.entity, d.refobjid FROM views v \
-             JOIN pg_catalog.pg_rewrite r ON r.ev_class = v.relid \
-             JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass \
-              AND d.objid = r.oid AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass \
-             JOIN pg_catalog.pg_class c ON c.oid = d.refobjid AND c.relkind IN ('v', 'm') \
-         ), functions(entity, fn) AS ( \
-             SELECT v.entity, d.refobjid FROM views v \
-             JOIN pg_catalog.pg_rewrite r ON r.ev_class = v.relid \
-             JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass \
-              AND d.objid = r.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
-             UNION \
-             SELECT f.entity, d.refobjid FROM functions f \
-             JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
-              AND d.objid = f.fn AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
-         )"
-    );
-    let (sql, arg) = match target {
-        Target::Tables(tables) => (
-            format!(
-                "SELECT c.oid, pg_catalog.md5(COALESCE(( \
-                        SELECT pg_catalog.string_agg(i.indexrelid::pg_catalog.text || ':' || \
-                                   i.indkey::pg_catalog.text || ':' || i.indimmediate::pg_catalog.text || ':' || \
-                                   COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), '') || ':' || \
-                                   COALESCE(pg_catalog.pg_get_expr(i.indexprs, i.indrelid), ''), \
-                                   ',' ORDER BY i.indexrelid) \
-                        FROM pg_catalog.pg_index i \
-                        WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid), '')), \
-                        pg_catalog.format('%I.%I', n.nspname, c.relname), \
-                        pg_catalog.array_agg(DISTINCT m.entity ORDER BY m.entity) \
-                 FROM pg_catalog.pg_class c \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                 JOIN {schema}.pg_tview_meta m \
-                   ON NOT COALESCE((m.plan->>'keys_may_repeat')::pg_catalog.bool, false) \
-                  AND c.oid IN (SELECT e.relid FROM {schema}.pg_tviews_plan_tables(m.plan) e) \
-                 WHERE c.oid = ANY ($1) \
-                 GROUP BY c.oid, n.nspname, c.relname"
-            ),
-            crate::utils::spi::oid_array(tables.clone()),
-        ),
-        Target::View(view) => (
-            format!(
-                "{reach} \
-                 SELECT v.relid, pg_catalog.md5(r.ev_action::pg_catalog.text), \
-                        pg_catalog.format('%I.%I', n.nspname, c.relname), \
-                        pg_catalog.array_agg(DISTINCT v.entity ORDER BY v.entity) \
-                 FROM views v \
-                 JOIN pg_catalog.pg_class c ON c.oid = v.relid \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                 JOIN pg_catalog.pg_rewrite r ON r.ev_class = v.relid AND r.rulename = '_RETURN' \
-                 WHERE v.relid = $1::pg_catalog.oid \
-                 GROUP BY v.relid, r.ev_action::pg_catalog.text, n.nspname, c.relname"
-            ),
-            crate::utils::spi::oid(*view),
-        ),
-        Target::Function(name) => (
-            format!(
-                "{reach} \
-                 SELECT p.oid, pg_catalog.md5(pg_catalog.concat_ws('|', p.prosrc, p.probin, \
-                            p.prosqlbody::pg_catalog.text, p.provolatile, p.proisstrict, \
-                            p.prosecdef, p.proleakproof, p.proparallel, p.proretset, \
-                            p.prorettype, p.prolang, p.proconfig::pg_catalog.text, p.prosupport)), \
-                        pg_catalog.format('%I.%I', n.nspname, p.proname), \
-                        pg_catalog.array_agg(DISTINCT f.entity ORDER BY f.entity) \
-                 FROM functions f \
-                 JOIN pg_catalog.pg_proc p ON p.oid = f.fn \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-                 WHERE p.proname OPERATOR(pg_catalog.=) $1::pg_catalog.name \
-                 GROUP BY p.oid, n.nspname"
-            ),
-            name.as_str().into(),
-        ),
+    let rows = match target {
+        Target::Tables(tables) => crate::catalog::reach::table_prints(tables)?,
+        Target::View(view) => crate::catalog::reach::view_prints(*view)?,
+        Target::Function(name) => crate::catalog::reach::function_prints(name)?,
     };
-    let rows = crate::utils::spi::rows(&sql, &[arg], |row| {
-        Ok((
-            row.get::<Oid>(1)?,
-            row.get::<String>(2)?,
-            row.get::<String>(3)?,
-            row.get::<Vec<String>>(4)?,
-        ))
-    })?;
     Ok(rows
         .into_iter()
-        .filter_map(|(oid, print, name, readers)| {
-            Some((
-                oid?.to_u32(),
+        .map(|(oid, print, name, readers)| {
+            (
+                oid,
                 Reached {
-                    print: print.unwrap_or_default(),
-                    name: name?,
-                    readers: readers?,
+                    print,
+                    name,
+                    readers,
                 },
-            ))
+            )
         })
         .collect())
 }

@@ -607,6 +607,7 @@ pub fn repeating_relation(view_oid: Oid, output: &str) -> TViewResult<Option<Rep
             .filter_map(|te| level.column((*te).expr.cast()))
             .collect();
         let Some(&(keyed, _)) = known.iter().next() else {
+            // walk: U a computed key: nothing is told of the other relations
             return Ok(None);
         };
         let (_, det) = checker.closure(&level, known, HashSet::new());
@@ -618,6 +619,7 @@ pub fn repeating_relation(view_oid: Oid, output: &str) -> TViewResult<Option<Rep
                 continue;
             }
             let Some(entry) = rte(query, r) else {
+                // walk: n/a(a join tree leaf always has its range table entry)
                 continue;
             };
             if (*entry).rtekind != pg_sys::RTEKind::RTE_RELATION {

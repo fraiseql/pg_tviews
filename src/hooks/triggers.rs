@@ -162,6 +162,11 @@ impl TriggerDdl {
         if crate::config::test_allow_trigger_ddl() {
             return Ok(());
         }
+        let (entities, tables): (Vec<String>, Vec<pg_sys::Oid>) =
+            crate::catalog::reach::registered_tables()?
+                .into_iter()
+                .map(|(entity, table, _)| (entity, table))
+                .unzip();
         let sql = format!(
             "WITH t AS (SELECT $1::pg_catalog.oid AS relid, \
                                COALESCE(pg_catalog.pg_partition_root($1), $1) AS root) \
@@ -169,7 +174,9 @@ impl TriggerDdl {
              FROM t JOIN pg_catalog.pg_class c ON c.oid = t.root \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace, \
                   (SELECT r.entity, r.relid FROM {schema}.reads r \
-                      UNION ALL SELECT m.entity, m.table_oid::pg_catalog.oid FROM {meta} m) x \
+                      UNION ALL SELECT m.entity, m.relid \
+                      FROM ROWS FROM (pg_catalog.unnest($2::pg_catalog.text[]), pg_catalog.unnest($3::pg_catalog.oid[])) \
+                           AS m(entity, relid)) x \
              WHERE x.relid IN (t.relid, t.root) \
                AND EXISTS ( \
                    SELECT 1 FROM pg_catalog.pg_trigger g \
@@ -181,13 +188,17 @@ impl TriggerDdl {
                      AND g.tgenabled NOT IN ('O', 'A')) \
              ORDER BY 1",
             schema = crate::utils::ext_schema(),
-            meta = crate::catalog::meta_table(),
             handlers = crate::dependency::triggers::all_handlers_sql(),
         );
-        let readers =
-            crate::utils::spi::rows(&sql, &[crate::utils::spi::oid(self.table)], |row| {
-                Ok((row.get::<String>(1)?, row.get::<String>(2)?))
-            })?;
+        let readers = crate::utils::spi::rows(
+            &sql,
+            &[
+                crate::utils::spi::oid(self.table),
+                crate::utils::spi::text_array_of(&entities),
+                crate::utils::spi::oid_array(tables),
+            ],
+            |row| Ok((row.get::<String>(1)?, row.get::<String>(2)?)),
+        )?;
         let marks: Vec<(String, crate::invalid::Mark, Option<String>)> = readers
             .into_iter()
             .filter_map(|(entity, source)| {
@@ -210,6 +221,10 @@ impl TriggerDdl {
 /// (or the root of its partition tree) or it is a TVIEW's table. An orphaned or
 /// older trigger may go.
 fn is_watched_ours(table: pg_sys::Oid, trigger: &str) -> TViewResult<bool> {
+    let tables: Vec<pg_sys::Oid> = crate::catalog::reach::registered_tables()?
+        .into_iter()
+        .map(|(_, table, _)| table)
+        .collect();
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger g \
                         JOIN pg_catalog.pg_proc p ON p.oid = g.tgfoid \
@@ -219,9 +234,8 @@ fn is_watched_ours(table: pg_sys::Oid, trigger: &str) -> TViewResult<bool> {
             AND EXISTS (SELECT 1 FROM {schema}.reads r \
                         WHERE r.relid IN ($1, COALESCE(pg_catalog.pg_partition_root($1), $1)) \
                         UNION ALL \
-                        SELECT 1 FROM {meta} m WHERE m.table_oid::pg_catalog.oid = $1)",
+                        SELECT 1 WHERE $1 = ANY ($3::pg_catalog.oid[]))",
         schema = crate::utils::ext_schema(),
-        meta = crate::catalog::meta_table(),
         handlers = crate::dependency::triggers::all_handlers_sql(),
     );
     Ok(crate::utils::spi::one::<bool>(
@@ -229,6 +243,7 @@ fn is_watched_ours(table: pg_sys::Oid, trigger: &str) -> TViewResult<bool> {
         &[
             crate::utils::spi::oid(table),
             crate::utils::spi::text(trigger),
+            crate::utils::spi::oid_array(tables),
         ],
     )?
     .unwrap_or(false))
@@ -428,20 +443,14 @@ pub(super) unsafe fn unbound_copy_of(
     if !into_meta {
         return Ok(None);
     }
-    let fires = crate::utils::spi::rows(
-        "SELECT tgenabled::pg_catalog.text FROM pg_catalog.pg_trigger \
-         WHERE tgrelid = $1 AND tgname = 'pg_tview_meta_rebind'",
-        &[meta.into()],
-        |row| Ok(row.get::<String>(1)?),
-    )?
-    .into_iter()
-    .flatten()
-    .any(|enabled| match enabled.as_str() {
-        "A" => true,
-        "O" => !crate::replica_role::is_replica(),
-        "R" => crate::replica_role::is_replica(),
-        _ => false,
-    });
+    let fires = crate::catalog::reach::rebind_trigger_enabled(meta)?
+        .into_iter()
+        .any(|enabled| match enabled.as_str() {
+            "A" => true,
+            "O" => !crate::replica_role::is_replica(),
+            "R" => crate::replica_role::is_replica(),
+            _ => false,
+        });
     if fires {
         return Ok(None);
     }
@@ -482,14 +491,8 @@ impl UnboundCopy {
 
 /// Every registered TVIEW: its entity and its table.
 fn registered() -> TViewResult<Vec<(String, String)>> {
-    let sql = format!(
-        "SELECT entity, table_oid::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text FROM {schema}.pg_tview_meta",
-        schema = crate::utils::ext_schema(),
-    );
-    Ok(crate::utils::spi::rows(&sql, &[], |row| {
-        Ok((row.get::<String>(1)?, row.get::<String>(2)?))
-    })?
-    .into_iter()
-    .filter_map(|(entity, table)| Some((entity?, table?)))
-    .collect())
+    Ok(crate::catalog::reach::registered_tables()?
+        .into_iter()
+        .map(|(entity, _, table)| (entity, table))
+        .collect())
 }
