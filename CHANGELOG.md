@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`pg_tviews_verify(tview)` and the health check's `freshness`** (#331). The health
+  check compares each TVIEW's stored rows with what its definition yields: every row of a
+  TVIEW under 1,000 rows, a sample of keys of a larger one, both sides in one statement.
+  A difference is an `ERROR` naming the TVIEW and the keys. `pg_tviews_verify(tview)`
+  compares every row and lists each that differs with both images; the TVIEW owner's.
+  The `contents` component it replaces only found empty TVIEWs.
+
 ### Fixed
 
 - **A CTE body's outer references resolve to the query defining the CTE** (#330). The

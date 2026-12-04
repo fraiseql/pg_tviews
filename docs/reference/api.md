@@ -57,6 +57,7 @@ INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (1, 'Again'), (2, 'Hi'
 | [`pg_tviews_show_replication()`](#storage-replication-and-recovery) | `TABLE(entity text, persistence text, replica_readable boolean, is_empty boolean, needs_rebuild boolean)` | anyone |
 | [`pg_tviews_rebuild_all(only_empty boolean DEFAULT true)`](#storage-replication-and-recovery) | `TABLE(entity text, rows_inserted bigint)` | operator |
 | [`pg_tviews_check_health()`](#pg_tviews_check_health) | `TABLE(status text, component text, message text, severity text)` | anyone |
+| [`pg_tviews_verify(tview text)`](#pg_tviews_verify) | `TABLE(key text, stored jsonb, defined jsonb)` | owner |
 | [`pg_tviews_reset_stats(tview text)`](#tviewsstats-and-pg_tviews_reset_stats) | `void` | owner |
 | [`pg_tviews_reset_stats_all()`](#tviewsstats-and-pg_tviews_reset_stats) | `void` | operator |
 | [`pg_tviews_show_queue()`](#pg_tviews_show_queue) | `jsonb` | anyone |
@@ -589,10 +590,11 @@ tviews.pg_tviews_check_health()
 One row per check. `status` is `OK`, `WARNING` or `ERROR`; `severity` is `info`,
 `warning` or `error`; `component` is one of `extension`, `catalog`, `metadata`,
 `plans` (stored plans that do not decode), `columns` (column numbers a plan holds that
-no longer match the table), `seq_scans`, `contents`, `function_paths`, `owner_reads`,
+no longer match the table), `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
 `tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`,
 `time_handoff`, `reregister` (TVIEWs marked `needs_reregister`: an `ERROR`), `invalid`
-(TVIEWs marked invalid, refusing reads: an `ERROR`), `triggers` and `tviews`. A check
+(TVIEWs marked invalid, and those reading one, refusing reads: an `ERROR`), `triggers` and
+`tviews`. A check
 that cannot run is an `ERROR` row.
 
 `function_paths` is an `ERROR` listing the functions a TVIEW's refresh runs (those its
@@ -634,15 +636,25 @@ what it reads: the TVIEW's owner or the owner of a view it reads through, lackin
 Such a TVIEW's next refresh fails, and re-deriving it (`pg_tviews_reregister()`, every
 update) refuses it (`42501`): grant each privilege named, or drop the TVIEW.
 
-`contents` is `OK` only when every registered TVIEW was checked and holds rows. Otherwise
-it is a `WARNING` listing first the TVIEWs whose table is empty while their definition
-yields rows (a restore that left the data out, a table emptied by hand), then each TVIEW
-not checked, with the reason: `owner's privileges required`, or `unlogged, refill
-pending` (an UNLOGGED TVIEW that PostgreSQL reset; its next write refills it). A TVIEW is
-checked for a caller that has its owner's privileges, or that may read the whole TVIEW
-table: `SELECT` on it, `USAGE` on its schema, and no row security applying to the
-caller. It reads each empty table's backing view as the TVIEW's owner, the only role
-that may read it. On a standby in recovery nothing is read.
+`freshness` compares each TVIEW's stored rows with what its definition yields, as the
+TVIEW's owner, both sides in one statement, by binary image. A TVIEW (and each table its
+key comes from) under 1,000 rows is compared whole; a larger one by a sample: up to 32
+keys drawn from the TVIEW's table and 32 from those tables (`TABLESAMPLE SYSTEM`, sized
+from their statistics), so a TVIEW emptied by hand is found too. A sample misses a single
+stale row of a large TVIEW: [`pg_tviews_verify`](#pg_tviews_verify) compares every row.
+A difference is an `ERROR` naming each TVIEW and up to five keys; `OK` says how many rows
+were compared whole and how many keys were sampled. Work the calling transaction queued
+is refreshed first, as a read of a TVIEW does. Not compared, and listed with the reason:
+`time-dependent` (its rows change at each boundary, until the time refresh), `unlogged,
+refill pending` (an UNLOGGED TVIEW PostgreSQL reset; its next write refills it),
+`re-registration pending`, `invalid` and an owner that may not read what the TVIEW reads
+(reported by `reregister`, `invalid` and `owner_reads`), and
+`pending in this transaction` (the caller suspended refresh). A TVIEW the caller may not be
+told about is listed as `owner's privileges required`, and makes the row a `WARNING`: a
+TVIEW is compared for a caller that has its owner's privileges, or that may read the whole
+TVIEW table (`SELECT` on it, `USAGE` on its schema, and no row security applying to the
+caller). On a standby in recovery nothing is read. On 20 TVIEWs of 100,000 rows each, the
+whole health check takes about 0.1 s.
 
 `seq_scans` is a `WARNING` listing the TVIEWs whose mapping query (how writes to a base
 table map to TVIEW keys) plans a sequential scan of a table above 1,000 estimated rows.
@@ -652,6 +664,24 @@ dropped after registration is reported.
 ```sql
 SELECT component, status, message FROM tviews.pg_tviews_check_health()
 WHERE status <> 'OK';
+```
+
+### pg_tviews_verify
+
+```text
+tviews.pg_tviews_verify(tview text) RETURNS TABLE(key text, stored jsonb, defined jsonb)
+```
+
+Every row of the TVIEW whose stored image differs from what its definition yields: its
+key, the stored row and the defined row as `jsonb`, `NULL` for the side that has none (a
+row the TVIEW lacks, or one it should no longer hold). Compares the whole TVIEW as its
+owner, in one statement: about the read of one full refresh (1,000,000 rows in about 1 s,
+where the refresh takes about 5 s). Requires owning the TVIEW (`42501`). No rows means the
+TVIEW holds exactly what its definition yields; `pg_tviews_refresh` repairs one that does
+not.
+
+```sql
+SELECT * FROM tviews.pg_tviews_verify('post');
 ```
 
 ### tviews.stats and pg_tviews_reset_stats

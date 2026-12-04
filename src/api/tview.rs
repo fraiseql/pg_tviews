@@ -144,6 +144,34 @@ fn pg_tviews_refresh(tview: &str) -> Result<(), ErrorReport> {
     Ok(())
 }
 
+/// Every row of `tview` whose stored image differs from its definition's: the key,
+/// the stored row and the defined row as `jsonb` (`NULL` for the side without
+/// one). The whole TVIEW is compared, as its owner, in one statement: about the
+/// cost of one full refresh's read. The TVIEW's owner (or a superuser) only.
+#[pg_extern]
+#[allow(clippy::type_complexity)] // Reason: pgrx TableIterator row type spells out the columns
+fn pg_tviews_verify(
+    tview: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(key, String),
+            name!(stored, Option<pgrx::JsonB>),
+            name!(defined, Option<pgrx::JsonB>),
+        ),
+    >,
+    ErrorReport,
+> {
+    let _path = crate::owner::CatalogPath::pin();
+    crate::revision::check();
+    crate::owner::refuse_in_frame("pg_tviews_verify")?;
+    let meta = super::owned_meta(tview)?;
+    let rows = crate::refresh::full::differing_rows(&meta)
+        .map_err(|e| e.report_in(&format!("Failed to verify TVIEW {tview}")))?;
+    Ok(TableIterator::new(rows))
+}
+
 /// Bring the TVIEWs whose definitions read the current time up to date: `tview`,
 /// or every such TVIEW the caller owns; the others are named in a WARNING.
 /// Returns the TVIEWs refreshed, dependencies first.

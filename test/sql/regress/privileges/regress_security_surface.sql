@@ -122,7 +122,7 @@ BEGIN
            'tviews.pg_tviews_create(text,text,jsonb)',
            'tviews.pg_tviews_create_or_replace(text,text,jsonb)',
            'tviews.pg_tviews_drop(text,boolean,boolean)', 'tviews.pg_tviews_refresh(text)',
-           'tviews.pg_tviews_reregister(text)',
+           'tviews.pg_tviews_reregister(text)', 'tviews.pg_tviews_verify(text)',
            'tviews.pg_tviews_refresh_time_dependent(text)', 'tviews.pg_tviews_time_boundary()',
            'tviews.pg_tviews_ensure_propagation_indexes(text,boolean)',
            'tviews.pg_tviews_reset_stats(text)',

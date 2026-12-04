@@ -312,6 +312,44 @@ fn invalid_reads(
     }))
 }
 
+/// Every TVIEW that reads an invalid one (marked or reset), directly or through
+/// other TVIEWs, with the first invalid one found: their reads fail too.
+///
+/// # Errors
+/// A failed catalog read.
+pub fn derived() -> TViewResult<BTreeMap<String, String>> {
+    let state = latest()?;
+    if state.quiet() {
+        return Ok(BTreeMap::new());
+    }
+    let invalid: HashSet<&String> = state
+        .rows
+        .iter()
+        .filter(|r| !r.marks.is_empty())
+        .map(|r| &r.entity)
+        .chain(state.reset.iter())
+        .collect();
+    let graph = crate::catalog::graph()?;
+    let mut upstream: BTreeMap<String, String> = BTreeMap::new();
+    for entity in &graph.topo_order {
+        let found = graph
+            .children
+            .get(entity)
+            .into_iter()
+            .flatten()
+            .find_map(|child| {
+                invalid
+                    .contains(child)
+                    .then(|| child.clone())
+                    .or_else(|| upstream.get(child).cloned())
+            });
+        if let Some(found) = found {
+            upstream.insert(entity.clone(), found);
+        }
+    }
+    Ok(upstream)
+}
+
 /// The TVIEWs marked with a cause that stops their maintenance (`refused`,
 /// `unbound`), as committed now: pending invalidations are accepted first.
 ///

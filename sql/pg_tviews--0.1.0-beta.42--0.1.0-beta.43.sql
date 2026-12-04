@@ -8,6 +8,18 @@
 -- or marks the TVIEWs it reaches invalid until pg_tviews_refresh repairs them.
 DROP FUNCTION @extschema@.pg_tviews_resync(regclass, bigint[]);
 
+-- Every row of a TVIEW whose stored image differs from its definition's.
+CREATE FUNCTION @extschema@."pg_tviews_verify"(
+	"tview" TEXT
+) RETURNS TABLE (
+	"key" TEXT,
+	"stored" jsonb,
+	"defined" jsonb
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'pg_tviews_verify_wrapper';
+
 -- Why a TVIEW's rows cannot be vouched for: a read raises until it is repaired.
 ALTER TABLE @extschema@.pg_tview_meta ADD COLUMN invalid JSONB NOT NULL DEFAULT '{}';
 

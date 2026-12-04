@@ -27,11 +27,12 @@ WHERE severity <> 'info';
 ```
 
 `severity` is `info`, `warning` or `error`. The components are `extension`, `catalog`,
-`metadata`, `plans`, `columns`, `seq_scans`, `contents`, `function_paths`, `owner_reads`,
+`metadata`, `plans`, `columns`, `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
 `tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`, `time_handoff`,
-`reregister`, `triggers` and `tviews`. `contents` warns about TVIEWs that are empty while their
-definition yields rows, and lists the TVIEWs it could not check: it is `OK` only when it
-checked every TVIEW. `function_paths` is an error naming each function a refresh runs
+`reregister`, `invalid`, `triggers` and `tviews`. `freshness` is an error naming each TVIEW
+whose stored rows differ from what its definition yields (every row of a small TVIEW, a sample
+of keys of a large one; `pg_tviews_verify(tview)` compares every row), and lists the TVIEWs it
+did not compare, with the reason. `function_paths` is an error naming each function a refresh runs
 whose `search_path` does not end in `pg_temp`, with the fixed setting. `owner_reads` is
 an error naming each TVIEW whose owner, or the owner of a view it reads through, may no
 longer read what it reads, with the role and the privilege. `frame_settings` lists the

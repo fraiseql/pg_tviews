@@ -888,9 +888,9 @@ hides):
   OWNER TO` and `REASSIGN OWNED`;
 - `ALTER TABLE tv_<entity> OWNER TO` (and `REASSIGN OWNED`) gives the view the new
   owner, who reads the base tables through it;
-- whether a TVIEW is empty while its definition yields rows (a restore that left the
-  data out) is the health check's `contents` component, which reads each backing view
-  as its owner.
+- whether a TVIEW holds what its definition yields (a restore that left the data out
+  included) is the health check's `freshness` component, which reads each backing view
+  as its owner, and `pg_tviews_verify(tview)`.
 
 `USAGE` on `tviews` is granted to `PUBLIC` by the extension.
 

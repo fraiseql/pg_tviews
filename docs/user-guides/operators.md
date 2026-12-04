@@ -108,7 +108,7 @@ per-TVIEW counters of every session.
 ## Monitoring
 
 ```sql
--- Anything not OK: catalog, plans, triggers, TVIEWs to re-register
+-- Anything not OK: catalog, plans, triggers, TVIEWs to re-register, stale rows
 SELECT component, status, message FROM tviews.pg_tviews_check_health() WHERE status <> 'OK';
 
 -- Refresh work per TVIEW, from any session, cumulative since server start or reset
@@ -123,6 +123,12 @@ FROM tviews.pg_tviews_profile();
 -- TVIEWs a standby cannot serve, or that need a rebuild
 SELECT * FROM tviews.pg_tviews_show_replication() WHERE needs_rebuild OR NOT replica_readable;
 ```
+
+The health check's `freshness` compares every row of a TVIEW under 1,000 rows and a sample
+of 64 keys of a larger one: a single stale row of a large TVIEW is likely missed. Run
+`SELECT * FROM tviews.pg_tviews_verify('tv_post')` (its owner; about one full refresh's
+read) on a large TVIEW after an incident (a restore, a failover, triggers found
+disabled), or on a schedule off-peak; `pg_tviews_refresh` repairs what it lists.
 
 Alert on any health row whose `status` is not `OK`, on `needs_rebuild`, and on
 `tviews.registry.needs_reregister`. `tviews.stats` needs

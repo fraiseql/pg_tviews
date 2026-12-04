@@ -9,7 +9,7 @@
 -- REVOKE, ALTER TABLE … OWNER TO and REASSIGN OWNED, and when the view is created
 -- or rebuilt. ALTER TABLE tv_* OWNER TO gives the view the new owner. The deploy
 -- probe that read backing views ("a TVIEW empty while its view has rows") is the
--- health check's `contents` component, which runs as each TVIEW's owner.
+-- health check's `freshness` component, which runs as each TVIEW's owner.
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/privileges/regress_backing_view_privileges.sql
 --
@@ -149,24 +149,24 @@ SELECT must(NOT has_column_privilege(r, backing('tv_post'), 'data', 'SELECT'),
             format('a grant to %s on the backing view or its columns survived the sync', r))
 FROM unnest(ARRAY['regress_bvp_reader', 'regress_bvp_other']) r;
 
--- The probe a reader can no longer run: health's `contents` component names a
--- TVIEW whose table is empty while its definition yields rows.
-SELECT must(status = 'OK', 'contents on a populated TVIEW: ' || message)
-FROM tviews.pg_tviews_check_health() WHERE component = 'contents';
+-- The probe a reader can no longer run: health's `freshness` component names a
+-- TVIEW whose stored rows differ from what its definition yields.
+SELECT must(status = 'OK', 'freshness on a populated TVIEW: ' || message)
+FROM tviews.pg_tviews_check_health() WHERE component = 'freshness';
 SET pg_tviews.test_skip_capture = on;
 DELETE FROM app.tv_note;
 RESET pg_tviews.test_skip_capture;
-SELECT must(status = 'WARNING' AND message LIKE '%app.tv_note%' AND message NOT LIKE '%tv_post%',
-            'contents on an emptied TVIEW: ' || message)
-FROM tviews.pg_tviews_check_health() WHERE component = 'contents';
-SELECT must(count(*) = 1, 'one contents row') FROM tviews.pg_tviews_check_health() WHERE component = 'contents';
+SELECT must(status = 'ERROR' AND message LIKE '%app.tv_note%' AND message NOT LIKE '%tv_post%',
+            'freshness on an emptied TVIEW: ' || message)
+FROM tviews.pg_tviews_check_health() WHERE component = 'freshness';
+SELECT must(count(*) = 1, 'one freshness row') FROM tviews.pg_tviews_check_health() WHERE component = 'freshness';
 -- What a definition yields is its owner's to know: a role that is not a member of
 -- the owner and may not read tv_note is told only that it was not checked.
 SET ROLE regress_bvp_reader;
-SELECT must(status = 'WARNING' AND message NOT LIKE '%empty while%'
-            AND message LIKE '%not checked: app.tv_note (owner''s privileges required)%',
+SELECT must(status = 'WARNING' AND message NOT LIKE '%differ%'
+            AND message LIKE '%not compared: app.tv_note (owner''s privileges required)%',
             'a non-owner learned of an emptied TVIEW: ' || message)
-FROM tviews.pg_tviews_check_health() WHERE component = 'contents';
+FROM tviews.pg_tviews_check_health() WHERE component = 'freshness';
 RESET ROLE;
 
 DROP SCHEMA app CASCADE;

@@ -182,11 +182,12 @@ owner frame, by one module, `src/visibility.rs`:
 | Change feed (`pg_tviews.publish_changes`, a superuser setting) | listeners on `tviews_changes` receive the ids of changed rows of every TVIEW, readable by them or not ([ADR 0231](../adr/0231-publish-changes.md) §7): a channel is not a relation, and the setting is off by default |
 
 The health check plans a TVIEW as its owner (`seq_scans`) only for a caller with the
-owner's privileges; the other TVIEWs are counted in the message. `contents` reads a TVIEW
+owner's privileges; the other TVIEWs are counted in the message. `freshness` compares a TVIEW
 as its owner for a caller with the owner's privileges or that may read the whole TVIEW
-table (`SELECT`, its schema's `USAGE`, no row security applying): whether an empty table's
-definition yields rows tells such a caller only what a correct table would show it. The
-other TVIEWs are listed as not checked.
+table (`SELECT`, its schema's `USAGE`, no row security applying): the keys whose stored rows
+differ tell such a caller only what a correct table would show it. The other TVIEWs are
+listed as not compared. `pg_tviews_verify`, which shows the rows a definition yields, is the
+TVIEW owner's.
 
 ## Effects on other roles
 

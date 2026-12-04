@@ -411,19 +411,6 @@ pub fn run_in(frame: &impl Frame, sql: &str, args: &[DatumWithOid<'_>]) -> TView
     run(sql, args)
 }
 
-/// [`one`] for SQL derived from a TVIEW, in `frame` ([`run_in`]).
-///
-/// # Errors
-/// As [`one`]; an internal error when `frame` is not the innermost one.
-pub fn one_in<T: FromDatum + IntoDatum>(
-    frame: &impl Frame,
-    sql: &str,
-    args: &[DatumWithOid<'_>],
-) -> TViewResult<Option<T>> {
-    frame.require_current()?;
-    one(sql, args)
-}
-
 /// [`run_counted`] for SQL derived from a TVIEW, in `frame` ([`run_in`]).
 ///
 /// # Errors
