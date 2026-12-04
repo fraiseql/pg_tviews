@@ -139,6 +139,9 @@ struct State {
     newest_xmin: Option<pg_sys::TransactionId>,
     rows: Vec<Row>,
     by_table: HashMap<Oid, usize>,
+    /// Whether a TVIEW's table is partitioned (tiered, ADR 0318): a query naming
+    /// one of its partitions reads it.
+    partitioned: bool,
     /// UNLOGGED TVIEWs with no `pg_tview_valid` row.
     reset: HashSet<String>,
 }
@@ -219,7 +222,15 @@ fn invalid_reads(
     };
     let read: Vec<usize> = relations
         .iter()
-        .filter_map(|relid| state.by_table.get(relid).copied())
+        .filter_map(|&relid| {
+            state.by_table.get(&relid).copied().or_else(|| {
+                state
+                    .partitioned
+                    .then(|| partition_root(relid))
+                    .flatten()
+                    .and_then(|root| state.by_table.get(&root).copied())
+            })
+        })
         .collect();
     if read.is_empty() {
         return Ok(None);
@@ -469,6 +480,24 @@ unsafe fn range_relations(query_desc: *const pg_sys::QueryDesc) -> Vec<Oid> {
     }
 }
 
+/// The root of partition `relid`'s tree; `None` for a relation that is not a
+/// partition. Syscache lookups, no SPI.
+fn partition_root(relid: Oid) -> Option<Oid> {
+    // SAFETY: syscache lookups by OID; pg_partition_root returns a partition's
+    // root, never NULL for one.
+    unsafe {
+        if !pg_sys::get_rel_relispartition(relid) {
+            return None;
+        }
+        let root = pg_sys::OidFunctionCall1Coll(
+            Oid::from(pg_sys::F_PG_PARTITION_ROOT),
+            pg_sys::InvalidOid,
+            pg_sys::Datum::from(relid),
+        );
+        Oid::from_datum(root, false)
+    }
+}
+
 /// Read the catalog's validity by a scan, at `snapshot`, or at the latest one.
 fn load(meta: Oid, snapshot: Option<pg_sys::Snapshot>) -> TViewResult<State> {
     // SAFETY: a scan of the catalog table under AccessShareLock, opened and closed
@@ -546,6 +575,9 @@ fn load(meta: Oid, snapshot: Option<pg_sys::Snapshot>) -> TViewResult<State> {
                     == pg_sys::RELPERSISTENCE_UNLOGGED.cast_signed()
             {
                 unlogged.push(entity.clone());
+            }
+            if pg_sys::get_rel_relkind(table) == pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed() {
+                state.partitioned = true;
             }
             state.by_table.insert(table, state.rows.len());
             state.rows.push(Row {

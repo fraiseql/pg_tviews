@@ -211,12 +211,25 @@ fn filtered_message(table: &str, role: pg_sys::Oid, why: &str) -> String {
     )
 }
 
-/// Give TVIEW table `table_oid` its guard, unless it has one: at its creation
-/// and at every re-registration.
+/// Give TVIEW table `table_oid` its guard, and a tiered one's partitions theirs
+/// (a statement trigger on the parent does not fire for a statement naming a
+/// partition), unless they have one: at its creation and at every
+/// re-registration.
 ///
 /// # Errors
 /// The table cannot be read, or the trigger cannot be created.
 pub fn install(table_oid: pg_sys::Oid) -> TViewResult<()> {
+    install_on(table_oid)?;
+    for tier in ['h', 'c'] {
+        if let Some(partition) = crate::ddl::create::partition_of(table_oid, tier)? {
+            install_on(partition)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give `table_oid` the guard, unless it has it.
+fn install_on(table_oid: pg_sys::Oid) -> TViewResult<()> {
     let present = !crate::utils::spi::oids(
         "SELECT t.oid FROM pg_catalog.pg_trigger t \
          JOIN pg_catalog.pg_proc p ON p.oid OPERATOR(pg_catalog.=) t.tgfoid \

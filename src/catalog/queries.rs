@@ -339,7 +339,13 @@ const GRANT_REVOCATIONS: &str = "\
     SELECT v.oid, pg_catalog.format('REVOKE ALL ON %I.%I FROM %s CASCADE', n.nspname, v.relname, \
                pg_catalog.string_agg(DISTINCT CASE WHEN g.grantee = 0 THEN 'PUBLIC' \
                    ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END, ', ')) \
-    FROM {meta} m JOIN pg_catalog.pg_class v ON v.oid = m.view_oid::pg_catalog.oid \
+    FROM {meta} m \
+    CROSS JOIN LATERAL ( \
+        SELECT m.view_oid::pg_catalog.oid AS rel \
+        UNION ALL \
+        SELECT h.inhrelid FROM pg_catalog.pg_inherits h \
+        WHERE m.tiers IS NOT NULL AND h.inhparent = m.table_oid::pg_catalog.oid) r \
+    JOIN pg_catalog.pg_class v ON v.oid = r.rel \
     JOIN pg_catalog.pg_namespace n ON n.oid = v.relnamespace \
     CROSS JOIN LATERAL ( \
         SELECT a.grantee FROM pg_catalog.aclexplode(v.relacl) a \
@@ -351,8 +357,8 @@ const GRANT_REVOCATIONS: &str = "\
     GROUP BY v.oid, n.nspname, v.relname ORDER BY v.oid";
 
 /// The `REVOKE` statements that leave the backing view of the TVIEW whose table
-/// is `table` (of every TVIEW when `None`) to its owner alone, as
-/// `(view, statement)`. Read-write: a fresh snapshot, which sees the statement
+/// is `table` (of every TVIEW when `None`), and a tiered TVIEW's partitions, to
+/// their owner alone, as `(relation, statement)`. Read-write: a fresh snapshot, which sees the statement
 /// just run.
 ///
 /// # Errors
@@ -375,8 +381,8 @@ pub fn grant_revocations(table: Option<Oid>) -> TViewResult<Vec<(Option<Oid>, Op
     })
 }
 
-/// The `ALTER VIEW … OWNER TO` statements that give each backing view whose
-/// owner is not its table's that owner (only the TVIEW whose table is `table`,
+/// The `ALTER VIEW … OWNER TO` statements that give each backing view, and each
+/// tier partition (`ALTER TABLE`), whose owner is not its table's that owner (only the TVIEW whose table is `table`,
 /// unless `None`), as `(new owner, statement)`. Read-write: a fresh snapshot.
 ///
 /// # Errors
@@ -387,11 +393,17 @@ pub fn owner_changes(table: Option<Oid>) -> TViewResult<Vec<(Option<Oid>, Option
         client
             .update(
                 &format!(
-                    "SELECT t.relowner, pg_catalog.format('ALTER VIEW %I.%I OWNER TO %I', \
+                    "SELECT t.relowner, pg_catalog.format('ALTER %s %I.%I OWNER TO %I', \
+                            CASE WHEN v.relkind = 'v' THEN 'VIEW' ELSE 'TABLE' END, \
                             n.nspname, v.relname, pg_catalog.pg_get_userbyid(t.relowner)) \
                      FROM {} m \
                      JOIN pg_catalog.pg_class t ON t.oid = m.table_oid::pg_catalog.oid \
-                     JOIN pg_catalog.pg_class v ON v.oid = m.view_oid::pg_catalog.oid \
+                     CROSS JOIN LATERAL ( \
+                         SELECT m.view_oid::pg_catalog.oid AS rel \
+                         UNION ALL \
+                         SELECT h.inhrelid FROM pg_catalog.pg_inherits h \
+                         WHERE m.tiers IS NOT NULL AND h.inhparent = t.oid) r \
+                     JOIN pg_catalog.pg_class v ON v.oid = r.rel \
                      JOIN pg_catalog.pg_namespace n ON n.oid = v.relnamespace \
                      WHERE v.relowner <> t.relowner AND ($1 IS NULL OR t.oid = $1) \
                      ORDER BY v.oid",

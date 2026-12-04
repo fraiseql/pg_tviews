@@ -591,7 +591,7 @@ One row per check. `status` is `OK`, `WARNING` or `ERROR`; `severity` is `info`,
 `warning` or `error`; `component` is one of `extension`, `catalog`, `metadata`,
 `plans` (stored plans that do not decode), `columns` (column numbers a plan holds that
 no longer match the table), `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`,
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`, `tv_triggers`, `change_feed`,
 `time_handoff`, `reregister` (TVIEWs marked `needs_reregister`: an `ERROR`), `invalid`
 (TVIEWs marked invalid, and those reading one, refusing reads: an `ERROR`), `triggers` and
 `tviews`. A check
@@ -616,6 +616,12 @@ lock would block that relation's writers to the end of the writer's transaction.
 `tv_writers` is a `WARNING` listing, per TVIEW table, each role other than its owner
 granted `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on it (`PUBLIC` included). pg_tviews is a
 TVIEW table's only writer and its guard refuses every other write: revoke them.
+
+`tier_grants` is a `WARNING` listing, per partition of a tiered TVIEW (`__hot`, `__cold`),
+each role other than its owner holding a privilege on it. A TVIEW is read through its table,
+where its grants and row security apply. pg_tviews refuses a `GRANT` naming a partition and
+takes back what a blanket one (`ON ALL TABLES IN SCHEMA`) or default privileges give it,
+so one found here was granted with its hook off: revoke it.
 
 `tv_triggers` is a `WARNING` naming each user trigger or rule on a TVIEW table (not
 pg_tviews' own triggers): it changes what pg_tviews writes there.

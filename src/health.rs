@@ -53,6 +53,7 @@ pub(crate) fn health_check() -> Vec<(String, String, String, String)> {
             frame_settings_check(),
             full_refresh_routes_check(),
             tv_writers_check(),
+            tier_grants_check(),
             tv_triggers_check(),
             change_feed_check(),
             time_handoff_check(),
@@ -950,6 +951,43 @@ fn tv_writers_check() -> Check {
             ),
         ),
         Err(e) => error("tv_writers", format!("could not be checked: {e}")),
+    }
+}
+
+/// Roles other than its owner granted anything on a tiered TVIEW's partition
+/// (ADR 0318). A TVIEW is read through its table, where its grants and row
+/// security apply; a grant on `__hot` or `__cold` reads past them. `pg_tviews`
+/// takes back the grants a statement leaves on them: one found here was made
+/// with its hook off.
+fn tier_grants_check() -> Check {
+    let found = tview_tables().and_then(|tables| {
+        crate::utils::spi::strings(
+            "SELECT pg_catalog.format('%s: %s', p.oid::pg_catalog.regclass, \
+                    pg_catalog.string_agg(DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' \
+                         ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, ', ')) \
+             FROM pg_catalog.pg_inherits h \
+             JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid \
+             CROSS JOIN LATERAL pg_catalog.aclexplode(p.relacl) a \
+             WHERE h.inhparent OPERATOR(pg_catalog.=) ANY ($1) \
+               AND a.grantee OPERATOR(pg_catalog.<>) p.relowner \
+             GROUP BY p.oid ORDER BY 1",
+            &[crate::utils::spi::oid_array(tables)],
+        )
+    });
+    match found {
+        Ok(found) if found.is_empty() => ok(
+            "tier_grants",
+            "No role but its owner holds a privilege on a tier partition",
+        ),
+        Ok(found) => warning(
+            "tier_grants",
+            format!(
+                "privileges granted on tier partitions, which read past their TVIEW's grants \
+                 and row security: {}; REVOKE ALL on them from these roles",
+                sample(&found)
+            ),
+        ),
+        Err(e) => error("tier_grants", format!("could not be checked: {e}")),
     }
 }
 

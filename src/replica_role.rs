@@ -29,10 +29,11 @@ pub fn is_replica() -> bool {
 /// # Errors
 /// A failed catalog read.
 pub fn watcher_of(relid: Oid) -> TViewResult<Option<String>> {
-    if crate::catalog::tview_tables()?.contains(&relid) {
-        return crate::catalog::TviewMeta::entity_of_table(relid);
-    }
+    // A tiered TVIEW's partition is that TVIEW's.
     let root = crate::catalog::partition_root(relid)?;
+    if crate::catalog::tview_tables()?.contains(&root) {
+        return crate::catalog::TviewMeta::entity_of_table(root);
+    }
     Ok(crate::catalog::table_readers(root)?
         .readers
         .first()

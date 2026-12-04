@@ -142,7 +142,7 @@ SELECT pg_tviews_create('tv_order_total', $d$ SELECT o.pk_order AS pk_order_tota
     jsonb_build_object('total', o.data->'total') AS data FROM tv_order o $d$);
 SELECT expect('reader rows', (SELECT count(*)::text FROM tv_order_total), '3');
 SELECT expect('reader triggers on the parent', (SELECT string_agg(DISTINCT tgrelid::regclass::text, ' ')
-    FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'trg_tview%'
+    FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'trg_tview%' AND tgname <> 'trg_tview_guard'
     AND tgrelid IN ('tv_order'::regclass, 'tv_order__hot'::regclass, 'tv_order__cold'::regclass)), 'tv_order');
 SELECT pg_tviews_drop('order_total');
 
@@ -165,6 +165,46 @@ SELECT refused('DROP', 'DROP TABLE tv_order__cold', '0A000', 'DROP TABLE');
 SELECT refused('RENAME', 'ALTER TABLE tv_order__hot RENAME TO tv_elsewhere', '0A000', 'RENAME');
 SELECT refused('SET SCHEMA', 'ALTER TABLE tv_order__hot SET SCHEMA tviews', '0A000', 'SET SCHEMA');
 DROP TABLE tv_order_extra;
+
+-- The partitions are closed like the table: the guard refuses a direct write,
+-- a GRANT naming one is refused, a blanket one's grants and an owner change follow.
+SELECT expect('guards', (SELECT string_agg(tgrelid::regclass::text, ' ' ORDER BY tgrelid::regclass::text)
+    FROM pg_trigger WHERE tgname = 'trg_tview_guard'), 'tv_order tv_order__cold tv_order__hot');
+SELECT refused('a direct write', 'DELETE FROM tv_order__hot', '55000', 'written by pg_tviews only');
+CREATE ROLE regress_tier_reader;
+CREATE ROLE regress_tier_owner;
+SELECT refused('GRANT on a partition', 'GRANT SELECT ON tv_order__hot TO regress_tier_reader', '0A000', 'GRANT');
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO regress_tier_reader;
+SELECT expect('blanket grant taken back', (SELECT string_agg(c.relname || ':' || has_table_privilege(
+    'regress_tier_reader', c.oid, 'SELECT')::text, ' ' ORDER BY c.relname) FROM pg_class c
+    WHERE c.relname IN ('tv_order', 'tv_order__hot', 'tv_order__cold')),
+    'tv_order:true tv_order__cold:false tv_order__hot:false');
+REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM regress_tier_reader;
+SELECT expect('health tier_grants', (SELECT status FROM tviews.pg_tviews_check_health() WHERE component = 'tier_grants'), 'OK');
+-- A grant made with the hook off (here written into the catalog) is reported.
+UPDATE pg_class SET relacl = COALESCE(relacl, acldefault('r', relowner))
+    || makeaclitem('regress_tier_reader'::regrole, relowner, 'SELECT', false)
+    WHERE oid = 'tv_order__cold'::regclass;
+SELECT expect('health reports it', (SELECT status || ' ' || (message ~ 'tv_order__cold: regress_tier_reader')::text
+    FROM tviews.pg_tviews_check_health() WHERE component = 'tier_grants'), 'WARNING true');
+REVOKE ALL ON tv_order__cold FROM regress_tier_reader;
+ALTER TABLE tv_order OWNER TO regress_tier_owner;
+SELECT expect('owner follows', (SELECT string_agg(DISTINCT relowner::regrole::text, ' ') FROM pg_class
+    WHERE relname IN ('tv_order', 'tv_order__hot', 'tv_order__cold')), 'regress_tier_owner');
+ALTER TABLE tv_order OWNER TO CURRENT_USER;
+-- Default privileges do not reach a new partition.
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO regress_tier_reader;
+SELECT pg_tviews_create('tv_dp', $d$ SELECT o.pk_order AS pk_dp, o.id,
+    jsonb_build_object('status', o.status) AS data FROM tb_order o $d$,
+    '{"tiers": {"cold_tablespace": "pg_default", "settled": [{"path": "status", "in": ["closed"]}]}}');
+ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM regress_tier_reader;
+SELECT expect('default privileges', (SELECT string_agg(c.relname || ':' || has_table_privilege(
+    'regress_tier_reader', c.oid, 'SELECT')::text, ' ' ORDER BY c.relname) FROM pg_class c
+    WHERE c.relname LIKE 'tv_dp%' AND c.relkind IN ('r', 'p')),
+    'tv_dp:true tv_dp__cold:false tv_dp__hot:false');
+SELECT pg_tviews_drop('dp');
+DROP ROLE regress_tier_reader;
+DROP ROLE regress_tier_owner;
 
 -- A rename or a schema move of the TVIEW's table takes its partitions along.
 CREATE SCHEMA regress_tier_s;

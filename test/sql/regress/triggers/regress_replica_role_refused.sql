@@ -111,6 +111,16 @@ SELECT expect_maintenance_refused('pg_tviews_create', $q$
     SELECT pg_tviews_create('tv_z2', 'SELECT pk_z AS pk_z2, id, jsonb_build_object(''t'', t) AS data FROM tb_z')$q$);
 SELECT assert_fresh('tv_zz', 'pk_zz', 'maintenance refused in replica mode');
 
+-- A tiered TVIEW's partition is that TVIEW's table (ADR 0318).
+CREATE TABLE tb_t (pk_t int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), s text);
+INSERT INTO tb_t (pk_t, s) VALUES (1, 'a');
+SELECT pg_tviews_create('tv_t', $d$SELECT t.pk_t, t.id, jsonb_build_object('s', t.s) AS data FROM tb_t t$d$,
+    '{"tiers": {"cold_tablespace": "pg_default", "settled": [{"path": "s", "in": ["z"]}]}}');
+SELECT expect_refused('a tier partition', 'DELETE FROM tv_t__hot', 't');
+SELECT expect_refused('the tiered table', 'DELETE FROM tv_t', 't');
+SELECT pg_tviews_drop('t');
+DROP TABLE tb_t;
+
 -- Unaffected: a table no TVIEW reads, reads, COPY TO, and the local role.
 SET session_replication_role = replica;
 INSERT INTO tb_free VALUES (1, 1);

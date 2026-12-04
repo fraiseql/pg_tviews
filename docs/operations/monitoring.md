@@ -28,7 +28,7 @@ WHERE severity <> 'info';
 
 `severity` is `info`, `warning` or `error`. The components are `extension`, `catalog`,
 `metadata`, `plans`, `columns`, `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`, `time_handoff`,
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`, `tv_triggers`, `change_feed`, `time_handoff`,
 `reregister`, `invalid`, `triggers` and `tviews`. `freshness` is an error naming each TVIEW
 whose stored rows differ from what its definition yields (every row of a small TVIEW, a sample
 of keys of a large one; `pg_tviews_verify(tview)` compares every row), and lists the TVIEWs it
@@ -43,7 +43,9 @@ which no refresh sees ([owner frame](../reference/owner-frame.md#custom-settings
 under the `full_refresh` policy) with the relations that refresh locks as a whole. A writer
 other than the owner needs `INSERT` or `UPDATE` on each, or its write is refused (`42501`).
 `tv_writers` warns about each role other than its owner granted `INSERT`, `UPDATE`,
-`DELETE` or `TRUNCATE` on a TVIEW table: pg_tviews is its only writer. `tv_triggers` warns
+`DELETE` or `TRUNCATE` on a TVIEW table: pg_tviews is its only writer. `tier_grants` warns
+about each role other than its owner holding a privilege on a tiered TVIEW's `__hot` or
+`__cold` partition, which reads past the TVIEW's grants and row security. `tv_triggers` warns
 about each user trigger or rule on a TVIEW table: it changes what pg_tviews writes there, so
 the rows may differ from their definitions. `change_feed` warns, when
 `pg_tviews.publish_changes` is `rows`, about each login role that may connect but not

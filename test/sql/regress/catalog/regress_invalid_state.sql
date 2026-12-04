@@ -129,6 +129,19 @@ SELECT invalid = '{}' AS cleared FROM tviews.pg_tview_meta WHERE entity = 'a';
 SELECT assert_fresh('tv_a', 'pk_a', 'the reregistration of a refused TVIEW');
 SELECT assert_fresh('tv_b', 'pk_b', 'the reregistration under a reader');
 
+-- A read of a tiered TVIEW's partition reads that TVIEW (ADR 0318).
+CREATE TABLE tb_q (pk_q int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), s text);
+INSERT INTO tb_q (pk_q, s) VALUES (1, 'a');
+SELECT pg_tviews_create('tv_q', $d$SELECT q.pk_q, q.id, jsonb_build_object('s', q.s) AS data FROM tb_q q$d$,
+    '{"tiers": {"cold_tablespace": "pg_default", "settled": [{"path": "s", "in": ["z"]}]}}');
+SELECT set_mark('q', 'triggers_disabled:public.tb_q');
+SELECT expect_invalid('a tiered TVIEW', 'SELECT * FROM tv_q', 'triggers_disabled');
+SELECT expect_invalid('a tier partition', 'SELECT * FROM tv_q__hot', 'triggers_disabled');
+SELECT drop_mark('q', 'triggers_disabled:public.tb_q');
+SELECT count(*) = 1 AS partition_served FROM tv_q__hot;
+SELECT pg_tviews_drop('q');
+DROP TABLE tb_q;
+
 -- reset: an UNLOGGED TVIEW emptied by a crash refuses reads until a write
 -- refills it.
 CREATE TABLE tb_u (pk_u int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), v int);

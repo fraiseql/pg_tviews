@@ -1,6 +1,7 @@
 //! User DDL on a tiered TVIEW's partitions (ADR 0318): `pg_tviews` creates,
 //! names and places `__hot` and `__cold`, and refuses a statement that would add,
-//! remove, rename or move one.
+//! remove, rename or move one, or grant on one: the TVIEW is read through its
+//! table, where its grants and row security apply.
 
 use crate::error::{TViewError, TViewResult};
 use pgrx::pg_sys;
@@ -96,6 +97,19 @@ pub(super) unsafe fn tier_ddl_of(
                 let stmt = &*node.cast::<pg_sys::RenameStmt>();
                 if stmt.renameType == pg_sys::ObjectType::OBJECT_TABLE {
                     candidates.push(("RENAME", resolve_relation_oid(stmt.relation), false));
+                }
+            }
+            pg_sys::NodeTag::T_GrantStmt => {
+                // A GRANT naming one; a blanket one's grants are taken back after it.
+                let stmt = &*node.cast::<pg_sys::GrantStmt>();
+                if stmt.is_grant
+                    && stmt.objtype == pg_sys::ObjectType::OBJECT_TABLE
+                    && stmt.targtype == pg_sys::GrantTargetType::ACL_TARGET_OBJECT
+                {
+                    for i in 0..pg_sys::list_length(stmt.objects) {
+                        let relation = pg_sys::list_nth(stmt.objects, i).cast::<pg_sys::RangeVar>();
+                        candidates.push(("GRANT", resolve_relation_oid(relation), false));
+                    }
                 }
             }
             pg_sys::NodeTag::T_AlterObjectSchemaStmt => {
