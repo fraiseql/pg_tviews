@@ -77,3 +77,4 @@ test: tier-reopen-twice
 test: tier-t1-locker
 test: tier-t2-missing-key
 test: tier-refill-vs-promote
+test: tier-move-vs-write

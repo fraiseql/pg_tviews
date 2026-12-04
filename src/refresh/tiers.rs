@@ -241,7 +241,6 @@ pub fn move_settled(meta: &TviewMeta, max_rows: i64) -> TViewResult<i64> {
             })?;
         crate::utils::qualified_relname_from_oid(oid)
     };
-    let (hot, cold) = (partition('h')?, partition('c')?);
     let qi_key = ident::quoted(&meta.identity.column);
     let tier = tier_column();
     let columns = super::column_list(&meta.view_columns);
@@ -249,10 +248,12 @@ pub fn move_settled(meta: &TviewMeta, max_rows: i64) -> TViewResult<i64> {
     crate::owner::AsOwner::run(crate::owner::Owner::of_tview(meta)?, |frame| {
         frame.require_owner_of(meta.tview_oid)?;
         // A full refresh rewrites the rows the move would hold: the move skips
-        // the TVIEW while one runs, and one waits for the move.
+        // the TVIEW while one runs, and one waits for the move. First, before
+        // anything opens the partitions (a rebuild holds them under TRUNCATE).
         if !crate::concurrency::try_lock_refresh_intent(meta.tview_oid.to_u32()) {
             return Ok(0);
         }
+        let (hot, cold) = (partition('h')?, partition('c')?);
         let candidates: Vec<String> = crate::utils::spi::kept_rows(
             frame,
             &format!(
