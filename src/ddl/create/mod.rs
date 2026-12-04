@@ -331,7 +331,8 @@ fn create_tview_inner(
 }
 
 /// Refuse a definition outputting the tier column, which is `pg_tviews`' to
-/// write, and settled paths a tiered TVIEW's `data` does not produce.
+/// write, and for a tiered TVIEW one reading the current time or settled paths
+/// its `data` does not produce.
 fn check_tier_column(
     tv_table_name: &str,
     view_oid: pg_sys::Oid,
@@ -349,10 +350,20 @@ fn check_tier_column(
             ),
         });
     }
-    match tiers {
-        Some(tiers) => tiers.check_paths(lineage.data.as_ref()),
-        None => Ok(()),
+    let Some(tiers) = tiers else {
+        return Ok(());
+    };
+    // A time refresh rewrites rows outside the write path that places them.
+    if !lineage.time_reads.is_empty() {
+        return Err(TViewError::DefinitionRefused {
+            reason: format!(
+                "{tv_table_name} reads the current time, and a tiered TVIEW may not: its \
+                 time refresh does not place rows in their tier. Drop option \"tiers\", or \
+                 read the time from a column"
+            ),
+        });
     }
+    tiers.check_paths(lineage.data.as_ref())
 }
 
 /// Fill a new TVIEW's table from its backing view `view_oid`: a view that may

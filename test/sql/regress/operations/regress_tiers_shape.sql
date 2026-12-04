@@ -111,6 +111,10 @@ SELECT refused('unknown settled path', $s$SELECT pg_tviews_create('tv_t2',
     'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
     '{"tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "state", "in": ["x"]}]}}')$s$,
     '22023', '"state"');
+SELECT refused('time-dependent', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status, ''at'', now()) AS data FROM tb_order',
+    '{"tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "status", "in": ["x"]}]}}')$s$,
+    '0A000', 'current time');
 SELECT refused('no cold tablespace', $s$SELECT pg_tviews_create('tv_t2',
     'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
     '{"tiers": {"settled": [{"path": "status", "in": ["x"]}]}}')$s$,
@@ -132,6 +136,15 @@ UPDATE tb_order SET total = 11 WHERE pk_order = 1;
 SELECT expect('a write to a source', :'LAST_ERROR_SQLSTATE' || ' ' || (:'LAST_ERROR_MESSAGE' ~ 'tiered')::text,
     '0A000 true');
 SELECT expect('unchanged', (SELECT data->>'total' FROM tv_order WHERE pk_order = 1), '10');
+
+-- A TVIEW may read a tiered TVIEW, through its parent.
+SELECT pg_tviews_create('tv_order_total', $d$ SELECT o.pk_order AS pk_order_total, o.id,
+    jsonb_build_object('total', o.data->'total') AS data FROM tv_order o $d$);
+SELECT expect('reader rows', (SELECT count(*)::text FROM tv_order_total), '3');
+SELECT expect('reader triggers on the parent', (SELECT string_agg(DISTINCT tgrelid::regclass::text, ' ')
+    FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'trg_tview%'
+    AND tgrelid IN ('tv_order'::regclass, 'tv_order__hot'::regclass, 'tv_order__cold'::regclass)), 'tv_order');
+SELECT pg_tviews_drop('order_total');
 
 -- The same options again change nothing: the storage a tiered table reports is
 -- its partitions'.

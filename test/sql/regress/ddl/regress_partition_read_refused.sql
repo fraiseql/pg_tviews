@@ -111,4 +111,21 @@ CREATE TABLE tb_free (pk_n int, id uuid NOT NULL DEFAULT gen_random_uuid(), part
                       t int, PRIMARY KEY (pk_n, part));
 ALTER TABLE tb_k ATTACH PARTITION tb_free FOR VALUES IN (4);
 
+-- A tiered TVIEW's partitions are partitions too (ADR 0318): a definition reads
+-- the TVIEW, not __hot or __cold.
+CREATE TABLE tb_q (pk_q int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), s text);
+INSERT INTO tb_q (pk_q, s) VALUES (1, 'a');
+SELECT pg_tviews_create('tv_q', $d$SELECT q.pk_q, q.id, jsonb_build_object('s', q.s) AS data FROM tb_q q$d$,
+    '{"tiers": {"cold_tablespace": "pg_default", "settled": [{"path": "s", "in": ["z"]}]}}');
+DO $$ BEGIN
+    PERFORM pg_tviews_create('tv_qr',
+        $d$SELECT h.pk_q AS pk_qr, h.id, h.data FROM tv_q__hot h$d$);
+    RAISE EXCEPTION 'FAIL: a definition reading tv_q__hot was accepted';
+EXCEPTION WHEN feature_not_supported THEN
+    IF SQLERRM NOT LIKE '%tv_q__hot%' OR SQLERRM NOT LIKE '%partition of public.tv_q%' THEN
+        RAISE EXCEPTION 'FAIL: tv_q__hot refused without naming it and its TVIEW: %', SQLERRM;
+    END IF;
+END $$;
+SELECT pg_tviews_drop('q');
+
 SELECT 'partition reads: refused, root reader fresh';
