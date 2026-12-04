@@ -1,5 +1,4 @@
 use pgrx::pg_sys;
-use pgrx::prelude::*;
 
 pub mod ident;
 pub mod lexer;
@@ -136,26 +135,6 @@ pub fn column_types(relid: Oid) -> crate::TViewResult<Vec<(String, String)>> {
 
 /// Schema every `pg_tviews` object lives in, fixed by the control file.
 const EXT_SCHEMA: &str = "tviews";
-
-thread_local! {
-    /// Keys of the conditions [`log_once`] already reported in this backend.
-    static LOGGED_ONCE: std::cell::RefCell<std::collections::HashSet<String>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
-/// Write `message` to the server log (`LOG`) the first time this backend sees
-/// the condition `key`; later calls are silent. For conditions a
-/// normal workload hits on every write, where a client WARNING would be noise.
-pub fn log_once(key: &str, message: &str) {
-    if first_time(key) {
-        log!("pg_tviews: {message}");
-    }
-}
-
-/// True the first time this backend sees the condition `key`, false afterwards.
-pub fn first_time(key: &str) -> bool {
-    LOGGED_ONCE.with(|seen| seen.borrow_mut().insert(key.to_string()))
-}
 
 /// Schema the `pg_tviews` extension is installed in. It needs no quoting.
 pub const fn ext_schema() -> &'static str {
