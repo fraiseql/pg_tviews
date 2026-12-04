@@ -52,11 +52,12 @@ SELECT must(:'state' = '21000' AND :'message' LIKE '%returned multiple rows for 
             'the catch-up at COMMIT: ' || :'state' || ' ' || :'message');
 
 -- A copied column of the identity's own table is not patched past the duplicate:
--- with the duplicate committed underneath (no trigger fires under the replica
--- role), the write is refused, not patched into one of the rows.
-SET session_replication_role = replica;
+-- with the duplicate committed underneath (no trigger saw it: a test build's
+-- pg_tviews.test_skip_capture), the write is refused, not patched into one of
+-- the rows.
+SET pg_tviews.test_skip_capture = on;
 INSERT INTO tb_tag VALUES (3, 1, 'z');
-RESET session_replication_role;
+RESET pg_tviews.test_skip_capture;
 \set LAST_ERROR_SQLSTATE 00000
 UPDATE tb_post SET title = 'a2' WHERE pk_post = 1;
 SELECT :'LAST_ERROR_SQLSTATE' AS state, :'LAST_ERROR_MESSAGE' AS message \gset

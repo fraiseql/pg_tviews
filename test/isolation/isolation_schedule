@@ -55,7 +55,6 @@ test: mixed-plan-versions
 test: deferred-mutations
 test: deferred-savepoint-rollback
 test: guarded-lookup-vs-insert
-test: resync-vs-rename
 test: suspend-catch-up-vs-reader
 test: registration-lock-private
 test: escalation-unprivileged-writer
@@ -67,3 +66,8 @@ test: time-refresh-vs-writer
 test: time-refresh-vs-long-writer
 test: time-refresh-vs-pg-dump
 test: time-refresh-vs-idle-early-txn
+test: invalid-mark-visibility
+test: invalid-repair-snapshot
+test: invalid-repair-vs-writer
+test: invalid-repair-vs-disable
+test: invalid-mark-concurrent

@@ -205,6 +205,8 @@ BEGIN
                                          tviews.pg_tviews_plan_tables(m.plan) e
                                   WHERE m.entity IN ('post', 'user_orders'))
     LOOP
+        -- pg_tviews refuses this by hand; a test build lets it through.
+        SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
         EXECUTE format('DROP TRIGGER %I ON %s', t.tgname, t.rel);
     END LOOP;
 END $$;

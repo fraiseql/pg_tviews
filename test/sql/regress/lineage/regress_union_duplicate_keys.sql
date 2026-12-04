@@ -51,9 +51,9 @@ SELECT refused($$INSERT INTO tb_task_copy VALUES (1, DEFAULT, 'a')$$, 'a write r
 SELECT refused($$INSERT INTO tb_task_copy VALUES (1, DEFAULT, 'a'), (2, DEFAULT, 'b')$$,
                'a write refreshing several keys');
 -- The duplicate written behind the triggers' back.
-ALTER TABLE tb_task_copy DISABLE TRIGGER USER;
+SET pg_tviews.test_skip_capture = on;
 INSERT INTO tb_task_copy VALUES (1, DEFAULT, 'a');
-ALTER TABLE tb_task_copy ENABLE TRIGGER USER;
+RESET pg_tviews.test_skip_capture;
 SELECT refused($$UPDATE tb_task SET title = 'a!' WHERE pk_task = 1$$, 'a write to the other branch');
 SELECT refused($$SELECT tviews.pg_tviews_refresh('task')$$, 'pg_tviews_refresh');
 SELECT refused($$SELECT tviews.pg_tviews_refresh_all()$$, 'pg_tviews_refresh_all');

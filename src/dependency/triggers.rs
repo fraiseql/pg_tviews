@@ -115,6 +115,12 @@ fn trigger_name(tag: &str, schema: &str, relname: &str) -> String {
     crate::utils::fit_identifier(format!("trg_tview_{tag}_on_{schema}_{relname}"))
 }
 
+/// The functions of every `pg_tviews` trigger, the guard's included, as an SQL
+/// list.
+pub fn all_handlers_sql() -> String {
+    format!("{}, '{GUARD_HANDLER}'", handlers_sql())
+}
+
 /// The functions of `pg_tviews`' triggers, as an SQL list.
 fn handlers_sql() -> String {
     format!("'{ROW_HANDLER}', '{FLUSH_HANDLER}', '{DELTA_HANDLER}', '{TRUNCATE_HANDLER}'")

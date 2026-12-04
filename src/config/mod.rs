@@ -21,6 +21,8 @@
 //! | `pg_tviews.test_diag_21000` | bool | false | superuser, hidden | Test builds only: log what a 21000 upsert conflicted with (#278) |
 //! | `pg_tviews.test_double_insert` | bool | false | superuser, hidden | Test builds only: every refresh upsert inserts each row twice |
 //! | `pg_tviews.test_kept_plan_budget_kb` | int | 0 | superuser, hidden | Test builds only: lower the kept-plan memory budget (#300) |
+//! | `pg_tviews.test_skip_capture` | bool | false | superuser, hidden | Test builds only: `pg_tviews`' triggers fire and do nothing, as if writes went unseen |
+//! | `pg_tviews.test_allow_trigger_ddl` | bool | false | superuser, hidden | Test builds only: trigger DDL on a `pg_tviews` trigger is neither refused nor marks a TVIEW invalid |
 //! | `pg_tviews.test_ffi_fault` | bool | false | superuser, hidden | Test builds only: the row trigger's datum comparison passes an invalid type length (E1-13) |
 //! | `pg_tviews.auto_rebuild_databases` | string | `*` | postmaster | Databases whose reset UNLOGGED TVIEWs are rebuilt after recovery: `*` every one, a list, or empty for none |
 
@@ -96,6 +98,10 @@ static TEST_KEPT_PLAN_BUDGET_KB_GUC: GucSetting<i32> = GucSetting::<i32>::new(0)
 static TEST_FFI_FAULT_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
 static TEST_SKIP_FLUSH_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+#[cfg(feature = "test-hooks")]
+static TEST_ALLOW_TRIGGER_DDL_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+#[cfg(feature = "test-hooks")]
+static TEST_SKIP_CAPTURE_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-mutants")]
 static TEST_MUTANT_GUC: GucSetting<Option<std::ffi::CString>> =
     GucSetting::<Option<std::ffi::CString>>::new(None);
@@ -111,6 +117,7 @@ static AUTO_REBUILD_DATABASES_GUC: GucSetting<Option<std::ffi::CString>> =
 pub fn register_gucs() {
     register_limits();
     register_diagnostics();
+    register_test_hooks();
     register_postmaster_gucs();
 
     // Every pg_tviews.* setting is defined above: refuse any other name, so a
@@ -205,6 +212,11 @@ fn register_diagnostics() {
         GucContext::Suset,
         GucFlags::NO_SHOW_ALL,
     );
+}
+
+/// Settings of test builds only (`test-hooks`, `test-mutants`).
+#[allow(clippy::missing_const_for_fn)] // Reason: empty in a release build
+fn register_test_hooks() {
     #[cfg(feature = "test-mutants")]
     GucRegistry::define_string_guc(
         c"pg_tviews.test_mutant",
@@ -243,6 +255,28 @@ fn register_diagnostics() {
         c"Leaves the transaction's work queued, as a missing flush trigger would, so a \
           test can check that its commit fails (I2). Never enable in production.",
         &TEST_SKIP_FLUSH_GUC,
+        GucContext::Suset,
+        GucFlags::NO_SHOW_ALL,
+    );
+    #[cfg(feature = "test-hooks")]
+    GucRegistry::define_bool_guc(
+        c"pg_tviews.test_skip_capture",
+        c"TEST ONLY: make pg_tviews' triggers fire and do nothing.",
+        c"Writes then go unseen, as with triggers disabled, without the invalid mark \
+          disabling them sets: a test plants a stale TVIEW for what must detect it (the \
+          differential harness, health). Never enable in production.",
+        &TEST_SKIP_CAPTURE_GUC,
+        GucContext::Suset,
+        GucFlags::NO_SHOW_ALL,
+    );
+    #[cfg(feature = "test-hooks")]
+    GucRegistry::define_bool_guc(
+        c"pg_tviews.test_allow_trigger_ddl",
+        c"TEST ONLY: leave trigger DDL on pg_tviews' triggers alone.",
+        c"DROP TRIGGER and ENABLE REPLICA/ALWAYS of a pg_tviews trigger go through, and \
+          DISABLE TRIGGER marks no TVIEW invalid: a test plants the state a lost or \
+          switched trigger leaves, to check what reports it. Never enable in production.",
+        &TEST_ALLOW_TRIGGER_DDL_GUC,
         GucContext::Suset,
         GucFlags::NO_SHOW_ALL,
     );
@@ -409,6 +443,21 @@ pub fn test_ffi_fault() -> bool {
 #[must_use]
 pub fn test_skip_flush() -> bool {
     TEST_SKIP_FLUSH_GUC.get()
+}
+
+/// TEST ONLY: whether `pg_tviews`' triggers do nothing.
+#[cfg(feature = "test-hooks")]
+#[must_use]
+pub fn test_skip_capture() -> bool {
+    TEST_SKIP_CAPTURE_GUC.get()
+}
+
+/// TEST ONLY: whether trigger DDL on `pg_tviews`' triggers goes through, and
+/// marks nothing.
+#[cfg(feature = "test-hooks")]
+#[must_use]
+pub fn test_allow_trigger_ddl() -> bool {
+    TEST_ALLOW_TRIGGER_DDL_GUC.get()
 }
 
 /// TEST ONLY: whether every refresh upsert inserts each row twice.

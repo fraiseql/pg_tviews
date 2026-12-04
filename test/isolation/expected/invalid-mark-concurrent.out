@@ -1,0 +1,49 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_begin s2_begin s1_a s2_b s1_commit s2_commit c_marks
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_y created
+(1 row)
+
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s1_a: ALTER TABLE tb_a DISABLE TRIGGER USER;
+step s2_b: ALTER TABLE tb_b DISABLE TRIGGER USER; <waiting ...>
+step s1_commit: COMMIT;
+step s2_b: <... completed>
+step s2_commit: COMMIT;
+step c_marks: 
+  SELECT entity, (SELECT string_agg(k, ', ' ORDER BY k) FROM jsonb_object_keys(invalid) k) AS marks
+  FROM tviews.pg_tview_meta ORDER BY entity;
+
+entity|marks                                                       
+------+------------------------------------------------------------
+x     |triggers_disabled:public.tb_a, triggers_disabled:public.tb_b
+y     |triggers_disabled:public.tb_a, triggers_disabled:public.tb_b
+(2 rows)
+
+
+starting permutation: s1_begin s2_begin s2_b s1_a s2_commit s1_commit c_marks
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_y created
+(1 row)
+
+step s1_begin: BEGIN;
+step s2_begin: BEGIN;
+step s2_b: ALTER TABLE tb_b DISABLE TRIGGER USER;
+step s1_a: ALTER TABLE tb_a DISABLE TRIGGER USER; <waiting ...>
+step s2_commit: COMMIT;
+step s1_a: <... completed>
+step s1_commit: COMMIT;
+step c_marks: 
+  SELECT entity, (SELECT string_agg(k, ', ' ORDER BY k) FROM jsonb_object_keys(invalid) k) AS marks
+  FROM tviews.pg_tview_meta ORDER BY entity;
+
+entity|marks                                                       
+------+------------------------------------------------------------
+x     |triggers_disabled:public.tb_a, triggers_disabled:public.tb_b
+y     |triggers_disabled:public.tb_a, triggers_disabled:public.tb_b
+(2 rows)
+

@@ -43,7 +43,6 @@ INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (1, 'Again'), (2, 'Hi'
 | [`pg_tviews_time_boundary()`](#pg_tviews_time_boundary) (procedure) | — | owner of each TVIEW |
 | [`pg_tviews_time_boundary_all()`](#pg_tviews_time_boundary) (procedure) | — | operator |
 | [`pg_tviews_refresh_time_dependent_all(tview text DEFAULT NULL)`](#pg_tviews_refresh_time_dependent) | `SETOF text` | operator |
-| [`pg_tviews_resync(source regclass, keys bigint[])`](#pg_tviews_resync) | `TABLE(tview text, rows_changed bigint)` | `UPDATE` and `SELECT` on `source`, `USAGE` on its schema |
 | [`pg_tviews_refresh_all()`](#pg_tviews_refresh_all) | `jsonb` | operator |
 | [`pg_tviews_show_cascade_path(tview text)`](#pg_tviews_show_cascade_path) | `TABLE(depth integer, entity text, depends_on text)` | owner |
 | [`pg_tviews_show_mapping_query(tview text, base_table oid)`](#pg_tviews_show_mapping_query) | `text` | owner |
@@ -239,7 +238,8 @@ tviews.pg_tviews_reregister(tview text) RETURNS text
 Re-derives the TVIEW's stored propagation plan
 ([ADR 0203](../adr/0203-propagation-plan.md)) and its triggers from its definition with
 the installed release, without touching its rows, and clears `needs_reregister`.
-Returns `reregistered`. It is the repair a write or the health check names when a
+A TVIEW marked invalid ([the invalid state](#the-invalid-state)) whose causes are gone
+is rebuilt with the TVIEWs reading it, and its marks cleared. Returns `reregistered`. It is the repair a write or the health check names when a
 TVIEW's plan does not decode. The definition is analyzed in the TVIEW's owner's frame,
 whoever calls ([owner frame](../security/architecture.md#owner-frame)).
 
@@ -266,9 +266,9 @@ SELECT * FROM tviews.pg_tviews_reregister_all();
 
 ## Refresh and repair
 
-Writes refresh the TVIEWs by themselves. These functions repair what the triggers did
-not see (`session_replication_role = replica`, disabled triggers) and refresh TVIEWs
-that read the current time.
+Writes refresh the TVIEWs by themselves. These functions repair an invalid TVIEW
+([the invalid state](#the-invalid-state)) and refresh TVIEWs that read the current time.
+In replica mode (`session_replication_role = replica`) they are refused (`55000`).
 
 ### pg_tviews_refresh
 
@@ -280,48 +280,40 @@ Rebuilds the TVIEW from its view, then every TVIEW whose view reads it, directly
 through others, dependencies first. Each rebuild is a `TRUNCATE` and an
 `INSERT … SELECT` holding an `ACCESS EXCLUSIVE` lock on that TVIEW until the
 transaction ends, run as the TVIEW's owner. Requires owning the TVIEW (`42501`).
+It repairs a TVIEW marked invalid by writes pg_tviews missed
+([the invalid state](#the-invalid-state)) once their cause is gone, and refuses
+(`55000`) while it is not, or when the TVIEW needs `pg_tviews_reregister`.
 
 ```sql
 SELECT tviews.pg_tviews_refresh('user');   -- tv_user, then tv_post, which embeds it
 ```
 
-### pg_tviews_resync
+### The invalid state
 
-```text
-tviews.pg_tviews_resync(source regclass, keys bigint[])
-    RETURNS TABLE(tview text, rows_changed bigint)
-```
+A TVIEW whose rows `pg_tviews` can no longer vouch for is **invalid**: every read
+of its table (a query, a view, a function, a prepared statement, a cursor) raises
+`55000`, naming why and what repairs it, instead of serving stale rows. A TVIEW
+reading an invalid TVIEW is invalid too, without a mark of its own: repairing the
+one marked repairs both. `tviews.registry.invalid` lists each TVIEW's marks.
 
-Recomputes the TVIEW rows that the rows of base table `source` with primary keys `keys`
-reach, as an `UPDATE` of those rows would, without writing them: no source row changes
-and no trigger fires. For writes made while pg_tviews' triggers did not fire
-(`session_replication_role = replica`, triggers disabled, one table restored on its
-own). The rows' current images are mapped through every TVIEW that reads `source`, as a
-write's are, and one flush recomputes the rows they reach and the TVIEWs embedding
-those; only documents that changed are written. A key whose row is gone deletes the
-row of each TVIEW keyed by `source`'s key. A TVIEW that maps `source` through a row's
-links cannot find the rows a deleted or moved row left: rebuild it with
-`pg_tviews_refresh` after such writes. An `all_keys` table under `full_refresh`
-rebuilds the TVIEW. `source` needs a single-column integer primary key, and a TVIEW
-must read it (`22023` otherwise). A partition's rows are read from the partition and
-mapped through the TVIEWs reading its partitioned table.
+| Cause | Set by | Maintained meanwhile | Repaired by |
+|---|---|---|---|
+| `triggers_disabled` | `ALTER TABLE … DISABLE TRIGGER` (`ALL`, `USER`, or a pg_tviews trigger by name) on a table the TVIEW reads, one of its partitions, or the TVIEW's own table | yes | `pg_tviews_refresh`, once every pg_tviews trigger fires again (refused while one is off) |
+| `subscribed` | a logical replication subscription writing a table the TVIEW reads | yes | `pg_tviews_refresh`, once the table left the subscription |
+| `refused` | a rule of this release refusing the definition | no: writes skip it | `pg_tviews_reregister`, once the definition passes |
+| `unbound` | a restored catalog row whose plan names another database's objects | no: writes skip it | `pg_tviews_reregister` |
+| `reset` (derived, not stored) | an UNLOGGED TVIEW emptied by a crash or a promotion | — | the next write to a table it reads, or `pg_tviews_refresh` |
 
-The caller needs `UPDATE` on `source`, what the write itself would need, `SELECT`
-(the rows are read once, as the caller), on the table or on each of its columns, and
-`USAGE` on its schema (`42501` without any of them). A table whose row
-security applies to the caller is refused (`42501`): ask its owner. Each TVIEW's owner
-maps the rows it is handed, without reading `source`, and each TVIEW refreshes as its
-owner. More distinct keys than `pg_tviews.max_queue_size` is `54000`, checked before
-anything else. Returns each TVIEW reading `source`, and each other TVIEW the flush
-changed, with the rows changed (`NULL`: rebuilt whole, or a TVIEW the caller may not
-read, or reads under row security).
+The repair rebuilds the TVIEW and every TVIEW reading it, and clears exactly the
+marks whose cause is gone, in one transaction. It locks the tables the TVIEW reads
+in `SHARE UPDATE EXCLUSIVE` mode, which a concurrent `DISABLE TRIGGER` waits for
+and writers do not. A query whose snapshot predates a repair still raises: its
+snapshot sees the stale rows.
 
-```sql
-SET session_replication_role = replica;
-UPDATE tb_user SET name = 'Alice B.' WHERE pk_user = 1;
-RESET session_replication_role;
-SELECT * FROM tviews.pg_tviews_resync('tb_user', ARRAY[1]);
-```
+`COPY tv_x TO` is not a query and is not checked, so a plain `pg_dump` works on an
+invalid TVIEW; `pg_dump --inserts`, `COPY (SELECT …) TO` and a logical replication
+table sync with a row filter are queries, and fail. `EXPLAIN` without `ANALYZE`
+runs nothing and is not checked.
 
 ### pg_tviews_refresh_time_dependent
 
@@ -885,7 +877,7 @@ definition in `DETAIL` and the fix in `HINT`. Every message is listed in the
 | `42601` | `syntax_error` | the definition does not parse, or is more than one `SELECT` |
 | `0A000` | `feature_not_supported` | a definition pg_tviews cannot maintain: a composite or expression `DISTINCT ON` key, a table read with its inheritance children, a table a logical replication subscription writes, nesting over 32 query levels, a `CREATE TABLE tv_* AS` form it cannot turn into a TVIEW, … ([Supported shapes](shapes.md)) |
 | `42804` | `datatype_mismatch` | a `pk_<entity>` that is not an integer, or an `id` that is not a `uuid` ([Keys](ddl.md#keys)) |
-| `42501` | `insufficient_privilege` | the caller does not own the TVIEW, or may not execute the function; a creator without `TRIGGER` on a table the definition reads; a temporary relation or type of the session named like one a TVIEW's owner resolves; `pg_tviews_resync` without `SELECT` or `UPDATE` on the table or `USAGE` on its schema, or under its row security |
+| `42501` | `insufficient_privilege` | the caller does not own the TVIEW, or may not execute the function; a creator without `TRIGGER` on a table the definition reads; a temporary relation or type of the session named like one a TVIEW's owner resolves |
 | `42P13` | `invalid_function_definition` | a function the TVIEW's refresh runs (one its definition calls, a trigger on its table) sets a `search_path` that does not end in `pg_temp` |
 | `42P17` | `invalid_object_definition` | TVIEWs would read each other in a cycle |
 | `42703` | `undefined_column` | a required column (`pk_<entity>`, …) is missing |

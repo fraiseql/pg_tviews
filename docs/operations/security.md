@@ -285,9 +285,10 @@ at commit.
   subscription writes is refused (`0A000`): the apply worker fires no statement
   trigger, so the TVIEW would go stale. Create the TVIEW on the publisher and
   publish its table instead ([Replication](replication.md)).
-- **Triggers off means stale.** `session_replication_role = replica` (superuser) or
-  `ALTER TABLE … DISABLE TRIGGER` (table owner) skips the refresh;
-  `pg_tviews_check_health()` reports disabled triggers.
+- **Triggers off means invalid, not stale.** A write under
+  `session_replication_role = replica` to a table a TVIEW reads is refused;
+  `ALTER TABLE … DISABLE TRIGGER` by a table owner marks the TVIEWs reading the table
+  invalid, and their reads fail until the TVIEW's owner repairs them.
 - **Open transactions hold their locks.** A write holds the value locks of what it
   linked until its transaction ends, as row locks are held: set
   `idle_in_transaction_session_timeout` (or `transaction_timeout`) for writer roles.

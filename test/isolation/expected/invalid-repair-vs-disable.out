@@ -1,0 +1,33 @@
+Parsed test spec with 3 sessions
+
+starting permutation: r_begin r_repair d_disable r_commit c_marks
+step r_begin: BEGIN;
+step r_repair: SELECT tviews.pg_tviews_refresh('tv_x') IS NOT NULL AS repaired;
+repaired
+--------
+t       
+(1 row)
+
+step d_disable: ALTER TABLE tb_x DISABLE TRIGGER USER; <waiting ...>
+step r_commit: COMMIT;
+step d_disable: <... completed>
+step c_marks: SELECT invalid ? 'triggers_disabled:public.tb_x' AS marked FROM tviews.pg_tview_meta WHERE entity = 'x';
+marked
+------
+t     
+(1 row)
+
+
+starting permutation: d_begin d_disable r_repair d_commit c_marks
+step d_begin: BEGIN;
+step d_disable: ALTER TABLE tb_x DISABLE TRIGGER USER;
+step r_repair: SELECT tviews.pg_tviews_refresh('tv_x') IS NOT NULL AS repaired; <waiting ...>
+step d_commit: COMMIT;
+step r_repair: <... completed>
+ERROR:  tv_x is invalid: pg_tviews still misses writes to what it reads: trg_tview_flush_on_public_tb_x on public.tb_x, trg_tview_row_on_public_tb_x on public.tb_x, trg_tview_truncate_on_public_tb_x on public.tb_x; its rows are not served until it is repaired
+step c_marks: SELECT invalid ? 'triggers_disabled:public.tb_x' AS marked FROM tviews.pg_tview_meta WHERE entity = 'x';
+marked
+------
+t     
+(1 row)
+

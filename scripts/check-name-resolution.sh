@@ -29,6 +29,8 @@ allowed=(
   "src/catalog/queries.rs|'{}'::pg_catalog.regnamespace|the extension's own schema"
   "src/catalog/queries.rs|'{schema}'::pg_catalog.regnamespace|the extension's own schema"
   "src/dependency/triggers.rs|'{schema}'::pg_catalog.regnamespace|the extension's own schema"
+  "src/invalid.rs|'{schema}'::pg_catalog.regnamespace|the extension's own schema"
+  "src/hooks/triggers.rs|'{schema}'::pg_catalog.regnamespace|the extension's own schema"
   "src/lineage/analyze.rs|CREATE INDEX ON {} USING {}|advice in a notice, never run"
   "src/hooks/ctas.rs|{}.{}|DDL: the name the CREATE TABLE AS statement wrote"
   "src/publish.rs|p.\"id\"::pg_catalog.text FROM {} p|parent_table: named from pg_class by OID at load; renames clear the memo"

@@ -373,6 +373,7 @@ fn finish(
     crate::dependency::sync_tables(&plan.iter().map(|&(table, _)| table).collect::<Vec<_>>())?;
     crate::cache::invalidate_all();
     check_row_security(entity)?;
+    refuse_unlogged_reads(Some(entity))?;
     crate::audit::log_create(entity, definition)
 }
 
@@ -456,6 +457,7 @@ pub fn reregister_metadata(
     .write(declarations, true)?;
     crate::cache::invalidate_all();
     check_row_security(entity_name)?;
+    refuse_unlogged_reads(Some(entity_name))?;
     Ok(crate::dependency::trigger_plan(&derivation.lineage))
 }
 
@@ -566,5 +568,44 @@ pub(crate) fn plan_of(entity: &str, view_oid: pgrx::pg_sys::Oid) -> TViewResult<
     serde_json::to_value(&derivation.plan).map_err(|e| crate::TViewError::CatalogError {
         operation: format!("Encode the plan of tv_{entity}"),
         pg_error: e.to_string(),
+    })
+}
+
+/// Refuse a LOGGED TVIEW reading an UNLOGGED relation: a table, a partition
+/// of a root it reads, or another TVIEW's table. A crash or a promotion
+/// empties that relation without firing a trigger, and the TVIEW would keep
+/// rows whose sources are gone. An UNLOGGED TVIEW is emptied with it, and the
+/// next write refills it. Checks `entity`'s TVIEW, or every TVIEW when `None`
+/// (after DDL that may have made a relation UNLOGGED: the statement fails).
+///
+/// # Errors
+/// [`crate::TViewError::DefinitionRefused`] naming the TVIEW and the relation;
+/// a failed catalog read.
+pub(crate) fn refuse_unlogged_reads(entity: Option<&str>) -> TViewResult<()> {
+    let sql = format!(
+        "SELECT m.table_oid::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text, \
+                r.oid::pg_catalog.regclass::pg_catalog.text \
+         FROM {schema}.pg_tview_meta m \
+         JOIN pg_catalog.pg_class tv ON tv.oid = m.table_oid AND tv.relpersistence <> 'u' \
+         CROSS JOIN LATERAL {schema}.pg_tviews_plan_tables(m.plan) e \
+         CROSS JOIN LATERAL (SELECT p.relid FROM pg_catalog.pg_partition_tree(e.relid) p \
+                             UNION SELECT e.relid) t \
+         JOIN pg_catalog.pg_class r ON r.oid = t.relid AND r.relpersistence = 'u' \
+         WHERE $1::pg_catalog.text IS NULL OR m.entity = $1 \
+         ORDER BY 1, 2 LIMIT 1",
+        schema = crate::utils::ext_schema(),
+    );
+    let (Some(tview), Some(relation)) =
+        crate::utils::spi::two::<String, String>(&sql, &[entity.into()])?
+    else {
+        return Ok(());
+    };
+    Err(crate::TViewError::DefinitionRefused {
+        reason: format!(
+            "{tview} is LOGGED and reads {relation}, which is UNLOGGED: a crash or a promotion \
+             empties {relation} without firing a trigger, and {tview} would keep rows whose \
+             sources are gone. Make {relation} LOGGED, or create {tview} with \
+             options => '{{\"logged\": false}}'"
+        ),
     })
 }

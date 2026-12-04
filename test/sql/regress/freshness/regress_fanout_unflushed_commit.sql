@@ -28,7 +28,8 @@ SELECT tviews.pg_tviews_create('tv_post', $$
     FROM tb_post p JOIN tb_author a ON a.pk_author = p.fk_author $$) IS NOT NULL AS created;
 
 -- The author's name reaches tv_post by fan-out only: no key of tv_post is queued.
--- tb_author's flush trigger is disabled, so the UPDATE reaches its commit with
+-- tb_author's flush trigger is disabled (a test build's setting keeps the
+-- TVIEW from being marked invalid for it), so the UPDATE reaches its commit with
 -- the patch pending.
 DO $$
 DECLARE flush_trigger name := (SELECT tgname FROM pg_trigger
@@ -37,6 +38,7 @@ BEGIN
     IF flush_trigger IS NULL THEN
         RAISE EXCEPTION 'FAIL: tb_author has no flush trigger';
     END IF;
+    SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
     EXECUTE format('ALTER TABLE tb_author DISABLE TRIGGER %I', flush_trigger);
 END $$;
 \set ON_ERROR_STOP off

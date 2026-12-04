@@ -62,9 +62,9 @@ SELECT cascade_kinds, uncascaded_tables, options->>'uncascaded_policy' FROM tvie
     ├─ base table in uncascaded_tables → change the view, or the policy
     └─ base table in cascade_kinds → continue
         ↓
-Did the write bypass the triggers (session_replication_role = replica, disabled triggers)?
-SELECT tgname, tgenabled FROM pg_trigger WHERE tgname LIKE 'trg_tview_%';
-    ├─ yes → SELECT tviews.pg_tviews_refresh('post');
+Is the TVIEW marked invalid (its reads fail with 55000)?
+SELECT entity, invalid FROM tviews.registry WHERE invalid <> '{}';
+    ├─ yes → the repair the error's hint names (pg_tviews_refresh / pg_tviews_reregister)
     └─ no  → continue
         ↓
 Rebuild and compare with the view

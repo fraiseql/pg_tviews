@@ -85,6 +85,10 @@ pub mod validity {
                 )
             })
             .map_err(|e| crate::utils::spi::error(&sql, &e))?;
+            if inserted {
+                // A read refused the TVIEW as reset (`crate::invalid`): no longer.
+                crate::invalid::invalidate();
+            }
             Ok(inserted)
         })
     }
@@ -97,7 +101,9 @@ pub mod validity {
         let sql = format!("DELETE FROM {} WHERE entity = $1", table());
         // The extension's own catalog, not TVIEW SQL.
         crate::owner::AsOwner::run(crate::owner::Owner::of_extension()?, |_frame| {
-            crate::utils::spi::run(&sql, &[crate::utils::spi::text(entity)])
+            crate::utils::spi::run(&sql, &[crate::utils::spi::text(entity)])?;
+            crate::invalid::invalidate();
+            Ok(())
         })
     }
 

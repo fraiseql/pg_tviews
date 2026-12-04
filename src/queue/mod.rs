@@ -10,7 +10,7 @@ pub(crate) mod state;
 
 pub use key::RefreshKey;
 pub use ops::{
-    enqueue_refresh, enqueue_refresh_all, enqueue_refresh_bulk, enqueue_refresh_patched, queue_full,
+    enqueue_refresh, enqueue_refresh_all, enqueue_refresh_bulk, enqueue_refresh_patched,
 };
 
 pub use state::{get_queue_contents, get_queue_size, has_pending};

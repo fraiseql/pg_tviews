@@ -103,6 +103,10 @@ fn pg_tview_delta_trigger<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     crate::revision::check();
     crate::concurrency::require_read_committed();
     require_level(trigger, false);
@@ -175,6 +179,10 @@ fn pg_tview_truncate_trigger<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     crate::revision::check();
     crate::concurrency::require_read_committed();
     require_table_trigger(trigger);

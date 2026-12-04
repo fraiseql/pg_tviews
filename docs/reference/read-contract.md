@@ -48,6 +48,7 @@ Every role can read all three.
 | `references` | `jsonb` | each output column that holds another TVIEW's key, proven by a `FOREIGN KEY` → that TVIEW and how to read by it (below); `{}` for none. `references` is a reserved word: qualify it (`r.references`) or quote it |
 | `typename` | `text` | the GraphQL type name of the rows, as `pg_tviews_flush_and_report()` and the change feed name them: the `typename` option, else the PascalCase of the entity; unique among TVIEWs. A collection key is `<child typename>.<reference column>` |
 | `time_boundary` | `timestamptz` | the instant the time refresh last brought the rows to (its transaction's `now()`); NULL for a TVIEW that reads no time, or that it never refreshed (below) |
+| `invalid` | `jsonb` | why `pg_tviews` cannot vouch for the TVIEW's rows: `cause:source` → `{sqlstate, since}`, causes `refused`, `unbound`, `triggers_disabled` and `subscribed`; `{}` for a valid TVIEW. A read of a TVIEW marked here, or of one reading it, raises 55000 until it is repaired ([the invalid state](api.md#the-invalid-state)) |
 
 Columns removed in contract version 2, now `options` keys:
 

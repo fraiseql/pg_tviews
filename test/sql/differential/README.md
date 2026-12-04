@@ -69,8 +69,8 @@ a TVIEW back: the read must see fresh rows).
   embedding one) is compared on its keys. Functions a definition calls keep their own
   rights. The tenant choices draw from their own random stream: a seed's shapes and
   writes are those it drew before.
-- `GEN_SELFTEST=1` writes with `session_replication_role = replica`, so no pg_tviews
-  trigger fires: every case must then diverge. It proves the oracle sees a refresh
+- `GEN_SELFTEST=1` writes with `pg_tviews.test_skip_capture` (test builds), so no
+  pg_tviews trigger acts: every case must then diverge. It proves the oracle sees a refresh
   that does not happen. `GEN_SELFTEST=2` lets the oracle read in the session's
   settings (another time zone) instead of the frame's: a case rendering a
   timestamptz must then diverge, and one must. It proves the oracle reads in the

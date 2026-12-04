@@ -33,36 +33,6 @@ pub fn may_read_relation(relid: Oid) -> bool {
     }
 }
 
-/// Whether the caller holds `mode` (`SELECT`, `UPDATE`) on `relid`, or on each
-/// of its columns, and `USAGE` on its schema: what acting on the table's rows as
-/// the caller needs. False for a relation that is gone, and inside an owner
-/// frame.
-#[must_use]
-pub fn may_act_on_rows(relid: Oid, mode: u32) -> bool {
-    let Ok(caller) = crate::owner::Owner::current_user() else {
-        return false;
-    };
-    let user = caller.oid();
-    let mode = pg_sys::AclMode::from(mode);
-    if !schema_usable(relid, user) {
-        return false;
-    }
-    let mut missing = false;
-    // SAFETY: ACL checks by OID. The relation's `_ext` check reports one that is
-    // gone instead of raising; the columns' check finds no privilege on it.
-    unsafe {
-        let on_table = pg_sys::pg_class_aclcheck_ext(relid, user, mode, &raw mut missing);
-        !missing
-            && (on_table == pg_sys::AclResult::ACLCHECK_OK
-                || pg_sys::pg_attribute_aclcheck_all(
-                    relid,
-                    user,
-                    mode,
-                    pg_sys::AclMaskHow::ACLMASK_ALL,
-                ) == pg_sys::AclResult::ACLCHECK_OK)
-    }
-}
-
 /// Whether the caller ([`crate::owner::caller`], inside an owner frame too)
 /// holds `TRIGGER` on `relid`: it may attach work to the table's writes, and so
 /// lock them out while it does. False for a relation that is gone.

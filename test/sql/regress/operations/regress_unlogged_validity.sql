@@ -107,18 +107,22 @@ SELECT must(EXISTS (SELECT 1 FROM tviews.pg_tview_valid WHERE entity = 'user'),
             'a TVIEW switched to UNLOGGED has no row');
 TRUNCATE tv_post;
 DELETE FROM tviews.pg_tview_valid WHERE entity = 'post';
+-- (A LOGGED TVIEW may not read an UNLOGGED one: tv_user first.)
+ALTER TABLE tv_user SET LOGGED;
 ALTER TABLE tv_post SET LOGGED;
 SELECT assert_fresh('tv_post', 'pk_post', 'a reset TVIEW switched to LOGGED');
 ALTER TABLE tv_post SET UNLOGGED;
+ALTER TABLE tv_user SET UNLOGGED;
 
 -- 6. The row follows the TVIEW's table: created with it, gone with it.
 SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 2, 'not one row per UNLOGGED TVIEW');
 SELECT pg_tviews_drop('tv_post');
 SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 1, 'a dropped TVIEW kept its row');
+ALTER TABLE tv_user SET LOGGED;
 SELECT pg_tviews_create('tv_post', $$
     SELECT p.pk_post, p.id, p.fk_user, jsonb_build_object('title', p.title, 'author', u.data) AS data
     FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user $$);
-SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 1, 'a LOGGED TVIEW got a row');
+SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 0, 'a LOGGED TVIEW got a row');
 
 -- 7. Only pg_tviews writes the rows.
 SELECT must(NOT has_table_privilege('public', 'tviews.pg_tview_valid', 'INSERT, DELETE, UPDATE'),

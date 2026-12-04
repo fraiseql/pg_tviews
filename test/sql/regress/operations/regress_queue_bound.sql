@@ -1,8 +1,7 @@
--- pg_tviews.max_queue_size bounds the refresh keys a transaction queues on
--- every path: a write mapped to many keys at once, and a resync, which refuses
--- more keys than the bound before it reads any row.
+-- pg_tviews.max_queue_size bounds the refresh keys a transaction queues, also
+-- for a write mapped to many keys at once.
 --
---   psql -v ON_ERROR_STOP=1 -f test/sql/regress/operations/regress_resync_queue_bound.sql
+--   psql -v ON_ERROR_STOP=1 -f test/sql/regress/operations/regress_queue_bound.sql
 -- expect-output: queue bound: PASS
 
 \set ON_ERROR_STOP on
@@ -48,14 +47,6 @@ SELECT must(state_of($$UPDATE tb_user SET name = 'bob2' WHERE pk_user = 2$$) IS 
 SELECT must(count(*) = 1000, 'the rows of the write within the bound')
 FROM tv_post WHERE data->>'author' = 'BOB2';
 
--- A resync of 1,001 keys; then one of 1,000, given twice.
-SELECT must(state_of($$SELECT tviews.pg_tviews_resync('tb_post',
-                (SELECT array_agg(g) FROM generate_series(1, 1001) g))$$) = '54000',
-            'a resync of more keys than the bound');
-SELECT must(state_of($$SELECT tviews.pg_tviews_resync('tb_post',
-                (SELECT array_agg(g) FROM generate_series(1, 1000) g)
-                || (SELECT array_agg(g) FROM generate_series(1, 1000) g))$$) IS NULL,
-            'a resync of as many distinct keys as the bound');
 RESET pg_tviews.max_queue_size;
 
 SELECT 'queue bound: PASS' AS result;

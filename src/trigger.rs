@@ -118,6 +118,10 @@ fn pg_tview_trigger_handler<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     crate::revision::check();
     crate::concurrency::require_read_committed();
     crate::delta::require_level(trigger, true);

@@ -88,7 +88,7 @@ SQL derived from a TVIEW, planned (`EXPLAIN`) or run, runs only in an owner fram
 TVIEW's owner: its creation (the creating role, its owner-to-be),
 `pg_tviews_create_or_replace`, re-registration (`pg_tviews_reregister`,
 `pg_tviews_reregister_all`, `ALTER EXTENSION pg_tviews UPDATE`), the follow-up of a
-column rename, the health check's plans, `pg_tviews_resync`'s mappings, and every
+column rename, the health check's plans, and every
 refresh and rebuild. One function opens frames, `AsOwner::run` in `src/owner.rs`, and
 hands its work a token nothing else can make. Every executor of SQL derived from a
 TVIEW takes that token: the kept statements of `utils::spi` (`kept_select`,
@@ -179,7 +179,6 @@ owner frame, by one module, `src/visibility.rs`:
 | `pg_tviews_flush_and_report()` | the rows of readable TVIEWs only, the others' types in `omitted_types`; under row security, only the changed rows a read as the caller returns; collections only when the child and parent TVIEWs are readable and a read as the caller returns every parent named. A change of a readable type left out for these reasons is named by its type in `invalidated_types`, never by its row |
 | `pg_tviews_show_queue()` | queued keys of readable TVIEWs without row security; the others' types in `omitted_types`; `queue_size` counts every key |
 | `pg_tviews_show_replication()` | `is_empty` read as the caller from the `tv_*` table, by OID; NULL unless readable without row security |
-| `pg_tviews_resync(source, keys)` | reads `source`'s rows as the caller, once: `SELECT` and `UPDATE` on it, and no row security for the caller (`42501`); each TVIEW's owner maps the rows it was handed, and never reads `source`; a TVIEW's count of changed rows is NULL unless the caller reads it without row security |
 | Change feed (`pg_tviews.publish_changes`, a superuser setting) | listeners on `tviews_changes` receive the ids of changed rows of every TVIEW, readable by them or not ([ADR 0231](../adr/0231-publish-changes.md) §7): a channel is not a relation, and the setting is off by default |
 
 The health check plans a TVIEW as its owner (`seq_scans`) only for a caller with the
@@ -200,7 +199,7 @@ require for the same effect.
 | Rebuilding a TVIEW whole (`TRUNCATE`, `ACCESS EXCLUSIVE`) from `pg_tviews_refresh`, which also reaches the TVIEWs reading it, or from a resume | the privileges of its owner; for any other caller its rows are brought to its view one by one, and no reader waits. The `_all` functions rebuild every TVIEW for the operator roles granted them |
 | Locking a whole relation in place of its values (escalation) | `INSERT` or `UPDATE` on that relation, for the caller; otherwise one lock per value, at most 16 times `pg_tviews.lock_escalation_threshold` (`54000`) |
 | Holding the registration lock of an entity | for an existing TVIEW, the right to change it, checked before the lock is taken and again under it; the lock is pg_tviews' own (`objsubid` 21624), which `pg_advisory_lock()` can neither take nor block |
-| Queuing refresh work | `pg_tviews.max_queue_size` holds on every path, keys queued together and `pg_tviews_resync` included (`54000`) |
+| Queuing refresh work | `pg_tviews.max_queue_size` holds on every path, keys queued together included (`54000`) |
 | Analyzing a deeply nested definition | `max_stack_depth` holds in pg_tviews' own recursive walks over the definition's tree, as in PostgreSQL's (`54001`) |
 
 ## Supply chain and releases

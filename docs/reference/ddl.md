@@ -56,7 +56,7 @@ A TVIEW is its definition and its options; no setting changes it
 
 | Option | Default | Meaning |
 |---|---|---|
-| `logged` | `true` | the table is LOGGED (crash-safe, replicated); `false` for UNLOGGED |
+| `logged` | `true` | the table is LOGGED (crash-safe, replicated); `false` for UNLOGGED. A LOGGED TVIEW may not read an UNLOGGED relation ([below](#unlogged-sources)) |
 | `fillfactor` | `85` | heap fillfactor (room for HOT updates) |
 | `data_gin_index` | `false` | pg_tviews' GIN index on `data` |
 | `data_compression` | `lz4` (`pglz` on a server built without lz4) | how `data` is compressed ([below](#storage-of-data)) |
@@ -995,6 +995,17 @@ SELECT tviews.pg_tviews_create_or_replace('tv_post', $$ SELECT … $$,
 `ALTER TABLE tv_<entity> SET LOGGED` or `SET UNLOGGED` switches the table like the
 `logged` option; switching a reset UNLOGGED TVIEW to LOGGED fills it first.
 
+### UNLOGGED sources
+
+A crash or a promotion empties an UNLOGGED table without firing a trigger, so a
+LOGGED TVIEW reading one would keep rows whose sources are gone. Refused
+(`0A000`, naming the relation): creating a LOGGED TVIEW that reads an UNLOGGED
+table, an UNLOGGED partition of a root it reads, or an UNLOGGED TVIEW; and, under
+a LOGGED TVIEW, `ALTER TABLE … SET UNLOGGED` of a table it reads or of a
+partition of one, `CREATE UNLOGGED TABLE … PARTITION OF` and `ATTACH PARTITION`
+of an UNLOGGED table. An UNLOGGED TVIEW may read UNLOGGED tables: both are
+emptied together, and its reads fail (`reset`) until the next write refills it.
+
 A column rename on a table or view the definition reads (`ALTER TABLE tb_post RENAME
 COLUMN title TO headline`) is followed: the stored definition and plan are rewritten
 with the new name.
@@ -1052,8 +1063,9 @@ none until the last reader of the table goes. Each partition of a partitioned ta
 gets one flush and one truncate trigger. Creating a TVIEW still needs the `TRIGGER`
 privilege on every table it reads, whether or not the set is already there.
 
-A pg_tviews trigger is disabled for every TVIEW of its table at once: `ALTER TABLE …
-DISABLE TRIGGER` cannot stop one TVIEW alone. Use
+`ALTER TABLE … DISABLE TRIGGER` of a pg_tviews trigger marks every TVIEW reading the
+table invalid until it is refreshed ([the invalid state](api.md#the-invalid-state));
+`ENABLE REPLICA`/`ALWAYS` and `DROP TRIGGER` of one are refused (`0A000`). Use
 [`pg_tviews_suspend_triggers()`](api.md#suspending-refresh) to defer refreshes. Nothing
 needs installing by hand: `tviews.pg_tviews_check_health()` reports missing, orphaned
 or disabled triggers, and `SELECT * FROM tviews.pg_tviews_reregister_all()`
@@ -1072,12 +1084,13 @@ every document embedding the row, differing from the definition until the next r
 - **`pg_dump` and `pg_restore`**: a full restore creates the trigger after loading the
   data. A **data-only** restore into an existing schema is refused at the first TVIEW
   table: leave the TVIEW tables' data out (`pg_dump --exclude-table-data='*.tv_*'`), and
-  pg_tviews refills each empty TVIEW from its definition. Do not use
-  `--disable-triggers`, which also skips the rebind of pg_tviews' catalog rows.
-- **Logical replication and `session_replication_role = replica`**: the guard is an
-  ordinary trigger, so a session in replica role, and a subscription's apply worker,
-  bypass it as they bypass every ordinary trigger. The health check reports a TVIEW
-  table a subscription writes (component `triggers`).
+  pg_tviews refills each empty TVIEW from its definition. `--disable-triggers` also
+  skips the rebind of pg_tviews' catalog rows: the TVIEWs it loads are marked invalid
+  until `pg_tviews_reregister`.
+- **Logical replication and `session_replication_role = replica`**: a write to a TVIEW's
+  table in replica mode is refused like one to a table it reads. A subscription's apply
+  worker bypasses the guard as it bypasses every ordinary trigger: a TVIEW table a
+  subscription writes is reported by the health check (component `triggers`).
 - The health check also reports a guard missing or disabled; `pg_tviews_reregister()`
   restores a missing one.
 

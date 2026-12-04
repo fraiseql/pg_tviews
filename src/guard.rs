@@ -28,6 +28,10 @@ fn pg_tview_guard_trigger<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     let Ok(relation) = trigger.relation() else {
         TViewError::TriggerMisused {
             reason: "pg_tviews: the guard trigger has no relation".to_string(),

@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A CTE body's outer references resolve to the query defining the CTE** (#330). The
+  walker counted them from the level referencing the CTE: such a column could land on an
+  unrelated table the definition also read, and writes to the right one left the TVIEW
+  stale.
+- **A definition reading a partition directly is refused** (#331). A write routed through
+  the root, a row moving between partitions or a `TRUNCATE` of the partition reached the
+  TVIEW past the triggers installed for that read. The definition now fails with `0A000`,
+  naming the partition and its root: read the root with a condition on the partition
+  key. Attaching a table a TVIEW reads directly as a partition is refused too.
+- **A TVIEW whose writes pg_tviews missed refuses its reads** (#331). Disabling the
+  triggers of a table a TVIEW reads, a logical replication subscription writing one, or a
+  data-only restore with `--disable-triggers` left the TVIEW silently stale. Each now marks
+  the TVIEW invalid (`pg_tview_meta.invalid`, `tviews.registry.invalid`): every read of it,
+  and of the TVIEWs reading it, fails with `55000` naming the cause and the repair
+  (`pg_tviews_refresh` or `pg_tviews_reregister`), until the repair clears the mark. A
+  read of an UNLOGGED TVIEW emptied by a crash fails the same way (`reset`) until the
+  next write refills it. `COPY tv_x TO` (and so a plain `pg_dump`) still reads.
+- **Writes and maintenance in replica mode are refused** (#331). With
+  `session_replication_role = replica`, pg_tviews' triggers do not fire: an `INSERT`,
+  `UPDATE`, `DELETE`, `MERGE`, `COPY FROM` or `TRUNCATE` of a table a TVIEW reads or of a
+  TVIEW's table, and a refresh, rebuild or create, now fail with `55000`.
+- **pg_tviews' triggers can no longer be switched off for good by hand.** `ENABLE REPLICA`
+  or `ENABLE ALWAYS` of one, and `DROP TRIGGER` of one on a table a TVIEW reads, fail with
+  `0A000`. `ALTER SUBSCRIPTION … REFRESH`/`ADD`/`SET PUBLICATION` that would subscribe a
+  table a TVIEW reads fails too; `CREATE SUBSCRIPTION` of one marks the TVIEW invalid.
+- **A LOGGED TVIEW may no longer read an UNLOGGED relation.** A crash emptied the
+  relation without a trigger, and the TVIEW kept rows whose sources were gone. Creating
+  one, `SET UNLOGGED` of a table it reads, and an UNLOGGED partition created or attached
+  under a root it reads fail with `0A000`. An UNLOGGED TVIEW may read UNLOGGED tables.
+
+### Removed
+
+- **`pg_tviews_resync(source, keys)`.** It repaired rows written in replica mode, which is
+  now refused; `pg_tviews_refresh` repairs an invalid TVIEW.
+
 ## [0.1.0-beta.42] - 2026-12-02
 
 ### Security

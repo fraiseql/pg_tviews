@@ -64,8 +64,9 @@ a new group of an aggregate TVIEW. Each case is an isolation spec in
 
 | What | Consequence | See |
 |---|---|---|
-| A pg_tviews trigger disabled (`ALTER TABLE … DISABLE TRIGGER`, `ENABLE REPLICA`), or a write under `session_replication_role = replica` | the write is not seen: the TVIEW stays as it was until `pg_tviews_refresh()`; `pg_tviews_check_health()` reports disabled triggers | [operators guide](user-guides/operators.md) |
-| A table a logical replication subscription writes | refused at create (`0A000`); a table subscribed later is reported by the health check: the apply worker fires no statement trigger | [replication](operations/replication.md) |
+| A pg_tviews trigger disabled (`ALTER TABLE … DISABLE TRIGGER`) | the TVIEWs reading the table are marked invalid in the same statement: their reads fail (`55000`) until `pg_tviews_refresh()` repairs them once the triggers fire again. `ENABLE REPLICA`/`ALWAYS` and `DROP TRIGGER` of a pg_tviews trigger are refused (`0A000`) | [the invalid state](reference/api.md#the-invalid-state) |
+| A write under `session_replication_role = replica` | refused (`55000`) on a table a TVIEW reads and on a TVIEW's table, and so are refreshes and rebuilds | [operators guide](user-guides/operators.md) |
+| A table a logical replication subscription writes | refused at create (`0A000`) and at `ALTER SUBSCRIPTION … REFRESH`/`ADD`/`SET PUBLICATION`; `CREATE SUBSCRIPTION` of one marks the TVIEWs reading it invalid: the apply worker fires no statement trigger | [replication](operations/replication.md) |
 | Refresh suspended (`pg_tviews_suspend_triggers()`) | the TVIEWs are rebuilt at resume or at an explicit `COMMIT`; an implicit commit of suspended writes (a procedure's `COMMIT`, several statements in one query string) fails with `55000` | [Suspended refresh](#suspended-refresh) |
 | A table under the `full_refresh` policy | each write refreshes the whole TVIEW, locking it and every relation it reads | [DDL reference](reference/ddl.md) |
 | A TVIEW that reads the current time | its rows drift from the view between writes until `pg_tviews_refresh_time_dependent()` | [DDL reference](reference/ddl.md) |

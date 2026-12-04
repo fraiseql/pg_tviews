@@ -49,11 +49,13 @@ END $$;
 
 -- ── a commit with queued work fails, every time ─────────────────────────────
 -- The row trigger records the change; tb_post's flush trigger is disabled, so
--- the statement reaches its commit with the work still queued.
+-- the statement reaches its commit with the work still queued (a test build's
+-- setting keeps the TVIEW from being marked invalid for it).
 DO $$
 DECLARE flush_trigger name := (SELECT tgname FROM pg_trigger
                                WHERE tgrelid = 'tb_post'::regclass AND tgname LIKE 'trg_tview_flush_%');
 BEGIN
+    SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
     EXECUTE format('ALTER TABLE tb_post DISABLE TRIGGER %I', flush_trigger);
 END $$;
 \set ON_ERROR_STOP off

@@ -162,6 +162,8 @@ BEGIN
     IF flush_trigger IS NULL THEN
         RAISE EXCEPTION 'item 2 FAIL: tb_note_2a has no flush trigger';
     END IF;
+    -- pg_tviews refuses this by hand; a test build lets it through.
+    SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
     EXECUTE format('DROP TRIGGER %I ON tb_note_2a', flush_trigger);
 END $$;
 DO $$ BEGIN

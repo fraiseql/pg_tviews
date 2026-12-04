@@ -20,6 +20,7 @@ use crate::utils::ident;
 /// # Errors
 /// Returns error if the entity is not registered or the truncate/insert fails.
 pub fn rebuild_one(entity: &str) -> TViewResult<u64> {
+    crate::replica_role::refuse_maintenance(&format!("a rebuild of tv_{entity}"))?;
     crate::concurrency::require_read_committed();
     crate::stats::add(entity, crate::stats::Counter::FullRefreshes, 1);
     if let Some(meta) = crate::catalog::TviewMeta::load_by_entity(entity)? {
@@ -126,6 +127,7 @@ fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, 
 /// # Errors
 /// Returns an error if the reconcile fails.
 pub fn reconcile_as_owner(entity: &str, meta: &TviewMeta) -> TViewResult<Vec<i64>> {
+    crate::replica_role::refuse_maintenance(&format!("a rebuild of tv_{entity}"))?;
     let changed = AsOwner::run(Owner::of_tview(meta)?, |frame| {
         reconcile_locked(frame, entity, meta)
     })?;

@@ -160,7 +160,8 @@ SELECT
         '{}') AS references,
     m.typename,
     (SELECT b.boundary FROM @extschema@.pg_tview_time_boundary b
-     WHERE b.entity = m.entity) AS time_boundary
+     WHERE b.entity = m.entity) AS time_boundary,
+    m.invalid
 FROM @extschema@.pg_tview_meta m
 LEFT JOIN pg_catalog.pg_class c ON c.oid = m.table_oid
 LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace

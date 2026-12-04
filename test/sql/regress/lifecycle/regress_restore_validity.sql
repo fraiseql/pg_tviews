@@ -108,8 +108,15 @@ SELECT must(EXISTS (SELECT 1 FROM tviews.pg_tview_valid WHERE entity = 'user'),
 \c :restored
 SET client_min_messages TO WARNING;
 
-SELECT must((SELECT count(*) FROM tv_user) = 0 AND (SELECT count(*) FROM tv_team) = 3,
-            'the dump without UNLOGGED rows restored tv_user''s rows or lost tv_team''s');
+-- tv_user has no validity row: a read raises (reset) until it is refilled.
+DO $$ BEGIN
+    PERFORM count(*) FROM tv_user;
+    RAISE EXCEPTION '#236 FAIL: tv_user was read with no validity row';
+EXCEPTION WHEN object_not_in_prerequisite_state THEN
+    IF position('reset' IN SQLERRM) = 0 THEN RAISE; END IF;
+END $$;
+SELECT must((SELECT count(*) FROM tv_team) = 3,
+            'the dump without UNLOGGED rows lost tv_team''s rows');
 SELECT must(array_agg(r.entity || ':' || r.rows_inserted) = '{user:3}',
             'only_empty after a restore without UNLOGGED rows: '
             || coalesce(array_agg(r.entity || ':' || r.rows_inserted)::text, 'nothing'))

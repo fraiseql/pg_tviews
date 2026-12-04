@@ -294,9 +294,9 @@ SELECT tviews.pg_tviews_resume_triggers();
 COMMIT;
 ```
 
-Don't `DISABLE TRIGGER` pg_tviews' triggers by hand: the TVIEWs then go stale
-without a trace, and a hand-written `INSERT … SELECT *` into a TVIEW depends on its
-column order.
+Don't `DISABLE TRIGGER` pg_tviews' triggers by hand: the TVIEWs reading the table are
+marked invalid and refuse their reads until a full `pg_tviews_refresh`. Suspend
+refreshes with `pg_tviews_suspend_triggers()` instead.
 
 **Impact**: 5-10× faster bulk loading
 

@@ -36,9 +36,9 @@ SELECT tviews.pg_tviews_create('tv_order', $$
   FROM public.tb_order o LEFT JOIN public.v_order_lines ol ON ol.order_id = o.id $$);
 
 -- Rows the triggers did not see, so the rebuilds change something.
-SET session_replication_role = replica;
+SET pg_tviews.test_skip_capture = on;
 UPDATE tb_line SET amount = amount * 10;
-RESET session_replication_role;
+RESET pg_tviews.test_skip_capture;
 
 BEGIN;
 SELECT tviews.pg_tviews_refresh_all();
@@ -47,9 +47,9 @@ SELECT assert_fresh('tv_line', 'pk_line', 'refresh_all');
 SELECT assert_fresh('tv_order', 'pk_order', 'refresh_all');
 COMMIT;
 
-SET session_replication_role = replica;
+SET pg_tviews.test_skip_capture = on;
 UPDATE tb_line SET amount = amount + 1;
-RESET session_replication_role;
+RESET pg_tviews.test_skip_capture;
 
 BEGIN;
 SELECT tviews.pg_tviews_refresh('line');

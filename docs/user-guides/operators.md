@@ -192,7 +192,9 @@ large tables run the reported statements with `CREATE INDEX CONCURRENTLY` instea
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A TVIEW differs from its view | a change the triggers did not see (`session_replication_role = replica`, disabled triggers) | `SELECT tviews.pg_tviews_refresh('<entity>');` |
+| A read fails with `55000` "… is invalid" | writes `pg_tviews` missed or cannot follow: triggers disabled on a table it reads, a subscription writing one, a restored or refused plan ([the invalid state](../reference/api.md#the-invalid-state)) | the repair the hint names: `pg_tviews_refresh` once the triggers fire again or the table left the subscription, `pg_tviews_reregister` for a plan |
+| A write fails with `55000` naming `session_replication_role = replica` | `pg_tviews`' triggers do not fire in replica mode | write with `session_replication_role = origin`; for a bulk change, `pg_tviews_suspend_triggers()` |
+| `0A000` on `DROP TRIGGER` or `ENABLE REPLICA`/`ALWAYS TRIGGER` | the trigger is one of `pg_tviews`' | leave it: dropping its TVIEW drops it |
 | A write fails naming a TVIEW, hint `pg_tviews_reregister` | its stored plan does not decode or no longer matches the tables | `SELECT tviews.pg_tviews_reregister('<entity>');` |
 | `COMMIT` fails with `55000`, refresh work still queued | a missing or disabled flush trigger | `pg_tviews_reregister`, then check `pg_tviews_check_health()` |
 | `54000` refresh queue backpressure | one transaction queued more keys than `pg_tviews.max_queue_size` | write in smaller transactions, or make the bulk change after `pg_tviews_suspend_triggers()` |
@@ -201,7 +203,7 @@ large tables run the reported statements with `CREATE INDEX CONCURRENTLY` instea
 | `55000` pg_tviews is not in shared_preload_libraries | the library is not preloaded | add it to `shared_preload_libraries` and restart |
 | `54000` refreshing … would write N rows | one statement's refresh exceeds `pg_tviews.max_refresh_rows` | don't embed that entity, batch offline, or suspend triggers for the change ([fan-out](architects.md#fan-out)) |
 | `42501` must be owner of TVIEW | the role does not own the TVIEW | run as its owner (see below) |
-| An UNLOGGED TVIEW is empty | crash restart, promotion or restore | `pg_tviews_rebuild_all()` |
+| A read of an UNLOGGED TVIEW fails with `55000` (`reset`) | crash restart, promotion or restore emptied it | the next write to a table it reads, or `pg_tviews_rebuild_all()` |
 
 ```sql
 SELECT tviews.pg_tviews_refresh('user');

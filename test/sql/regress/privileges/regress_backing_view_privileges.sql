@@ -153,9 +153,9 @@ FROM unnest(ARRAY['regress_bvp_reader', 'regress_bvp_other']) r;
 -- TVIEW whose table is empty while its definition yields rows.
 SELECT must(status = 'OK', 'contents on a populated TVIEW: ' || message)
 FROM tviews.pg_tviews_check_health() WHERE component = 'contents';
-SET session_replication_role = replica;
+SET pg_tviews.test_skip_capture = on;
 DELETE FROM app.tv_note;
-RESET session_replication_role;
+RESET pg_tviews.test_skip_capture;
 SELECT must(status = 'WARNING' AND message LIKE '%app.tv_note%' AND message NOT LIKE '%tv_post%',
             'contents on an emptied TVIEW: ' || message)
 FROM tviews.pg_tviews_check_health() WHERE component = 'contents';

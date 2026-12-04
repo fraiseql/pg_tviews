@@ -46,6 +46,7 @@ pub(crate) fn all_time_dependent() -> TViewResult<Vec<std::rc::Rc<crate::catalog
 pub(crate) fn refresh_time_dependent(
     chosen: &[std::rc::Rc<crate::catalog::TviewMeta>],
 ) -> TViewResult<Vec<String>> {
+    crate::replica_role::refuse_maintenance("a refresh of time-dependent TVIEWs")?;
     let order = crate::catalog::graph()?.topo_order.clone();
     let mut chosen: Vec<&crate::catalog::TviewMeta> =
         chosen.iter().map(std::rc::Rc::as_ref).collect();

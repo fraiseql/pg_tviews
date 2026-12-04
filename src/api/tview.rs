@@ -77,8 +77,9 @@ fn pg_tviews_drop(
 }
 
 /// Re-derive a TVIEW's registration and triggers from its stored definition with
-/// this release's analysis, and clear `needs_reregister`. Its rows are not
-/// touched.
+/// this release's analysis, and clear `needs_reregister`. A TVIEW marked invalid
+/// ([`crate::invalid`]) whose causes are gone is rebuilt with the TVIEWs reading
+/// it, and its marks cleared; any other's rows are not touched.
 #[pg_extern]
 fn pg_tviews_reregister(tview: &str) -> Result<String, ErrorReport> {
     let _path = crate::owner::CatalogPath::pin();
@@ -86,12 +87,24 @@ fn pg_tviews_reregister(tview: &str) -> Result<String, ErrorReport> {
     crate::owner::refuse_in_frame("pg_tviews_reregister")?;
     let found = super::owned(tview)?;
     crate::ddl::create::reregister_tview(&found.entity)
+        .and_then(|()| {
+            let cleared = crate::invalid::prepare_repair(
+                &found.entity,
+                crate::invalid::Repairing::Reregister,
+            )?;
+            if !cleared.is_empty() {
+                crate::admin::rebuild_with_dependents(std::slice::from_ref(&found.entity))?;
+                crate::invalid::clear(&found.entity, &cleared)?;
+            }
+            Ok(())
+        })
         .map(|()| "reregistered".to_string())
         .map_err(|e| e.report_in(&format!("Failed to re-register TVIEW {tview}")))
 }
 
 /// Rebuild a TVIEW from its backing view, then every TVIEW reading it, in
-/// dependency order, each as its owner.
+/// dependency order, each as its owner. Repairs a TVIEW marked invalid
+/// ([`crate::invalid`]) by writes `pg_tviews` missed, once it sees them again.
 #[pg_extern]
 fn pg_tviews_refresh(tview: &str) -> Result<(), ErrorReport> {
     let _path = crate::owner::CatalogPath::pin();
@@ -99,40 +112,11 @@ fn pg_tviews_refresh(tview: &str) -> Result<(), ErrorReport> {
     crate::owner::refuse_in_frame("pg_tviews_refresh")?;
     crate::concurrency::require_read_committed();
     let found = super::owned(tview)?;
-    crate::admin::rebuild_with_dependents(&[found.entity])?;
+    let cleared =
+        crate::invalid::prepare_repair(&found.entity, crate::invalid::Repairing::Refresh)?;
+    crate::admin::rebuild_with_dependents(std::slice::from_ref(&found.entity))?;
+    crate::invalid::clear(&found.entity, &cleared)?;
     Ok(())
-}
-
-/// Recompute the TVIEW rows that the rows of `source` with the primary keys
-/// `keys` reach, as an UPDATE of them would, without writing them (#280). For
-/// writes made while `pg_tviews`' triggers did not fire. The caller needs `UPDATE`
-/// on `source`; each TVIEW refreshes as its owner. Returns each TVIEW reached and
-/// the rows the resync changed in it (`NULL`: rebuilt whole).
-#[pg_extern]
-#[allow(clippy::type_complexity)] // Reason: pgrx TableIterator row type spells out the columns
-#[allow(clippy::needless_pass_by_value)] // Reason: pgrx passes SQL arguments by value
-fn pg_tviews_resync(
-    source: pgrx::PgRelation,
-    keys: Vec<i64>,
-) -> Result<
-    TableIterator<'static, (name!(tview, String), name!(rows_changed, Option<i64>))>,
-    ErrorReport,
-> {
-    let _path = crate::owner::CatalogPath::pin();
-    crate::revision::check();
-    crate::owner::refuse_in_frame("pg_tviews_resync")?;
-    crate::concurrency::require_read_committed();
-    let resynced = crate::delta::resync::resync(source.oid(), &keys)?;
-    let mut rows = Vec::with_capacity(resynced.len());
-    for r in resynced {
-        // How many rows changed is told only to a caller who could count them
-        // by reading the TVIEW.
-        let readable = crate::visibility::may_read_relation(r.table)
-            && !crate::visibility::rls_active_for_caller(r.table).unwrap_or(true);
-        let changed = r.changed.filter(|_| readable);
-        rows.push((crate::delta::resync::qualified(r.table)?, changed));
-    }
-    Ok(TableIterator::new(rows))
 }
 
 /// Bring the TVIEWs whose definitions read the current time up to date: `tview`,

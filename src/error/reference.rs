@@ -35,6 +35,7 @@ const fn variant_name(e: &TViewError) -> &'static str {
         TViewError::RequiredColumnMissing { .. } => "RequiredColumnMissing",
         TViewError::RefreshLimit { .. } => "RefreshLimit",
         TViewError::WrongState { .. } => "WrongState",
+        TViewError::TviewInvalid { .. } => "TviewInvalid",
         TViewError::PrepareRefused { .. } => "PrepareRefused",
         TViewError::DuplicateKey { .. } => "DuplicateKey",
         TViewError::CatalogError { .. } => "CatalogError",
@@ -114,6 +115,11 @@ fn examples() -> Vec<TViewError> {
         },
         TViewError::WrongState {
             reason: p("reason"),
+        },
+        TViewError::TviewInvalid {
+            tview: p("table"),
+            reasons: p("reasons"),
+            repair: p("repair"),
         },
         TViewError::PrepareRefused {
             reason: PrepareRefusal::Refill { table: p("table") },
