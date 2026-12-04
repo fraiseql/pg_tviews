@@ -71,3 +71,4 @@ test: invalid-repair-snapshot
 test: invalid-repair-vs-writer
 test: invalid-repair-vs-disable
 test: invalid-mark-concurrent
+test: two-unprivileged-creators

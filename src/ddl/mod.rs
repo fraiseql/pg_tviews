@@ -180,6 +180,13 @@ pub(crate) fn in_extension_schema_for<T>(
         return ddl();
     }
     let role = name.unwrap_or_default();
+    // Grants on one schema's row, one at a time (#329).
+    let schema_oid = crate::utils::spi::one::<pg_sys::Oid>(
+        "SELECT n.oid FROM pg_catalog.pg_namespace n WHERE n.nspname = $1",
+        &[crate::utils::spi::text(schema)],
+    )?
+    .unwrap_or(pg_sys::InvalidOid);
+    crate::concurrency::lock_schema_grant(schema_oid.to_u32());
     let privilege = |verb: &str| -> TViewResult<()> {
         let sql = if verb == "GRANT" {
             format!("GRANT CREATE ON SCHEMA {schema} TO {role}")

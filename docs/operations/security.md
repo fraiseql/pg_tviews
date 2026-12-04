@@ -108,7 +108,10 @@ The definition is stored as a backing view in pg_tviews' schema,
 alone: it reads the base tables as the owner and recomputes every row, so no grant on
 the table is copied to it, and a privilege granted on it directly is revoked by the
 next `GRANT`, `REVOKE`, `ALTER TABLE … OWNER TO`, `REASSIGN OWNED`, create or rebuild.
-`ALTER TABLE tv_* OWNER TO` gives the view the new owner. Readers read `tv_*`, where
+`ALTER TABLE tv_* OWNER TO` gives the view the new owner. A creator without `CREATE`
+on that schema is granted it for the one statement that creates the view; creators
+take turns on an advisory lock while they hold it ([Privileges](../reference/api.md#privileges)).
+Readers read `tv_*`, where
 row-level security applies as on any table: a policy on `tv_user` hides the same rows
 from every reader, since no other relation hands them back.
 

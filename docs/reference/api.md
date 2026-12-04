@@ -839,9 +839,17 @@ pg_tviews follows the rules of `ALTER TABLE` and `REFRESH MATERIALIZED VIEW`
   gets SQLSTATE `42501` (`must be owner of TVIEW tv_<entity>`). This covers
   `pg_tviews_create_or_replace` (on an existing TVIEW), `pg_tviews_drop`,
   `pg_tviews_reregister`, `pg_tviews_refresh`, `pg_tviews_refresh_time_dependent`,
-  `pg_tviews_ensure_propagation_indexes`, `pg_tviews_reset_stats`, and the functions
-  showing one TVIEW's internals: `pg_tviews_show_cascade_path`,
+  `pg_tviews_ensure_propagation_indexes`, `pg_tviews_reset_stats`, `pg_tviews_verify`, and
+  the functions showing one TVIEW's internals: `pg_tviews_show_cascade_path`,
   `pg_tviews_show_mapping_query` and `pg_tviews_show_read_sets`.
+- **Creators.** A creator without `CREATE` on pg_tviews' schema is granted it for the
+  statement that creates (or renames) its backing view, and loses it right after. Such
+  grants take turns: two creators at once wait for each other (an advisory lock with
+  `objsubid` 21626 on the schema, held to the end of the transaction), where the second
+  used to fail with `XX000` ("tuple concurrently updated"). Another change of the
+  schema's row at the same moment (an administrator's `GRANT … ON SCHEMA tviews`,
+  `ALTER SCHEMA tviews OWNER TO`) does not take the lock and can still meet that error:
+  retry it.
 - **Rebuilds run as the TVIEW's owner.** Every refresh, single or bulk, reads the
   backing view and writes the `tv_*` table as the owner of that `tv_*` table, in a
   security-restricted operation with `search_path = pg_catalog, pg_temp` and fixed

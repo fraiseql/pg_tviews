@@ -35,6 +35,8 @@ pub const RELATION_TAG: u16 = 0x5477;
 pub const REGISTRATION_TAG: u16 = 0x5478;
 /// `field4` of a time-dependent TVIEW's boundary lock (`crate::boundary`).
 pub const BOUNDARY_TAG: u16 = 0x5479;
+/// `field4` of the lock serializing the grants of CREATE on a schema.
+pub const SCHEMA_GRANT_TAG: u16 = 0x547A;
 
 /// Which end of the protocol takes a lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -249,6 +251,32 @@ pub const fn registration_tag(database: u32, hash: u32) -> pg_sys::LOCKTAG {
 #[must_use]
 pub const fn boundary_tag(database: u32, tview: u32) -> pg_sys::LOCKTAG {
     tag(database, tview, 0, BOUNDARY_TAG)
+}
+
+/// The tag of the lock serializing grants of CREATE on schema `schema`.
+#[must_use]
+pub const fn schema_grant_tag(database: u32, schema: u32) -> pg_sys::LOCKTAG {
+    tag(database, schema, 0, SCHEMA_GRANT_TAG)
+}
+
+/// Hold the schema-grant lock of `schema` until the (sub)transaction ends: the
+/// temporary grants of CREATE that let a role create a backing view there update
+/// the schema's `pg_namespace` row, and two of them at once fail ("tuple
+/// concurrently updated"). They run one after the other instead. A
+/// subtransaction that aborts releases it.
+pub fn lock_schema_grant(schema: u32) {
+    // SAFETY: a transaction is in progress (DDL runs in one) and the tag is a
+    // well-formed advisory tag private to pg_tviews; the lock belongs to the
+    // current resource owner. Waiting honours lock_timeout and deadlock
+    // detection, which raise an ERROR.
+    unsafe {
+        pg_sys::LockAcquire(
+            &schema_grant_tag(database(), schema),
+            pg_sys::ExclusiveLock.cast_signed(),
+            false,
+            false,
+        );
+    }
 }
 
 /// Hold `tview`'s boundary lock in `ShareLock` until the transaction ends: a
@@ -783,6 +811,16 @@ mod tests {
         assert_eq!(
             (registration.locktag_field1, registration.locktag_field2),
             (5, 99)
+        );
+        let grant = schema_grant_tag(5, 2200);
+        assert_eq!(grant.locktag_field4, 0x547A);
+        assert_eq!(
+            (
+                grant.locktag_field1,
+                grant.locktag_field2,
+                grant.locktag_field3
+            ),
+            (5, 2200, 0)
         );
     }
 

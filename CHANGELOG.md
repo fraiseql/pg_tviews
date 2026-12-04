@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A repeated key in `jsonb_build_object` is refused** (#331). An object naming one literal
   key twice keeps one value while the lineage could follow the other; it now fails at
   create (`0A000`), naming the key.
+- **Two creators without `CREATE` on pg_tviews' schema can create at once** (#329). Each
+  is granted `CREATE` for its statement; the second grant failed with `XX000` ("tuple
+  concurrently updated"). The grants now take turns on an advisory lock.
 - **A TVIEW the update cannot re-derive refuses its reads.** `ALTER EXTENSION pg_tviews
   UPDATE` marks each TVIEW it leaves to re-register invalid (`refused`), so its reads
   fail (`55000`) instead of serving rows the release cannot vouch for; the health
