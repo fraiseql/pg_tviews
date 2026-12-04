@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A repeated key in `jsonb_build_object` is refused** (#331). An object naming one literal
   key twice keeps one value while the lineage could follow the other; it now fails at
   create (`0A000`), naming the key.
+- **A row write fails when its TVIEW's catalog row cannot be read** (#331). The row trigger
+  took a failed read for "no TVIEW", skipping the row-security refusal; with writes
+  suspended, the write went through.
 - **A write a stored mapping cannot follow is refused** (#331). When the plan's mapping of
   a table named a relation that no longer exists, the write refreshed the TVIEW in full and
   logged it once; it now fails with `55000`, naming the TVIEW and `pg_tviews_reregister`.

@@ -150,7 +150,11 @@ fn pg_tview_trigger_handler<'a>(
         .then(|| changed_columns(trigger, table_oid))
         .flatten();
     for served in readers.row() {
-        note_row_write(trigger, served, table_oid, changed.as_ref());
+        if let Err(e) = note_row_write(trigger, served, table_oid, changed.as_ref()) {
+            e.raise_in(&format!(
+                "pg_tviews: could not read the catalog row of tv_{served}"
+            ));
+        }
     }
     // If triggers are suspended, record the change instead of enqueuing
     if crate::suspend::is_suspended() {
@@ -183,15 +187,17 @@ fn pg_tview_trigger_handler<'a>(
 /// Note whether the changed row changed a link of `served`'s rows (#263): an
 /// insert or a delete does; an update does when one of the columns of `table`
 /// (the partition tree's root) its rows are linked by is among `changed`.
+///
+/// # Errors
+/// The catalog row of `served` cannot be read: the row-security refusal is not
+/// skipped on an error.
 fn note_row_write(
     trigger: &PgTrigger<'_>,
     served: &str,
     table: pg_sys::Oid,
     changed: Option<&Changed>,
-) {
-    let meta = crate::catalog::TviewMeta::load_reaching(served, table)
-        .ok()
-        .flatten();
+) -> crate::TViewResult<()> {
+    let meta = crate::catalog::TviewMeta::load_reaching(served, table)?;
     // A refresh reads every row of the tables the TVIEW reads.
     if let Some(meta) = meta.as_deref()
         && let Err(e) = crate::catalog::stopgap::refuse_row_security(meta)
@@ -199,7 +205,7 @@ fn note_row_write(
         e.raise();
     }
     if crate::concurrency::links_changed() {
-        return;
+        return Ok(());
     }
     let event = match trigger.op() {
         Ok(PgTriggerOperation::Insert) => crate::queue::Event::Insert,
@@ -214,7 +220,7 @@ fn note_row_write(
         let env = crate::catalog::facts::env(meta, relid);
         if crate::decide::trusted_read_set(&read, env).is_none() {
             crate::concurrency::note_link_change();
-            return;
+            return Ok(());
         }
     }
     let mapping = meta.as_deref().and_then(|m| m.key_mapping(table, None));
@@ -229,6 +235,7 @@ fn note_row_write(
                 || unsafe { pg_sys::get_attname(table, attnum, true) }.is_null()
         })
     });
+    Ok(())
 }
 
 /// The new image of an UPDATE's row.
