@@ -26,7 +26,7 @@ CREATE FUNCTION patches() RETURNS bigint LANGUAGE sql AS
     $$ SELECT (pg_tviews_show_queue()->>'direct_patches_applied')::bigint $$;
 
 -- (a) tag is copied into data and joined on.
-CREATE TABLE tb_tag (pk_tag int PRIMARY KEY, norm text);
+CREATE TABLE tb_tag (pk_tag int PRIMARY KEY, norm text UNIQUE);
 INSERT INTO tb_tag VALUES (1, 'a'), (2, 'b');
 CREATE TABLE tb_note (pk_note int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), tag text);
 INSERT INTO tb_note (pk_note, tag) VALUES (1, 'a'), (2, 'zz');

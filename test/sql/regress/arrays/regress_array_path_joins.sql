@@ -35,7 +35,7 @@ BEGIN
                         VALUES (1, '1', 'root'), (2, '1.2', 'child'), (3, '1.2.3', 'leaf'), (4, '1.4', 'other')$q$, e);
     END LOOP;
 END $$;
-CREATE TABLE tb_badge (pk_badge bigint PRIMARY KEY, code text NOT NULL, label text);
+CREATE TABLE tb_badge (pk_badge bigint PRIMARY KEY, code text NOT NULL UNIQUE, label text);
 INSERT INTO tb_badge VALUES (1, 'ROOT', 'r'), (2, 'CHILD', 'c');
 
 -- Write the same change to every copy of the tree.

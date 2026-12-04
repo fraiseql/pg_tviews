@@ -13,9 +13,10 @@ pub struct Lineage {
     pub identity: Identity,
     /// The backing view may return one key twice: its SELECT is a set operation
     /// (UNION, INTERSECT, EXCEPT), its key comes from the branches of one, or its
-    /// key does not determine its row (a table joined by a column that is not a
-    /// key of it). Its rows are recomputed, never patched, and a key returned
-    /// twice is refused (ADR 0216).
+    /// key does not determine its row where the analysis cannot tell why (a
+    /// computed key, a view or subquery, a cross join). A table joined by columns
+    /// no unique key covers is refused instead, at create. Its rows are
+    /// recomputed, never patched, and a key returned twice is refused (ADR 0216).
     pub keys_may_repeat: bool,
     /// The aggregate TVIEWs the view reads, each with the output column
     /// equal to its key, if any: no `fk_<aggregate>` column propagates a
@@ -451,10 +452,31 @@ fn keys_may_repeat(
     graph: &super::QueryGraph,
     view_oid: pgrx::pg_sys::Oid,
     identity: &Identity,
+    tview_tables: &std::collections::HashMap<pgrx::pg_sys::Oid, String>,
 ) -> crate::TViewResult<bool> {
-    Ok(graph.set_operation
-        || graph.roots.len() > 1
-        || !walk::order::determines_rows(view_oid, &identity.name)?)
+    if graph.set_operation || graph.roots.len() > 1 {
+        return Ok(true);
+    }
+    if walk::order::determines_rows(view_oid, &identity.name)? {
+        return Ok(false);
+    }
+    // A join whose rows per key no unique key determines: refused (D5), named.
+    // A TVIEW's table holds one row per key: pg_tviews refuses a second.
+    if let Some(relation) = walk::order::repeating_relation(view_oid, &identity.name)?
+        && !tview_tables.contains_key(&relation.relid)
+    {
+        let relation = relation.label;
+        return Err(crate::TViewError::DefinitionRefused {
+            reason: format!(
+                "{} does not name one row: no unique key determines the rows of {relation} \
+                 joined to it, so one key may stand for several rows. Add a unique index on \
+                 the columns it is joined by, aggregate its rows (jsonb_agg in a subquery), \
+                 or keep one row per key with DISTINCT ON … ORDER BY",
+                identity.name
+            ),
+        });
+    }
+    Ok(true)
 }
 
 /// Analyze the backing view `view_oid` of `entity`.
@@ -602,7 +624,7 @@ pub fn analyze(
     };
     Ok(Lineage {
         tables,
-        keys_may_repeat: keys_may_repeat(&graph, view_oid, &identity)?,
+        keys_may_repeat: keys_may_repeat(&graph, view_oid, &identity, &tview_tables)?,
         identity,
         aggregate_embeds,
         functions,

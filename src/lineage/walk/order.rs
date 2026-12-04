@@ -555,6 +555,108 @@ pub fn determines_rows(view_oid: Oid, output: &str) -> TViewResult<bool> {
     }
 }
 
+/// A table of a view's top level that its key output does not determine, joined
+/// to another relation by equalities of its columns ([`repeating_relation`]).
+pub struct Repeating {
+    /// The table.
+    pub relid: Oid,
+    /// Its name, alias and the columns it is joined by: `public.tb_u u (u.email)`.
+    pub label: String,
+}
+
+/// The first table of view `view_oid`'s top level that its output `output`
+/// does not determine (see [`determines_rows`]) and that the level joins to
+/// another of its relations by equalities of its columns. `None` when the top
+/// level is not a plain join (a set operation, groups, an aggregate, `LIMIT 1`),
+/// when the relation the key comes from is itself undetermined (a computed key:
+/// nothing can be told of the others), or when every undetermined relation is
+/// a view, subquery, CTE or function, or is linked by no column (a cross join,
+/// a comparison with a constant).
+///
+/// # Errors
+/// The error opening the view.
+pub fn repeating_relation(view_oid: Oid, output: &str) -> TViewResult<Option<Repeating>> {
+    let mut checker = Checker {
+        keys: HashMap::new(),
+        views: Vec::new(),
+        view_name: None,
+        refused: None,
+    };
+    // SAFETY: `view_query` returns a copy in the current memory context; the
+    // analysis only reads it.
+    unsafe {
+        let query = view_query(view_oid)?;
+        if !(*query).setOperations.is_null()
+            || !(*query).groupClause.is_null()
+            || !(*query).distinctClause.is_null()
+            || !(*query).groupingSets.is_null()
+            || (*query).hasAggs
+            || limit_one(query)
+        {
+            return Ok(None);
+        }
+        let stack = Vec::new();
+        let level = Level {
+            query,
+            stack: &stack,
+            facts: facts(query),
+        };
+        let known: HashSet<Col> = elements::<pg_sys::TargetEntry>((*query).targetList)
+            .into_iter()
+            .filter(|&te| !(*te).resjunk && cstr((*te).resname) == output)
+            .filter_map(|te| level.column((*te).expr.cast()))
+            .collect();
+        let Some(&(keyed, _)) = known.iter().next() else {
+            return Ok(None);
+        };
+        let (_, det) = checker.closure(&level, known, HashSet::new());
+        if !det.contains(&keyed) {
+            return Ok(None);
+        }
+        for r in leaves((*query).jointree.cast()) {
+            if det.contains(&r) {
+                continue;
+            }
+            let Some(entry) = rte(query, r) else {
+                continue;
+            };
+            if (*entry).rtekind != pg_sys::RTEKind::RTE_RELATION {
+                continue;
+            }
+            let relid = (*entry).relid;
+            let kind = pg_sys::get_rel_relkind(relid).cast_unsigned();
+            if kind != pg_sys::RELKIND_RELATION && kind != pg_sys::RELKIND_PARTITIONED_TABLE {
+                continue;
+            }
+            let alias = cstr((*(*entry).eref).aliasname);
+            let colnames = elements::<pg_sys::Node>((*(*entry).eref).colnames);
+            let mut by: Vec<String> = Vec::new();
+            for (a, b, _) in &level.facts.equalities {
+                for (mine, other) in [(*a, *b), (*b, *a)] {
+                    if let Some((rti, attno)) = level.column(mine)
+                        && rti == r
+                        && level.column(other).is_some_and(|(o, _)| o != r)
+                        && let Some(&c) = index(attno).checked_sub(1).and_then(|i| colnames.get(i))
+                    {
+                        let name = format!("{alias}.{}", cstr((*c.cast::<pg_sys::String>()).sval));
+                        if !by.contains(&name) {
+                            by.push(name);
+                        }
+                    }
+                }
+            }
+            if by.is_empty() {
+                continue;
+            }
+            return Ok(Some(Repeating {
+                relid,
+                label: format!("{} {alias} ({})", relation_name(relid), by.join(", ")),
+            }));
+        }
+        Ok(None)
+    }
+}
+
 impl Checker {
     /// The unique keys of table `relid`.
     fn keys(&mut self, relid: Oid) -> &Vec<UniqueKey> {

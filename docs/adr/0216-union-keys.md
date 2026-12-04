@@ -85,3 +85,12 @@ branch), or keep one row per key with `DISTINCT ON` over the UNION, ordered by p
   refused with `DuplicateKey` on every path. A TVIEW whose definition shows its key determines
   its row carries no duplicate check: a check on every TVIEW (#278) cost price-like recompute
   writes 8 % and could only ever see what the definition rules out.
+- **0.1.0-beta.43 (#331): a join by columns no unique key covers is refused at create.** A
+  definition joining a table (not a view, subquery or TVIEW table) by equalities of its columns
+  that no unique key of it covers fails with `0A000`, naming the table and the columns: the
+  latent failure (every write fails the day a duplicate appears) became a create-time error.
+  Still accepted and checked at write as above: set operations, a key computed by an expression
+  (nothing is told of the other relations then), a view, subquery or CTE whose rows the checker
+  cannot show determined, and a table linked by no column (a cross join, a comparison with a
+  constant). Dropping a unique key such a plan relies on re-derives it, and is refused when the
+  definition no longer holds.

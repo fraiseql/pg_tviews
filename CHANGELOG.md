@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`0A000`) when its issuer has the TVIEW owner's privileges, and otherwise marks the
   TVIEW invalid (`refused`). `DROP INDEX CONCURRENTLY` of a unique index a TVIEW's plan
   relies on is refused.
+- **A join whose key may repeat is refused at create** (#331). A definition joining a
+  table by columns no unique key of it covers was accepted, and every write failed with
+  `21000` the day a duplicate arrived. It now fails at create with `0A000`, naming the
+  table and the columns; the hint names the ways out (a unique index, `jsonb_agg` in a
+  subquery, `DISTINCT ON … ORDER BY`). A partial unique index the definition's
+  conditions imply counts. With the DDL follow-up above, dropping the unique key such a
+  TVIEW relies on is refused, naming it.
 - **A TVIEW the update cannot re-derive refuses its reads.** `ALTER EXTENSION pg_tviews
   UPDATE` marks each TVIEW it leaves to re-register invalid (`refused`), so its reads
   fail (`55000`) instead of serving rows the release cannot vouch for; the health

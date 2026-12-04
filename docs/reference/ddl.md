@@ -340,8 +340,13 @@ is maintained or why it is refused, and the test that proves it.
   the union's output refreshes the keys of every branch. Branch keys must be
   disjoint: two rows for one key fail with `21000`, at the create, at the write
   that makes them share it, and at every refresh ([ADR 0216](../adr/0216-union-keys.md)).
-  So does a definition joining a table by a column that is not a key of it, once that
-  table holds two rows for one key: aggregate them (`jsonb_agg` in a subquery) instead.
+  A definition joining a table by columns no unique key of it covers (`JOIN tb_u u ON
+  u.email = p.email` with no unique index on `email`) is refused at create (`0A000`),
+  naming the table and the columns: add a unique index on them (a partial one whose
+  predicate the definition implies counts), aggregate the rows (`jsonb_agg` in a
+  subquery), or keep one per key with `DISTINCT ON`. One reading such rows through a
+  view or a subquery the analysis cannot show determined is accepted, and fails with
+  `21000` once two rows share a key.
   To keep one row per key, say which in the definition: `SELECT DISTINCT ON
   (u.pk_x) u.pk_x, u.id, u.data FROM (<branch> UNION ALL <branch>) u ORDER BY
   u.pk_x, <preference>`. The `DISTINCT ON` key stands for a column of each
