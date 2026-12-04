@@ -1,5 +1,5 @@
 -- A definition joining a table by columns no unique key covers may return one
--- key twice: refused when it is created (#331.2, D5), naming the table and the
+-- key twice: refused when it is created (#331.2), naming the table and the
 -- columns, rather than failing the day a duplicate is written. A unique index
 -- on those columns, or a partial one the definition's conditions imply, makes
 -- it accepted; one whose predicate the definition does not imply does not.
@@ -88,7 +88,7 @@ SELECT pg_tviews_create('tv_both', $d$
     SELECT -u.pk_u, u.id, jsonb_build_object('kind', 'u') FROM tb_u u $d$);
 SELECT assert_fresh('tv_both', 'pk_both', 'a UNION with disjoint keys');
 
--- With P04: dropping the unique index tv_p relies on is refused, naming it.
+-- With the DDL follow-up: dropping the unique index tv_p relies on is refused, naming it.
 DO $$ BEGIN
     DROP INDEX tb_u_email;
     RAISE EXCEPTION 'FAIL: the unique index tv_p relies on was dropped';

@@ -4,7 +4,7 @@
 -- it here); and it is invisible to everything but storage: a TVIEW reading this
 -- one does not recompute and stays fresh, nothing is published with
 -- publish_changes on, the transaction reports no rows, tviews.stats counts no
--- write. An invalid TVIEW is not moved (D18). NULL moves every tiered TVIEW.
+-- write. An invalid TVIEW is not moved. NULL moves every tiered TVIEW.
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/operations/regress_tiers_move.sql
 -- expect-output: tiers move: PASS
@@ -104,7 +104,7 @@ UPDATE tb_order SET status = 'closed' WHERE pk_order = 2;
 SELECT expect('every tiered TVIEW', pg_tviews_move_settled()::text, '1');
 SELECT expect('not tiered', (SELECT sqlstate_of('SELECT pg_tviews_move_settled(''tv_customer'')')), '22023');
 
--- An invalid TVIEW is not moved (D18).
+-- An invalid TVIEW is not moved.
 UPDATE tb_order SET status = 'open' WHERE pk_order = 3;
 UPDATE tb_order SET status = 'closed' WHERE pk_order = 3;
 SELECT t.tgname AS capture FROM pg_trigger t WHERE t.tgrelid = 'tb_order'::regclass

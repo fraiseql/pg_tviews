@@ -4,7 +4,7 @@
 -- calls the function too. An identical replace re-derives nothing. A change
 -- that makes the definition refused fails the statement when its issuer has
 -- the privileges of the TVIEW's owner; another role's statement goes through,
--- and the TVIEW is marked invalid (refused) until it is re-registered (D3).
+-- and the TVIEW is marked invalid (refused) until it is re-registered.
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/ddl/regress_replace_read_function.sql
 -- expect-output: replace of a called function: followed

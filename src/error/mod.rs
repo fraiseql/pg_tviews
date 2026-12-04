@@ -721,7 +721,7 @@ mod tests {
         let all = every_variant();
         // A read of a TVIEW marked invalid is refused as an object not in its
         // prerequisite state (55000), like WrongState: the one shared code, by
-        // decision (the invalid state's D18); the message and hint tell them apart.
+        // design; the message and hint tell them apart.
         let user: Vec<String> = all
             .iter()
             .filter(|e| !is_internal(e) && !matches!(e, TViewError::TviewInvalid { .. }))

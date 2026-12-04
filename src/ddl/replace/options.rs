@@ -96,7 +96,7 @@ impl Options {
             None => tablespace,
         };
         // A crash empties an UNLOGGED table: one partition reset and the other
-        // kept would be a half-refilled TVIEW (tiers D5).
+        // kept would be a half-refilled TVIEW.
         if self.tiers.is_some() && self.logged == Some(false) {
             return Err(invalid(
                 "tiers",

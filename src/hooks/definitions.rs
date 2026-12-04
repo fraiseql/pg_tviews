@@ -15,7 +15,7 @@
 //! the statement, when its issuer has the privileges of the TVIEW's owner. A
 //! role that may not change the TVIEW does not get its DDL blocked by it: the
 //! TVIEW is marked invalid (cause `refused`) instead, as inside an extension
-//! script (D3).
+//! script.
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;

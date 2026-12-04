@@ -460,7 +460,7 @@ fn keys_may_repeat(
     if walk::order::determines_rows(view_oid, &identity.name)? {
         return Ok(false);
     }
-    // A join whose rows per key no unique key determines: refused (D5), named.
+    // A join whose rows per key no unique key determines: refused, named.
     // A TVIEW's table holds one row per key: pg_tviews refuses a second.
     if let Some(relation) = walk::order::repeating_relation(view_oid, &identity.name)?
         && !tview_tables.contains_key(&relation.relid)
