@@ -148,3 +148,5 @@ FROM PUBLIC;
 -- A value lock's tag is keyed with the server's secret: only a superuser may
 -- compute one.
 REVOKE EXECUTE ON FUNCTION @extschema@.pg_tviews_value_lock_tag(REGCLASS, TEXT, TEXT) FROM PUBLIC;
+-- Moves a tiered TVIEW's settled rows to its cold tier: an operator's (ADR 0318).
+REVOKE EXECUTE ON FUNCTION @extschema@.pg_tviews_move_settled(TEXT, INT) FROM PUBLIC;

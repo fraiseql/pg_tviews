@@ -415,6 +415,7 @@ pub(crate) fn populate_initial_data(
     schema_name: &str,
     view_oid: pg_sys::Oid,
     settings: &[(String, String)],
+    tiers: Option<&super::Tiers>,
 ) -> TViewResult<u64> {
     crate::replica_role::refuse_maintenance(&format!("the fill of {schema_name}.{tview_name}"))?;
     // Get actual column names from the backing view (like pg_tviews_refresh does)
@@ -440,9 +441,24 @@ pub(crate) fn populate_initial_data(
         .collect::<Vec<_>>()
         .join(", ");
 
+    // A tiered TVIEW's rows are placed by their documents.
+    let (tier_column, placed) = match tiers.and_then(|t| {
+        crate::refresh::tiers::Settled::from_stored(
+            &serde_json::json!({"settled": t.settled_json()}),
+        )
+    }) {
+        Some(settled) => (
+            format!(", {}", ident::quoted(super::TIER_COLUMN)),
+            format!(
+                ", {}",
+                settled.placed(&format!("{view}.{}", ident::quoted("data")))
+            ),
+        ),
+        None => (String::new(), String::new()),
+    };
     let insert_sql = format!(
-        "INSERT INTO {qi_schema}.{qi_tview} ({col_list}) \
-         SELECT {col_list} FROM {view}"
+        "INSERT INTO {qi_schema}.{qi_tview} ({col_list}{tier_column}) \
+         SELECT {col_list}{placed} FROM {view}"
     );
     // Rendered as every refresh renders; the definition itself was parsed
     // under the caller's settings, as CREATE VIEW parses it. The custom settings

@@ -34,6 +34,12 @@ jobs:
         run: scripts/check-plpgsql-handlers.sh
       - name: Check plans are read through the typed plan and the SQL decoders only
         run: scripts/check-plan-readers.sh
+      - name: Check no UPDATE changes a tiered TVIEW row's tier
+        run: scripts/check-tier-update.sh
+      - name: Check every content write to a tiered TVIEW names its table
+        run: scripts/check-tier-writes-name-parent.sh
+      - name: Check the tier write checks flag every form they should
+        run: test/scripts/check-tier-writes-test.sh
       - name: Check the lower modules form layers (no dependency cycle)
         run: scripts/check-module-layers.sh
       - name: Check every fallback of the lineage walker is tagged

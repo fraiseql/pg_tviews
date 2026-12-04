@@ -7,6 +7,7 @@ mod diag;
 pub mod direct;
 pub mod full;
 pub mod recompute;
+pub mod tiers;
 
 pub use recompute::recompute;
 
@@ -280,7 +281,8 @@ impl DuplicateCheck {
 ///
 /// The source runs once, in a CTE; the statement returns the identities
 /// (`key_col`) of the rows the source produced and the `pk_<entity>` of each row
-/// written, split into inserted (`xmax = 0`) and updated. The skipped count is
+/// written, split into inserted (`xmax = 0`, a tiered TVIEW: no row of the
+/// identity before) and updated. The skipped count is
 /// added to `refresh_noop_skipped`. `old` holds the reference keys of the rows
 /// [`lock_rows`] read; without it the statement reads them itself (a pre-image).
 pub(crate) fn run_counted_upsert(
@@ -312,12 +314,19 @@ pub(crate) fn run_counted_upsert(
     let insert_from = "src";
     let DuplicateCheck { cte, unless, key } =
         DuplicateCheck::new(meta.plan.keys_may_repeat, &qi_key);
+    let TierUpsert {
+        cte: tier_cte,
+        column: tier_column,
+        value: tier_value,
+        inserted,
+    } = TierUpsert::new(meta, qi_tv, &qi_key)?;
     let sql = format!(
-        "WITH src AS ({source_sql}), {cte}\
-         written AS (INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM {insert_from} \
+        "WITH src AS ({source_sql}), {cte}{tier_cte}\
+         written AS (INSERT INTO {qi_tv} ({col_list}{tier_column}) \
+                     SELECT {col_list}{tier_value} FROM {insert_from} \
                      {unless} \
                      {conflict} RETURNING {qi_pk}::pg_catalog.int8 AS k, {} AS i, {} AS r, \
-                                          xmax = 0 AS inserted, \
+                                          {inserted} AS inserted, \
                                           {qi_key}::pg_catalog.text AS key) \
          SELECT (SELECT array_agg({qi_key}::pg_catalog.text) FROM src), \
                 (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(k, i, inserted, r, key)) \
@@ -389,6 +398,61 @@ pub(crate) fn run_counted_upsert(
     Ok(Produced { keys, written })
 }
 
+/// The parts of a refresh upsert placing a tiered TVIEW's rows (ADR 0318): the
+/// cold rows the write leaves unsettled are deleted first (`promoted`), in the
+/// statement that inserts them hot again; a settled cold row is written in
+/// place, every other row hot. A promoted row counts as updated: its identity
+/// stays. All empty for a plain TVIEW.
+struct TierUpsert {
+    cte: String,
+    column: String,
+    value: String,
+    inserted: String,
+}
+
+impl TierUpsert {
+    fn new(
+        meta: &crate::catalog::TviewMeta,
+        qi_tv: &str,
+        qi_key: &str,
+    ) -> crate::TViewResult<Self> {
+        let Some(settled) = tiers::Settled::of(meta)? else {
+            return Ok(Self {
+                cte: String::new(),
+                column: String::new(),
+                value: String::new(),
+                inserted: "xmax = 0".to_string(),
+            });
+        };
+        let tier = tiers::tier_column();
+        let data = ident::quoted("data");
+        Ok(Self {
+            cte: format!(
+                "promoted AS (DELETE FROM {qi_tv} t USING src s \
+                 WHERE t.{tier} OPERATOR(pg_catalog.=) 'c' \
+                   AND t.{qi_key} OPERATOR(pg_catalog.=) s.{qi_key} AND NOT {} \
+                 RETURNING t.{qi_key}), ",
+                settled.sql(&format!("s.{data}"))
+            ),
+            column: format!(", {tier}"),
+            value: format!(
+                ", CASE WHEN {} AND EXISTS (SELECT FROM {qi_tv} c \
+                   WHERE c.{qi_key} OPERATOR(pg_catalog.=) src.{qi_key} \
+                     AND c.{tier} OPERATOR(pg_catalog.=) 'c') \
+                   THEN 'c'::pg_catalog.\"char\" ELSE 'h'::pg_catalog.\"char\" END",
+                settled.sql(&format!("src.{data}"))
+            ),
+            // A partitioned table has no xmax to read. A subquery reads the
+            // table as the statement found it: a row no identity had is new; a
+            // promoted row (its cold one was there) is not.
+            inserted: format!(
+                "NOT EXISTS (SELECT FROM {qi_tv} e \
+                 WHERE e.{qi_key} OPERATOR(pg_catalog.=) {qi_tv}.{qi_key})"
+            ),
+        })
+    }
+}
+
 /// A refresh creates a TVIEW row only under its key lock (ADR 0207): every other
 /// transaction creating the same row waits for it, and one that finds the row
 /// then locks it before computing ([`lock_rows`]). The found rows are locked, so
@@ -457,6 +521,21 @@ pub(crate) fn lock_rows(
     };
     let missing: Vec<String> = keys.into_iter().filter(|k| !held.contains(k)).collect();
     crate::concurrency::lock_new_keys(meta.tview_oid, &missing);
+    // A cold row the write may promote is created again in `__hot`: under its
+    // key lock too (ADR 0318).
+    if meta.tiers.is_some() && !held.is_empty() {
+        let cold = crate::utils::spi::strings(
+            &format!(
+                "SELECT t.{qi_key}::pg_catalog.text FROM {qi_tv} t \
+                 WHERE t.{qi_key} OPERATOR(pg_catalog.=) ANY({}) \
+                   AND t.{} OPERATOR(pg_catalog.=) 'c'",
+                key_cast(key_type, "$1", true),
+                tiers::tier_column()
+            ),
+            &args,
+        )?;
+        crate::concurrency::lock_new_keys(meta.tview_oid, &cold);
+    }
     // A missing row another transaction created and committed since the first
     // statement, and a third one may hold now, is locked too, in a new
     // statement: the key lock only stops new creations of it. Without this the

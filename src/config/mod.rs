@@ -22,6 +22,7 @@
 //! | `pg_tviews.test_double_insert` | bool | false | superuser, hidden | Test builds only: every refresh upsert inserts each row twice |
 //! | `pg_tviews.test_kept_plan_budget_kb` | int | 0 | superuser, hidden | Test builds only: lower the kept-plan memory budget (#300) |
 //! | `pg_tviews.test_skip_capture` | bool | false | superuser, hidden | Test builds only: `pg_tviews`' triggers fire and do nothing, as if writes went unseen |
+//! | `pg_tviews.test_allow_tier_ddl` | bool | false | superuser, hidden | Test builds only: DDL on a tiered TVIEW's partitions is not refused |
 //! | `pg_tviews.test_allow_trigger_ddl` | bool | false | superuser, hidden | Test builds only: trigger DDL on a `pg_tviews` trigger is neither refused nor marks a TVIEW invalid |
 //! | `pg_tviews.test_ffi_fault` | bool | false | superuser, hidden | Test builds only: the row trigger's datum comparison passes an invalid type length (E1-13) |
 //! | `pg_tviews.auto_rebuild_databases` | string | `*` | postmaster | Databases whose reset UNLOGGED TVIEWs are rebuilt after recovery: `*` every one, a list, or empty for none |
@@ -100,6 +101,8 @@ static TEST_FFI_FAULT_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 static TEST_SKIP_FLUSH_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
 static TEST_ALLOW_TRIGGER_DDL_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+#[cfg(feature = "test-hooks")]
+static TEST_ALLOW_TIER_DDL_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
 static TEST_SKIP_CAPTURE_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-mutants")]
@@ -282,6 +285,17 @@ fn register_test_hooks() {
     );
     #[cfg(feature = "test-hooks")]
     GucRegistry::define_bool_guc(
+        c"pg_tviews.test_allow_tier_ddl",
+        c"TEST ONLY: leave DDL on a tiered TVIEW's partitions alone.",
+        c"DETACH PARTITION and the other DDL refused on a tier partition go through: a \
+          test plants the state such DDL leaves, to check what reports it. Never enable \
+          in production.",
+        &TEST_ALLOW_TIER_DDL_GUC,
+        GucContext::Suset,
+        GucFlags::NO_SHOW_ALL,
+    );
+    #[cfg(feature = "test-hooks")]
+    GucRegistry::define_bool_guc(
         c"pg_tviews.test_diag_21000",
         c"TEST ONLY: log what a refresh upsert failing with 21000 conflicted with.",
         c"Runs each refresh upsert in a subtransaction and, on 21000, logs its keys, the \
@@ -458,6 +472,13 @@ pub fn test_skip_capture() -> bool {
 #[must_use]
 pub fn test_allow_trigger_ddl() -> bool {
     TEST_ALLOW_TRIGGER_DDL_GUC.get()
+}
+
+/// TEST ONLY: whether DDL on a tiered TVIEW's partitions goes through.
+#[cfg(feature = "test-hooks")]
+#[must_use]
+pub fn test_allow_tier_ddl() -> bool {
+    TEST_ALLOW_TIER_DDL_GUC.get()
 }
 
 /// TEST ONLY: whether every refresh upsert inserts each row twice.

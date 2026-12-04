@@ -226,23 +226,7 @@ pub fn current(entity: &str, table: pg_sys::Oid) -> TViewResult<Option<Tiers>> {
     }))
 }
 
-/// The partition of tiered `table` that holds tier `tier` (`h`, `c`).
-///
-/// # Errors
-/// The catalog cannot be read.
-pub fn partition_of(table: pg_sys::Oid, tier: char) -> TViewResult<Option<pg_sys::Oid>> {
-    crate::utils::spi::one::<pg_sys::Oid>(
-        "SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
-         JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid \
-         WHERE i.inhparent = $1 \
-           AND pg_catalog.pg_get_expr(c.relpartbound, c.oid) = \
-               pg_catalog.format('FOR VALUES IN (%L)', $2::pg_catalog.text)",
-        &[
-            crate::utils::spi::oid(table),
-            crate::utils::spi::text(tier.to_string()),
-        ],
-    )
-}
+pub use crate::catalog::queries::partition_of;
 
 /// The name of `table`'s partition of `tier` (`hot`, `cold`), fitted to 63 bytes.
 #[must_use]

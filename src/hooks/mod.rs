@@ -634,7 +634,7 @@ impl FollowUps {
                     .then(|| tablespaces::tablespace_move_of(pstmt))
                     .flatten(),
                 // A replace, a drop and a rename create, drop and rename them.
-                tier_ddl: if ours || crate::revision::in_own_script() {
+                tier_ddl: if ours || crate::revision::in_own_script() || test_allow_tier_ddl() {
                     None
                 } else {
                     tiers::tier_ddl_of(pstmt).unwrap_or_else(|e| e.raise())
@@ -887,4 +887,17 @@ unsafe fn call_prev_hook_or_standard(
             }
         }
     }
+}
+
+/// Test builds: whether DDL on tier partitions goes through
+/// (`pg_tviews.test_allow_tier_ddl`).
+#[cfg(feature = "test-hooks")]
+fn test_allow_tier_ddl() -> bool {
+    crate::config::test_allow_tier_ddl()
+}
+
+/// Never outside a test build.
+#[cfg(not(feature = "test-hooks"))]
+const fn test_allow_tier_ddl() -> bool {
+    false
 }

@@ -28,7 +28,8 @@ WHERE severity <> 'info';
 
 `severity` is `info`, `warning` or `error`. The components are `extension`, `catalog`,
 `metadata`, `plans`, `columns`, `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`, `tv_triggers`, `change_feed`, `time_handoff`,
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`,
+`tier_partitions`, `tier_placement`, `tier_identity`, `tv_triggers`, `change_feed`, `time_handoff`,
 `reregister`, `invalid`, `triggers` and `tviews`. `freshness` is an error naming each TVIEW
 whose stored rows differ from what its definition yields (every row of a small TVIEW, a sample
 of keys of a large one; `pg_tviews_verify(tview)` compares every row), and lists the TVIEWs it
@@ -45,7 +46,12 @@ other than the owner needs `INSERT` or `UPDATE` on each, or its write is refused
 `tv_writers` warns about each role other than its owner granted `INSERT`, `UPDATE`,
 `DELETE` or `TRUNCATE` on a TVIEW table: pg_tviews is its only writer. `tier_grants` warns
 about each role other than its owner holding a privilege on a tiered TVIEW's `__hot` or
-`__cold` partition, which reads past the TVIEW's grants and row security. `tv_triggers` warns
+`__cold` partition, which reads past the TVIEW's grants and row security. `tier_partitions`
+is an error naming a tiered TVIEW missing a tier partition (dropped or detached);
+`tier_placement` warns about a tier partition or index off its declared tablespace; and
+`tier_identity` is an error naming a tiered TVIEW with an identity in both tiers (checked from
+the hot tier, probing the cold one's primary key, so its cost follows the hot tier).
+`tv_triggers` warns
 about each user trigger or rule on a TVIEW table: it changes what pg_tviews writes there, so
 the rows may differ from their definitions. `change_feed` warns, when
 `pg_tviews.publish_changes` is `rows`, about each login role that may connect but not

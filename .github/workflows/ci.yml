@@ -84,10 +84,11 @@ jobs:
           cargo pgrx init "--pg${PG_MAJOR}" "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config"
 
       - name: Build and install pg_tviews
-        # test-hooks: the hidden switch regress_missed_interception needs; release
-        # packages are built without it.
+        # test-hooks: the hidden switch regress_missed_interception needs, and the
+        # tier oracles; test-mutants: the mutants regress_tiers_oracles switches on
+        # to prove them. Release packages are built without either.
         run: |
-          cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR} test-hooks" \
+          cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR} test-hooks test-mutants" \
             --pg-config "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config" --sudo
 
       - name: Build and install jsonb_delta (real extension, 0.3.2)

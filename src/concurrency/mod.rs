@@ -352,8 +352,19 @@ fn database() -> u32 {
 /// `pg_tviews.lock_escalation_threshold` values of one relation, space and side
 /// the relation is locked instead.
 pub fn take(pass: &Pass) {
+    take_waiting(pass, true);
+}
+
+/// As [`take`], without waiting: the pass stops at the first lock another
+/// transaction holds, keeping those taken before it. Returns whether it took
+/// every lock.
+fn try_take(pass: &Pass) -> bool {
+    take_waiting(pass, false)
+}
+
+fn take_waiting(pass: &Pass, wait: bool) -> bool {
     if pass.is_empty() {
-        return;
+        return true;
     }
     let threshold = crate::config::lock_escalation_threshold();
     let caller = crate::owner::caller();
@@ -374,7 +385,12 @@ pub fn take(pass: &Pass) {
     for op in ops {
         match op {
             pass::Op::Relation { relid, space, mode } => {
-                acquire(&relation_tag(database, relid, space), mode.lockmode());
+                let tag = relation_tag(database, relid, space);
+                if wait {
+                    acquire(&tag, mode.lockmode());
+                } else if !try_acquire(&tag, mode.lockmode()) {
+                    return false;
+                }
                 REGISTRY.with_borrow_mut(|r| {
                     for held in mode.held(relid, space) {
                         r.record(held);
@@ -387,7 +403,12 @@ pub fn take(pass: &Pass) {
                 hash,
                 side,
             } => {
-                acquire(&value_tag(database, relid, hash), value_mode(side));
+                let tag = value_tag(database, relid, hash);
+                if wait {
+                    acquire(&tag, value_mode(side));
+                } else if !try_acquire(&tag, value_mode(side)) {
+                    return false;
+                }
                 REGISTRY.with_borrow_mut(|r| {
                     r.record(Held::Value {
                         relid,
@@ -400,6 +421,7 @@ pub fn take(pass: &Pass) {
             }
         }
     }
+    true
 }
 
 /// Lock `values` of `target` for `side`, to the end of the transaction, as one
@@ -423,6 +445,30 @@ pub fn lock_new_keys(tview: pg_sys::Oid, keys: &[String]) {
     let mut pass = Pass::default();
     pass.values_in(Space::Keys, &target, Side::Writer, keys);
     take(&pass);
+}
+
+/// The keys of `keys` this transaction may create rows of now: their key locks
+/// ([`lock_new_keys`]), each taken without waiting. A key another transaction
+/// creates, or moves, is left out: the move of a tiered TVIEW's rows (ADR 0318)
+/// never waits for a writer.
+pub fn try_lock_new_keys(tview: pg_sys::Oid, keys: &[String]) -> Vec<String> {
+    let target = LockTarget {
+        relid: tview.to_u32(),
+        attnums: vec![-1],
+    };
+    keys.iter()
+        .filter(|key| {
+            let mut pass = Pass::default();
+            pass.values_in(
+                Space::Keys,
+                &target,
+                Side::Writer,
+                std::slice::from_ref(*key),
+            );
+            try_take(&pass)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Lock `values` of `target` for `side`, as [`lock_values`] does, unless that
@@ -619,6 +665,14 @@ pub fn lock_value(relid: u32, attnum: i16) -> crate::TViewResult<Option<LockValu
 
 /// Acquire `tag` in `mode`: at once, or after waiting for the transactions that
 /// hold a conflicting lock. A wait is counted and timed.
+/// Take `tag` in `mode` if no other transaction holds it in a conflicting mode;
+/// returns whether it did.
+fn try_acquire(tag: &pg_sys::LOCKTAG, mode: pg_sys::LOCKMODE) -> bool {
+    // SAFETY: as `acquire`'s first attempt, which does not wait.
+    let got = unsafe { pg_sys::LockAcquire(tag, mode, false, true) };
+    got != pg_sys::LockAcquireResult::LOCKACQUIRE_NOT_AVAIL
+}
+
 fn acquire(tag: &pg_sys::LOCKTAG, mode: pg_sys::LOCKMODE) {
     // SAFETY: a transaction is in progress (a trigger or a flush runs inside one)
     // and the tag is a well-formed advisory tag; the lock belongs to the current

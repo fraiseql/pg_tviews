@@ -1,10 +1,10 @@
 -- A tiered TVIEW's table (ADR 0318, Decision 2 "The table"): partitioned by
 -- LIST (tviews_tier) into <table>__hot, in `tablespace`, and <table>__cold, in
 -- the tiers' cold_tablespace, keyed on (identity, tviews_tier), every index in
--- index_tablespace. Readers read the parent; new rows are hot. Refused: a
+-- index_tablespace. Readers read the parent; a fill places each row by its
+-- document (settled ones cold). Refused: a
 -- definition output named tviews_tier, tiers on an UNLOGGED TVIEW, a settled
--- path the definition does not produce, no cold_tablespace. Writes to a tiered
--- TVIEW's sources are refused until its write path exists.
+-- path the definition does not produce, no cold_tablespace.
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/operations/regress_tiers_shape.sql
 -- expect-output: tiers shape: PASS
@@ -75,8 +75,8 @@ SELECT expect('tree', tree('tv_order'),
 SELECT expect('primary key', (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_index i
     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
     WHERE i.indrelid = 'tv_order'::regclass AND i.indisprimary), 'pk_order,tviews_tier');
-SELECT expect('rows, all hot', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
-    FROM tv_order), '1:tv_order__hot 2:tv_order__hot 3:tv_order__hot');
+SELECT expect('rows placed by their documents', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
+    FROM tv_order), '1:tv_order__hot 2:tv_order__cold 3:tv_order__hot');
 SELECT expect('registry', (SELECT options->'tiers' FROM tviews.registry WHERE entity = 'order')::text,
     '{"settled": [{"in": ["closed", "cancelled"], "path": "status"}], "cold_tablespace": "regress_tier_cold"}');
 SELECT expect('readers read the parent', (SELECT data->>'total' FROM tv_order WHERE pk_order = 3), '30');
@@ -128,14 +128,9 @@ SELECT refused('unknown cold tablespace', $s$SELECT pg_tviews_create('tv_t2',
     '{"tiers": {"cold_tablespace": "regress_nope", "settled": [{"path": "status", "in": ["x"]}]}}')$s$,
     '42704', 'regress_nope');
 
--- Not yet maintained: a write to a source is refused, not left stale. At top
--- level: inside a function the flush waits for the function to return.
-\set ON_ERROR_STOP off
+-- A write to a source keeps it fresh (regress_tiers_write.sql covers each engine).
 UPDATE tb_order SET total = 11 WHERE pk_order = 1;
-\set ON_ERROR_STOP on
-SELECT expect('a write to a source', :'LAST_ERROR_SQLSTATE' || ' ' || (:'LAST_ERROR_MESSAGE' ~ 'tiered')::text,
-    '0A000 true');
-SELECT expect('unchanged', (SELECT data->>'total' FROM tv_order WHERE pk_order = 1), '10');
+SELECT expect('written', (SELECT data->>'total' FROM tv_order WHERE pk_order = 1), '11');
 
 -- A TVIEW may read a tiered TVIEW, through its parent.
 SELECT pg_tviews_create('tv_order_total', $d$ SELECT o.pk_order AS pk_order_total, o.id,
@@ -238,7 +233,7 @@ SELECT expect('to tiered', pg_tviews_create_or_replace('tv_order', $d$ SELECT o.
       "tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "status", "in": ["closed"]}]}}'),
     'rebuilt');
 SELECT expect('tiered again', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
-    FROM tv_order), '1:tv_order__hot 2:tv_order__hot 3:tv_order__hot');
+    FROM tv_order), '1:tv_order__hot 2:tv_order__cold 3:tv_order__hot');
 SELECT expect('conditions changed', (SELECT options->'tiers'->'settled' FROM tviews.registry WHERE entity = 'order')::text,
     '[{"in": ["closed"], "path": "status"}]');
 -- A storage change of a tiered TVIEW is a rewrite: its parameters are its partitions'.
@@ -270,7 +265,7 @@ SELECT expect('restored tree', tree('tv_order'),
 SELECT expect('restored registry', (SELECT options->'tiers' FROM tviews.registry WHERE entity = 'order')::text,
     '{"settled": [{"in": ["closed"], "path": "status"}], "cold_tablespace": "regress_tier_cold"}');
 SELECT expect('restored rows', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
-    FROM tv_order), '1:tv_order__hot 2:tv_order__hot 3:tv_order__hot');
+    FROM tv_order), '1:tv_order__hot 2:tv_order__cold 3:tv_order__hot');
 SELECT expect('restored fresh', (SELECT count(*)::text FROM tviews.pg_tviews_verify('order')), '0');
 SELECT refused('restored partition DDL', 'DROP TABLE tv_order__cold', '0A000', 'DROP TABLE');
 \c :src

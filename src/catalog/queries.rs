@@ -1097,3 +1097,21 @@ pub fn tier_partition(relation: Oid) -> TViewResult<Option<(Oid, char)>> {
     .into_iter()
     .next())
 }
+
+/// The partition of tiered `table` that holds tier `tier` (`h`, `c`).
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn partition_of(table: Oid, tier: char) -> TViewResult<Option<Oid>> {
+    crate::utils::spi::one::<Oid>(
+        "SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid \
+         WHERE i.inhparent = $1 \
+           AND pg_catalog.pg_get_expr(c.relpartbound, c.oid) = \
+               pg_catalog.format('FOR VALUES IN (%L)', $2::pg_catalog.text)",
+        &[
+            crate::utils::spi::oid(table),
+            crate::utils::spi::text(tier.to_string()),
+        ],
+    )
+}

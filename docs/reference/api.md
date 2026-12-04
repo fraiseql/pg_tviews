@@ -591,7 +591,8 @@ One row per check. `status` is `OK`, `WARNING` or `ERROR`; `severity` is `info`,
 `warning` or `error`; `component` is one of `extension`, `catalog`, `metadata`,
 `plans` (stored plans that do not decode), `columns` (column numbers a plan holds that
 no longer match the table), `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`, `tv_triggers`, `change_feed`,
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`,
+`tier_partitions`, `tier_placement`, `tier_identity`, `tv_triggers`, `change_feed`,
 `time_handoff`, `reregister` (TVIEWs marked `needs_reregister`: an `ERROR`), `invalid`
 (TVIEWs marked invalid, and those reading one, refusing reads: an `ERROR`), `triggers` and
 `tviews`. A check
@@ -622,6 +623,20 @@ each role other than its owner holding a privilege on it. A TVIEW is read throug
 where its grants and row security apply. pg_tviews refuses a `GRANT` naming a partition and
 takes back what a blanket one (`ON ALL TABLES IN SCHEMA`) or default privileges give it,
 so one found here was granted with its hook off: revoke it.
+
+`tier_partitions` is an `ERROR` naming each tiered TVIEW missing its `__hot` or `__cold`
+partition, dropped or detached with pg_tviews' hook off: its rows of that tier have nowhere to
+go. Drop the TVIEW and create it again.
+
+`tier_placement` is a `WARNING` naming each tier partition or index outside its declared
+tablespace: `__hot` in the table's (`tablespace`), every index in its primary key's
+(`index_tablespace`). The cold partition's place is `cold_tablespace` itself, which the
+registry reads there.
+
+`tier_identity` is an `ERROR` naming each tiered TVIEW with an identity that has a row in both
+tiers, which pg_tviews' key locks prevent. It reads from the hot partition, probing the cold
+one's primary key: its cost follows the hot tier, never a scan of the cold one. A TVIEW the
+caller may not read whole is listed as not checked (a `WARNING`).
 
 `tv_triggers` is a `WARNING` naming each user trigger or rule on a TVIEW table (not
 pg_tviews' own triggers): it changes what pg_tviews writes there.

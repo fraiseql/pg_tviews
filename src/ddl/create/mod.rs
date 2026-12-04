@@ -288,6 +288,7 @@ fn create_tview_inner(
             view_oid,
             lineage,
             &declarations.settings,
+            tiers,
         )?
     };
 
@@ -375,6 +376,7 @@ fn fill_new(
     view_oid: pg_sys::Oid,
     lineage: &crate::lineage::Lineage,
     settings: &[(String, String)],
+    tiers: Option<&Tiers>,
 ) -> TViewResult<u64> {
     if lineage.keys_may_repeat {
         // The current user, the creator or a replace's owner frame, owns the new
@@ -396,7 +398,7 @@ fn fill_new(
             )
         })?;
     }
-    populate_initial_data(table, schema, view_oid, settings)
+    populate_initial_data(table, schema, view_oid, settings, tiers)
 }
 
 /// What follows a new TVIEW's registration: its indexes recorded, its backing

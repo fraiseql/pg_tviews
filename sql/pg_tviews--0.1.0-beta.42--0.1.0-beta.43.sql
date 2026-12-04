@@ -26,6 +26,14 @@ ALTER TABLE @extschema@.pg_tview_meta ADD COLUMN invalid JSONB NOT NULL DEFAULT 
 -- BEGIN tiers (ADR 0318, Decision 2): a revert of the tiers removes this block,
 -- the registry's options.tiers key and revision.rs's note, and keeps revision 16.
 ALTER TABLE @extschema@.pg_tview_meta ADD COLUMN tiers JSONB;
+-- Moves a tiered TVIEW's settled rows to its cold tier: an operator's.
+CREATE FUNCTION @extschema@."pg_tviews_move_settled"(
+	"tview" TEXT DEFAULT NULL,
+	"max_rows" INT DEFAULT 10000
+) RETURNS bigint
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'pg_tviews_move_settled_wrapper';
+REVOKE EXECUTE ON FUNCTION @extschema@.pg_tviews_move_settled(TEXT, INT) FROM PUBLIC;
 -- END tiers
 
 CREATE OR REPLACE FUNCTION @extschema@.pg_tviews_catalog_revision()

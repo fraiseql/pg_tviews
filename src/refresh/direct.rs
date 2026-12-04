@@ -160,6 +160,8 @@ pub fn apply_fanout_patch(
     for (paths, (keys, values)) in shapes {
         changed.extend(write_fanout(frame, meta, lookup_col, &paths, keys, values)?);
     }
+    let written: Vec<i64> = changed.iter().map(|&(pk, _)| pk).collect();
+    super::tiers::promote(frame, meta, &written)?;
 
     crate::stats::record_direct_patches_applied(&meta.entity_name, changed.len() as u64);
     Ok(changed
@@ -325,6 +327,12 @@ pub fn apply_entity_patches(
             let materialised = apply_direct_patch(frame, meta, chunk)?;
             let present: HashSet<i64> = materialised.iter().map(|&(pk, ..)| pk).collect();
             let changed = materialised.iter().filter(|&&(_, c, _)| c).count() as u64;
+            let written: Vec<i64> = materialised
+                .iter()
+                .filter(|&&(_, c, _)| c)
+                .map(|&(pk, ..)| pk)
+                .collect();
+            super::tiers::promote(frame, meta, &written)?;
 
             crate::stats::record_direct_patches_applied(&meta.entity_name, changed);
             crate::stats::record_noop_skipped(

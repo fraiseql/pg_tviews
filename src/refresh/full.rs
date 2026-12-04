@@ -64,7 +64,20 @@ pub fn refill(entity: &str) -> TViewResult<u64> {
     let inserted = AsOwner::run(Owner::of_entity(entity)?, |frame| {
         let (qi_tv, insert) = rebuild_statements(frame, entity)?;
         crate::utils::spi::run_in(frame, &format!("DELETE FROM {qi_tv}"), &[])?;
-        crate::utils::spi::run_counted_in(frame, &format!("{insert} ON CONFLICT DO NOTHING"))
+        // ON CONFLICT checks the partition a row is routed to: a tiered TVIEW's
+        // row kept in the other one is looked for (ADR 0318).
+        let kept = match crate::catalog::TviewMeta::load_by_entity(entity)? {
+            Some(meta) if meta.tiers.is_some() => {
+                let qi_key = ident::quoted(&meta.identity.column);
+                format!(
+                    " WHERE NOT EXISTS (SELECT FROM {qi_tv} k \
+                       WHERE k.{qi_key} OPERATOR(pg_catalog.=) {}.{qi_key})",
+                    crate::utils::qualified_relname_from_oid(meta.view_oid)?
+                )
+            }
+            _ => String::new(),
+        };
+        crate::utils::spi::run_counted_in(frame, &format!("{insert}{kept} ON CONFLICT DO NOTHING"))
     })?;
     crate::queue::log::record_rebuilt(entity)?;
     Ok(inserted)
@@ -115,7 +128,20 @@ fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, 
     // A key names one row: a UNION view returning several for one is refused
     // before the fill, instead of failing on the table's primary key.
     crate::refresh::refuse_duplicate_keys(frame, &meta, "true", &[])?;
-    let insert = format!("INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM {qi_view}");
+    // A tiered TVIEW's rows are placed by their documents.
+    let (tier_column, placed) = match crate::refresh::tiers::Settled::of(&meta)? {
+        Some(settled) => (
+            format!(", {}", crate::refresh::tiers::tier_column()),
+            format!(
+                ", {}",
+                settled.placed(&format!("{qi_view}.{}", ident::quoted("data")))
+            ),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let insert = format!(
+        "INSERT INTO {qi_tv} ({col_list}{tier_column}) SELECT {col_list}{placed} FROM {qi_view}"
+    );
     Ok((qi_tv, insert))
 }
 
@@ -578,7 +604,7 @@ pub(crate) fn reconcile(
         Change::Deleted,
     )?;
     if !value_set.is_empty() {
-        changed.extend(crate::refresh::run_journaled(
+        let updated = crate::refresh::run_journaled(
             frame,
             meta,
             &format!(
@@ -591,7 +617,10 @@ pub(crate) fn reconcile(
             ),
             &[],
             Change::Updated,
-        )?);
+        )?;
+        // Updated in place: a cold row no longer settled goes back to hot.
+        crate::refresh::tiers::promote(frame, meta, &updated)?;
+        changed.extend(updated);
     }
     changed.extend(crate::refresh::run_journaled(
         frame,

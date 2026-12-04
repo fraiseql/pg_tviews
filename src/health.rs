@@ -54,6 +54,9 @@ pub(crate) fn health_check() -> Vec<(String, String, String, String)> {
             full_refresh_routes_check(),
             tv_writers_check(),
             tier_grants_check(),
+            tier_partitions_check(),
+            tier_placement_check(),
+            tier_identity_check(),
             tv_triggers_check(),
             change_feed_check(),
             time_handoff_check(),
@@ -988,6 +991,153 @@ fn tier_grants_check() -> Check {
             ),
         ),
         Err(e) => error("tier_grants", format!("could not be checked: {e}")),
+    }
+}
+
+/// The tiered TVIEWs (ADR 0318): each one's metadata and its table's name.
+fn tiered_tviews() -> crate::TViewResult<Vec<(crate::catalog::TviewMeta, String)>> {
+    crate::catalog::TviewMeta::load_all()?
+        .into_iter()
+        .filter(|meta| meta.tiers.is_some())
+        .map(|meta| {
+            let name = crate::utils::qualified_relname_from_oid(meta.tview_oid)?;
+            Ok((meta, name))
+        })
+        .collect()
+}
+
+/// A tiered TVIEW's table missing a tier partition: a row of that tier has no
+/// partition to be written to, and its writes fail. An ERROR naming them.
+fn tier_partitions_check() -> Check {
+    const NAME: &str = "tier_partitions";
+    let found = tiered_tviews().and_then(|tiered| {
+        let mut missing = Vec::new();
+        for (meta, name) in tiered {
+            for (tier, which) in [('h', "hot"), ('c', "cold")] {
+                if crate::ddl::create::partition_of(meta.tview_oid, tier)?.is_none() {
+                    missing.push(format!("{name} ({which})"));
+                }
+            }
+        }
+        Ok(missing)
+    });
+    match found {
+        Ok(found) if found.is_empty() => ok(NAME, "Every tiered TVIEW has both tier partitions"),
+        Ok(found) => error(
+            NAME,
+            format!(
+                "tier partitions missing or detached: {}; drop the TVIEW and create it \
+                 again",
+                sample(&found)
+            ),
+        ),
+        Err(e) => error(NAME, format!("could not be checked: {e}")),
+    }
+}
+
+/// A tier partition or one of its indexes outside its declared tablespace: the
+/// hot partition in the table's (`tablespace`), every index in its primary key's
+/// (`index_tablespace`). A WARNING naming them; the cold partition's place is
+/// the option `cold_tablespace` itself (the registry reads it there).
+fn tier_placement_check() -> Check {
+    const NAME: &str = "tier_placement";
+    let found = tview_tables().and_then(|tables| {
+        crate::utils::spi::strings(
+            "SELECT pg_catalog.format('%s in %s', r.oid::pg_catalog.regclass, \
+                    COALESCE(s.spcname::pg_catalog.text, 'the default tablespace')) \
+             FROM pg_catalog.pg_class t \
+             JOIN pg_catalog.pg_inherits h ON h.inhparent OPERATOR(pg_catalog.=) t.oid \
+             JOIN pg_catalog.pg_class p ON p.oid OPERATOR(pg_catalog.=) h.inhrelid \
+             CROSS JOIN LATERAL ( \
+               SELECT p.oid, p.reltablespace, t.reltablespace AS declared \
+               WHERE pg_catalog.pg_get_expr(p.relpartbound, p.oid) \
+                     OPERATOR(pg_catalog.=) 'FOR VALUES IN (''h'')' \
+               UNION ALL \
+               SELECT ic.oid, ic.reltablespace, \
+                      (SELECT pc.reltablespace FROM pg_catalog.pg_index pi \
+                       JOIN pg_catalog.pg_class pc ON pc.oid OPERATOR(pg_catalog.=) pi.indexrelid \
+                       WHERE pi.indrelid OPERATOR(pg_catalog.=) t.oid AND pi.indisprimary) \
+               FROM pg_catalog.pg_index i \
+               JOIN pg_catalog.pg_class ic ON ic.oid OPERATOR(pg_catalog.=) i.indexrelid \
+               WHERE i.indrelid OPERATOR(pg_catalog.=) p.oid) r \
+             LEFT JOIN pg_catalog.pg_tablespace s ON s.oid OPERATOR(pg_catalog.=) r.reltablespace \
+             WHERE t.oid OPERATOR(pg_catalog.=) ANY ($1) AND t.relkind OPERATOR(pg_catalog.=) 'p' \
+               AND r.reltablespace OPERATOR(pg_catalog.<>) COALESCE(r.declared, 0::pg_catalog.oid) \
+             ORDER BY 1",
+            &[crate::utils::spi::oid_array(tables)],
+        )
+    });
+    match found {
+        Ok(found) if found.is_empty() => ok(
+            NAME,
+            "Every tier partition and index is in its declared tablespace",
+        ),
+        Ok(found) => warning(
+            NAME,
+            format!(
+                "tier relations moved off their declared tablespace: {}; move them back with \
+                 ALTER ... SET TABLESPACE, or declare the new place with CREATE OR REPLACE",
+                sample(&found)
+            ),
+        ),
+        Err(e) => error(NAME, format!("could not be checked: {e}")),
+    }
+}
+
+/// An identity with a row in both tiers of a tiered TVIEW: the key-lock protocol
+/// keeps one row per identity, and a reader of the table would see two. An
+/// anti-join from the hot partition probing the cold one's primary key: the cost
+/// follows the hot tier, never a scan of the cold one. An ERROR naming the
+/// TVIEWs; a TVIEW the caller may not read whole is reported not checked.
+fn tier_identity_check() -> Check {
+    const NAME: &str = "tier_identity";
+    let tiered = match tiered_tviews() {
+        Ok(tiered) => tiered,
+        Err(e) => return error(NAME, format!("could not be checked: {e}")),
+    };
+    if tiered.is_empty() {
+        return ok(NAME, "No tiered TVIEW");
+    }
+    let (mut doubled, mut unchecked) = (Vec::new(), Vec::new());
+    for (meta, name) in &tiered {
+        match may_be_told(meta) {
+            Ok(true) => {}
+            Ok(false) => {
+                unchecked.push(format!("{name} (owner's privileges required)"));
+                continue;
+            }
+            Err(e) => return error(NAME, format!("{name} could not be checked: {e}")),
+        }
+        match crate::refresh::tiers::identities_in_both(meta) {
+            Ok(0) => {}
+            Ok(n) => doubled.push(format!(
+                "{name} ({})",
+                count(usize::try_from(n).unwrap_or(0), "identity")
+            )),
+            Err(e) => return error(NAME, format!("{name} could not be checked: {e}")),
+        }
+    }
+    if !doubled.is_empty() {
+        return error(
+            NAME,
+            format!(
+                "identities with a row in both tiers: {}; rebuild the TVIEW with \
+                 pg_tviews_refresh()",
+                sample(&doubled)
+            ),
+        );
+    }
+    let checked = format!(
+        "one row per identity in {}",
+        count(tiered.len() - unchecked.len(), "tiered TVIEW")
+    );
+    if unchecked.is_empty() {
+        ok(NAME, checked)
+    } else {
+        warning(
+            NAME,
+            format!("{checked}; not checked: {}", sample(&unchecked)),
+        )
     }
 }
 
