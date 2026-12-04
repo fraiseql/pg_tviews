@@ -3,7 +3,7 @@
 use super::{
     Conjunct, Flags, Link, Maps, Origin, Resolved, RteInfo, Site, TViewResult, Walker,
     collect_params, collect_sublinks, collect_vars, conjuncts, cstr, elements, equality,
-    has_sublink, pg_sys, strip_relabel, tag,
+    has_sublink, is_equality, pg_sys, strip_relabel, tag,
 };
 
 impl Walker<'_> {
@@ -95,7 +95,7 @@ impl Walker<'_> {
         // SAFETY: checked by tag before each cast; RTE lists of valid levels.
         unsafe {
             if tag(qual) != Some(pg_sys::NodeTag::T_OpExpr)
-                || cstr(pg_sys::get_opname((*qual.cast::<pg_sys::OpExpr>()).opno)) != "="
+                || !is_equality((*qual.cast::<pg_sys::OpExpr>()).opno)
             {
                 return;
             }

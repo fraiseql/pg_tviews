@@ -55,6 +55,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subquery, `DISTINCT ON … ORDER BY`). A partial unique index the definition's
   conditions imply counts. With the DDL follow-up above, dropping the unique key such a
   TVIEW relies on is refused, naming it.
+- **Order-dependent frames and aggregates are held to the order rule** (#330). A window
+  aggregate over a `ROWS` frame not unbounded at both ends, `any_value()`, and the
+  float statistics (`stddev`, `variance`, `covar_*`, `corr`, `regr_*`) change with the
+  order rows arrive in, which a `CLUSTER` changes with no write. They are refused at
+  create (`0A000`) unless an `ORDER BY` determines every row. `RANGE` and `GROUPS` frames
+  stay accepted.
+- **`VARIADIC` survives in the SQL the mapping writes** (#330). A child mapped to its
+  parent through `num_nulls(VARIADIC c.arr)` was looked up with the array as one
+  argument, and the right parent stayed stale.
+- **An operator named `=` is equality only if it is its type's** (#330). Equality is now
+  the equality member of the left type's default btree or hash operator family; a user
+  operator named `=` is an opaque condition. A unique index on a non-default operator
+  class no longer determines rows for the order rule.
+- **Functions reached without a call are tracked** (#330). The functions behind a
+  domain's `CHECK`, `GREATEST`/`LEAST`, subscripting, and the operators of `ORDER BY`,
+  `GROUP BY`, `DISTINCT` and window clauses now go through `function_reads` as a call does.
+- **A setting in a row-deciding key is refused** (#330). `current_setting()` in a
+  `GROUP BY` or `DISTINCT` key, or in an `ORDER BY` key under `LIMIT`, `OFFSET` or
+  `DISTINCT ON`, decides which rows the TVIEW holds and is refused as one in a `WHERE` is;
+  read for a value (a scalar subquery included), it stays accepted.
+- **A repeated key in `jsonb_build_object` is refused** (#331). An object naming one literal
+  key twice keeps one value while the lineage could follow the other; it now fails at
+  create (`0A000`), naming the key.
 - **A TVIEW the update cannot re-derive refuses its reads.** `ALTER EXTENSION pg_tviews
   UPDATE` marks each TVIEW it leaves to re-register invalid (`refused`), so its reads
   fail (`55000`) instead of serving rows the release cannot vouch for; the health

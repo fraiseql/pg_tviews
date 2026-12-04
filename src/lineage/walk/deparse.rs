@@ -164,9 +164,15 @@ impl Walker<'_> {
             }
             let (name, _) = self.function((*f).funcid);
             let mut sql = Sql::text(format!("{name}("));
+            let last = args.len().saturating_sub(1);
             for (i, arg) in args.into_iter().enumerate() {
                 if i > 0 {
                     sql.push_text(", ");
+                }
+                // The variadic array passed whole: without the keyword it would be
+                // one element of a new array.
+                if (*f).funcvariadic && i == last {
+                    sql.push_text("VARIADIC ");
                 }
                 sql.push_sql(self.deparse(arg, term_of, next_var)?);
             }

@@ -263,7 +263,37 @@ pub(super) unsafe fn unnest_array(node: *mut pg_sys::Node) -> Option<*mut pg_sys
     }
 }
 
-/// `a.col = b.col` with `=`, as written.
+/// Whether `opno` is equality: the equality member of the default btree or hash
+/// operator family of its left operand's type. An operator merely named `=` is
+/// not (#330): a condition of it is opaque, as any other comparison.
+pub(super) fn is_equality(opno: Oid) -> bool {
+    // SAFETY: catalog lookups by OID.
+    unsafe {
+        let mut left = Oid::INVALID;
+        let mut right = Oid::INVALID;
+        pg_sys::op_input_types(opno, &raw mut left, &raw mut right);
+        if left == Oid::INVALID {
+            // walk: n/a(a prefix operator compares nothing)
+            return false;
+        }
+        [
+            (pg_sys::BTREE_AM_OID, pg_sys::BTEqualStrategyNumber),
+            (pg_sys::HASH_AM_OID, pg_sys::HTEqualStrategyNumber),
+        ]
+        .into_iter()
+        .any(|(am, strategy)| {
+            let opclass = pg_sys::GetDefaultOpClass(left, am);
+            opclass != Oid::INVALID
+                && u32::try_from(pg_sys::get_op_opfamily_strategy(
+                    opno,
+                    pg_sys::get_opclass_family(opclass),
+                ))
+                .is_ok_and(|s| s == strategy)
+        })
+    }
+}
+
+/// `a.col = b.col` with an equality ([`is_equality`]), as written.
 ///
 /// SAFETY: `expr` is a valid expression.
 pub(super) unsafe fn equality(
@@ -288,7 +318,7 @@ pub(super) unsafe fn equality(
                     Some(pg_sys::NodeTag::T_Var | pg_sys::NodeTag::T_Param)
                 )
             });
-        (plain && cstr(pg_sys::get_opname((*op).opno)) == "=").then(|| (x.clone(), y.clone()))
+        (plain && is_equality((*op).opno)).then(|| (x.clone(), y.clone()))
     }
 }
 

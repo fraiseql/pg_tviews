@@ -301,9 +301,10 @@ unsafe fn add_quals(
             }
             let op = c.cast::<pg_sys::OpExpr>();
             let args = elements::<pg_sys::Node>((*op).args);
-            // An equality of a btree operator family: a unique index's equality,
-            // so a value equal to a key's names one row.
-            if args.len() == 2 && pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(args[0])) {
+            // The equality of the type's default operator family: a unique key
+            // on default operator classes ([`unique_keys`]) means the same
+            // equality, so a value equal to a key's names one row.
+            if args.len() == 2 && super::is_equality((*op).opno) {
                 facts.equalities.push((args[0], args[1], allowed.cloned()));
             }
         }
@@ -691,7 +692,8 @@ impl Checker {
                     let usable = (*form).indisunique
                         && (*form).indisvalid
                         && (*form).indimmediate
-                        && pg_sys::RelationGetIndexExpressions(irel).is_null();
+                        && pg_sys::RelationGetIndexExpressions(irel).is_null()
+                        && default_equality(irel, &desc);
                     if usable {
                         // walk: n/a(a key count is never negative)
                         let n = usize::try_from((*form).indnkeyatts).unwrap_or(0);
@@ -1303,15 +1305,15 @@ impl Checker {
                 }
             }
             for win in windows {
-                let Some(name) = sensitive_window(win) else {
-                    // walk: n/a(an order-insensitive window function is not a site)
-                    continue;
-                };
                 let Some(clause) = elements::<pg_sys::WindowClause>((*query).windowClause)
                     .into_iter()
                     .find(|&w| (*w).winref == (*win).winref)
                 else {
                     // walk: n/a(a window function names a clause of its own level)
+                    continue;
+                };
+                let Some(name) = sensitive_window(win).or_else(|| rows_frame(win, clause)) else {
+                    // walk: n/a(an order-insensitive window function is not a site)
                     continue;
                 };
                 let partition = clause_exprs(query, (*clause).partitionClause);
@@ -1878,6 +1880,36 @@ unsafe fn agg_arg_types(agg: *mut pg_sys::Aggref) -> Vec<Oid> {
     }
 }
 
+/// Whether every key column of the index `irel` uses its type's default btree
+/// operator family: then the index's equality is the one [`super::is_equality`]
+/// accepts, and a value equal to a key's names one row. Another family (a
+/// case-insensitive one, say) is unique by another equality.
+///
+/// SAFETY: `irel` is an open index of the relation `desc` describes.
+unsafe fn default_equality(irel: pg_sys::Relation, desc: &pgrx::PgTupleDesc<'_>) -> bool {
+    // SAFETY: fields of an open index; catalog lookups by OID.
+    unsafe {
+        let form = (*irel).rd_index;
+        // walk: n/a(a key count is never negative)
+        let n = usize::try_from((*form).indnkeyatts).unwrap_or(0);
+        let families = std::slice::from_raw_parts((*irel).rd_opfamily, n);
+        (*form)
+            .indkey
+            .values
+            .as_slice(n)
+            .iter()
+            .zip(families)
+            .all(|(&attno, &family)| {
+                let Some(a) = index(attno).checked_sub(1).and_then(|i| desc.get(i)) else {
+                    // walk: n/a(an expression column: indexes with expressions are not keys)
+                    return false;
+                };
+                let opclass = pg_sys::GetDefaultOpClass(a.atttypid, pg_sys::BTREE_AM_OID);
+                opclass != Oid::INVALID && pg_sys::get_opclass_family(opclass) == family
+            })
+    }
+}
+
 /// The name of an aggregate whose result depends on the order of its rows, `None`
 /// for one that does not.
 fn sensitive_aggregate(funcid: Oid, arg_types: &[Oid]) -> Option<String> {
@@ -1893,9 +1925,24 @@ fn sensitive_aggregate(funcid: Oid, arg_types: &[Oid]) -> Option<String> {
     if schema != "pg_catalog" {
         return Some(format!("{schema}.{name}"));
     }
+    // Floating-point statistics accumulate in row order: their last digits differ
+    // with it, as a float sum's do.
+    let float_statistic = matches!(
+        name.as_str(),
+        "stddev"
+            | "stddev_pop"
+            | "stddev_samp"
+            | "variance"
+            | "var_pop"
+            | "var_samp"
+            | "covar_pop"
+            | "covar_samp"
+            | "corr"
+    ) || name.starts_with("regr_");
     let sensitive = matches!(
         name.as_str(),
-        "array_agg"
+        "any_value"
+            | "array_agg"
             | "jsonb_agg"
             | "json_agg"
             | "jsonb_agg_strict"
@@ -1910,15 +1957,15 @@ fn sensitive_aggregate(funcid: Oid, arg_types: &[Oid]) -> Option<String> {
             | "json_object_agg_unique"
             | "jsonb_object_agg_unique_strict"
             | "json_object_agg_unique_strict"
-    ) || (matches!(name.as_str(), "sum" | "avg")
+    ) || ((float_statistic || matches!(name.as_str(), "sum" | "avg"))
         // SAFETY: a catalog lookup by OID.
-        && arg_types.first().is_some_and(|&t| {
+        && arg_types.iter().any(|&t| {
             // SAFETY: a catalog lookup by OID.
             let base = unsafe { pg_sys::getBaseType(t) };
             base == pg_sys::FLOAT4OID || base == pg_sys::FLOAT8OID
         }));
     sensitive.then(|| {
-        if matches!(name.as_str(), "sum" | "avg") {
+        if float_statistic || matches!(name.as_str(), "sum" | "avg") {
             format!("{name} of a float")
         } else {
             name
@@ -1952,6 +1999,30 @@ unsafe fn sensitive_window(win: *mut pg_sys::WindowFunc) -> Option<String> {
             "row_number" | "ntile" | "first_value" | "last_value" | "nth_value" | "lag" | "lead"
         )
         .then_some(name)
+    }
+}
+
+/// A window aggregate over a `ROWS` frame not unbounded at both ends: which rows
+/// fall in a row's frame depends on the order of its peers (`RANGE` and `GROUPS`
+/// frames take peers whole). Named as the site, `None` for another frame.
+///
+/// SAFETY: `win` and `clause` are valid nodes.
+unsafe fn rows_frame(
+    win: *mut pg_sys::WindowFunc,
+    clause: *mut pg_sys::WindowClause,
+) -> Option<String> {
+    // SAFETY: valid nodes; a catalog lookup by OID.
+    unsafe {
+        // walk: n/a(frame options are a non-negative bit set)
+        let options = u32::try_from((*clause).frameOptions).unwrap_or(0);
+        let whole = pg_sys::FRAMEOPTION_START_UNBOUNDED_PRECEDING
+            | pg_sys::FRAMEOPTION_END_UNBOUNDED_FOLLOWING;
+        (options & pg_sys::FRAMEOPTION_ROWS != 0 && options & whole != whole).then(|| {
+            format!(
+                "{} over a ROWS frame",
+                cstr(pg_sys::get_func_name((*win).winfnoid))
+            )
+        })
     }
 }
 

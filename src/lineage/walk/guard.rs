@@ -1,7 +1,7 @@
 //! Conditions on one table's columns against constants: what its rows must meet to
 //! be read at all (#284).
 
-use super::{HashSet, Resolved, RteInfo, Sql, Walker, cstr, pg_sys, strip_relabel, tag};
+use super::{HashSet, Resolved, RteInfo, Sql, Walker, pg_sys, strip_relabel, tag};
 
 impl Walker<'_> {
     /// Record `qual` as a guard of the occurrence it filters when it compares one
@@ -28,14 +28,14 @@ impl Walker<'_> {
             let (var, list) = match tag(qual) {
                 Some(pg_sys::NodeTag::T_OpExpr) => {
                     let op = qual.cast::<pg_sys::OpExpr>();
-                    if cstr(pg_sys::get_opname((*op).opno)) != "=" {
+                    if !super::is_equality((*op).opno) {
                         return;
                     }
                     (constant_comparison(&super::elements((*op).args)), None)
                 }
                 Some(pg_sys::NodeTag::T_ScalarArrayOpExpr) => {
                     let op = qual.cast::<pg_sys::ScalarArrayOpExpr>();
-                    if !(*op).useOr || cstr(pg_sys::get_opname((*op).opno)) != "=" {
+                    if !(*op).useOr || !super::is_equality((*op).opno) {
                         return;
                     }
                     let [column, array] = super::elements::<pg_sys::Node>((*op).args)[..] else {

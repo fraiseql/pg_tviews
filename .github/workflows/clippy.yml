@@ -42,6 +42,8 @@ jobs:
         run: scripts/check-level-arith.sh
       - name: Check the level check flags every form it should
         run: test/scripts/check-level-arith-test.sh
+      - name: Check the lineage walker decides equality by operator family, not by name
+        run: scripts/check-equality-by-name.sh
       - name: Check the theorems and the decisions name each other, and every check exists
         run: scripts/check-theorems.sh
       - name: Check the theorems check flags every defect it should

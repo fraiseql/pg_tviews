@@ -250,7 +250,7 @@ impl Walker<'_> {
                 pg_sys::NodeTag::T_OpExpr => {
                     let op = expr.cast::<pg_sys::OpExpr>();
                     if let [l, r] = elements::<pg_sys::Node>((*op).args)[..]
-                        && cstr(pg_sys::get_opname((*op).opno)) == "="
+                        && super::is_equality((*op).opno)
                     {
                         let l = self.operand(l, term_of, next_var)?;
                         let r = self.operand(r, term_of, next_var)?;
