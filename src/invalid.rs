@@ -357,6 +357,17 @@ pub fn still_unmaintained(entity: &str) -> TViewResult<bool> {
 /// The catalog's validity under the latest snapshot, cached until the catalog
 /// changes.
 fn latest() -> TViewResult<Rc<State>> {
+    // A parallel operation may take no new snapshot: read on the active one, and
+    // keep it out of the cache. The leader checked the query before it started.
+    // SAFETY: plain backend-global state.
+    if unsafe { pg_sys::IsInParallelMode() } {
+        // SAFETY: as above.
+        let active = unsafe { pg_sys::GetActiveSnapshot() };
+        return match crate::catalog::queries::meta_table_oid() {
+            Some(meta) if !active.is_null() => load(meta, Some(active)).map(Rc::new),
+            _ => Ok(Rc::new(State::default())),
+        };
+    }
     STATE.with(|m| {
         m.get_or_load((), || {
             crate::catalog::queries::meta_table_oid()

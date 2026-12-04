@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`pg_tviews_refresh` or `pg_tviews_reregister`), until the repair clears the mark. A
   read of an UNLOGGED TVIEW emptied by a crash fails the same way (`reset`) until the
   next write refills it. `COPY tv_x TO` (and so a plain `pg_dump`) still reads.
+  The check also runs under a parallel plan, on the query's snapshot in each worker.
 - **Writes and maintenance in replica mode are refused** (#331). With
   `session_replication_role = replica`, pg_tviews' triggers do not fire: an `INSERT`,
   `UPDATE`, `DELETE`, `MERGE`, `COPY FROM` or `TRUNCATE` of a table a TVIEW reads or of a
