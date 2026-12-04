@@ -57,6 +57,14 @@ pub(crate) struct Declared {
     pub tiers: Option<Tiers>,
 }
 
+impl Declared {
+    /// Whether going from `current` to these options rewrites the table: tiers
+    /// change its shape, and a tiered table's storage is its partitions'.
+    pub(crate) fn rewrites(&self, current: &Self) -> bool {
+        self.tiers != current.tiers || (current.tiers.is_some() && self.storage != current.storage)
+    }
+}
+
 impl Options {
     /// Options of a `CREATE [UNLOGGED] TABLE tv_* [WITH (fillfactor = n,
     /// toast_tuple_target = n)] AS`.

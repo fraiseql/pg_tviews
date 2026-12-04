@@ -78,7 +78,12 @@ SELECT
         'logged', c.relpersistence = 'p',
         'fillfactor', COALESCE(
             (SELECT o.option_value::integer
-             FROM pg_catalog.pg_options_to_table(c.reloptions) o
+             FROM pg_catalog.pg_options_to_table(CASE WHEN c.relkind = 'p' THEN (
+                 SELECT p.reloptions FROM pg_catalog.pg_inherits h
+                 JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                 WHERE h.inhparent = c.oid
+                   AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''h'')')
+               ELSE c.reloptions END) o
              WHERE o.option_name = 'fillfactor'),
             100),
         'data_gin_index', EXISTS (
@@ -100,7 +105,12 @@ SELECT
             FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'data'),
         'toast_tuple_target',
             (SELECT o.option_value::integer
-             FROM pg_catalog.pg_options_to_table(c.reloptions) o
+             FROM pg_catalog.pg_options_to_table(CASE WHEN c.relkind = 'p' THEN (
+                 SELECT p.reloptions FROM pg_catalog.pg_inherits h
+                 JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                 WHERE h.inhparent = c.oid
+                   AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''h'')')
+               ELSE c.reloptions END) o
              WHERE o.option_name = 'toast_tuple_target'),
         'tablespace', (SELECT t.spcname::text FROM pg_catalog.pg_tablespace t
                        WHERE t.oid = c.reltablespace),

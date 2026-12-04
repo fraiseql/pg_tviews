@@ -1054,3 +1054,34 @@ pub fn is_tiered_table(table: Oid) -> TViewResult<bool> {
     )?
     .unwrap_or(false))
 }
+
+/// The tiered TVIEW table `relation` is a tier partition of, and its tier (`h`
+/// hot, `c` cold); `None` for any other relation.
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn tier_partition(relation: Oid) -> TViewResult<Option<(Oid, char)>> {
+    Ok(crate::utils::spi::catalog_rows(
+        &format!(
+            "SELECT h.inhparent, \
+                    CASE pg_catalog.pg_get_expr(p.relpartbound, p.oid) \
+                    WHEN 'FOR VALUES IN (''c'')' THEN 'c' ELSE 'h' END \
+             FROM pg_catalog.pg_inherits h \
+             JOIN {} m ON m.table_oid = h.inhparent AND m.tiers IS NOT NULL \
+             JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid \
+             WHERE h.inhrelid = $1",
+            super::meta_table()
+        ),
+        &[crate::utils::spi::oid(relation)],
+        |row| {
+            Ok((
+                row.get::<Oid>(1)?.unwrap_or(Oid::INVALID),
+                row.get::<String>(2)?
+                    .and_then(|t| t.chars().next())
+                    .unwrap_or('h'),
+            ))
+        },
+    )?
+    .into_iter()
+    .next())
+}

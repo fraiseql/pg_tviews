@@ -18,6 +18,7 @@ mod indexes;
 mod statements;
 mod tables;
 mod tablespaces;
+mod tiers;
 mod triggers;
 
 use ctas::{
@@ -546,6 +547,8 @@ struct FollowUps {
     replica_writes: Vec<(pg_sys::Oid, &'static str)>,
     /// Relations moved to another tablespace.
     tablespace_move: Option<tablespaces::TablespaceMove>,
+    /// A tiered TVIEW's partitions added, removed, renamed or moved.
+    tier_ddl: Option<tiers::TierDdl>,
     /// A subscription created or given publications.
     subscription_ddl: Option<SubscriptionDdl>,
     /// A catalog load the rebind trigger does not see.
@@ -580,6 +583,7 @@ impl FollowUps {
                 trigger_ddl: None,
                 replica_writes: Vec::new(),
                 tablespace_move: None,
+                tier_ddl: None,
                 subscription_ddl: None,
                 unbound_copy: None,
                 definition_change: None,
@@ -629,6 +633,12 @@ impl FollowUps {
                 tablespace_move: (!ours && !crate::revision::in_own_script())
                     .then(|| tablespaces::tablespace_move_of(pstmt))
                     .flatten(),
+                // A replace, a drop and a rename create, drop and rename them.
+                tier_ddl: if ours || crate::revision::in_own_script() {
+                    None
+                } else {
+                    tiers::tier_ddl_of(pstmt).unwrap_or_else(|e| e.raise())
+                },
                 subscription_ddl: subscription_ddl_of(pstmt).unwrap_or_else(|e| e.raise()),
                 unbound_copy: unbound_copy_of(pstmt).unwrap_or_else(|e| e.raise()),
                 definition_change: if ours {
@@ -658,6 +668,11 @@ impl FollowUps {
         }
         if let Some(moved) = &self.tablespace_move
             && let Err(e) = moved.refuse()
+        {
+            e.raise();
+        }
+        if let Some(ddl) = &self.tier_ddl
+            && let Err(e) = ddl.refuse()
         {
             e.raise();
         }

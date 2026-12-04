@@ -87,6 +87,7 @@ pub(crate) fn follow_table_move(table: pg_sys::Oid) -> TViewResult<()> {
         return Ok(());
     };
     let (schema, name) = relation_name(table)?;
+    follow_tier_partitions(table, &schema, &name)?;
     let (view_schema, wanted) = backing_view_name(&schema, &name);
     let (_, current) = relation_name(view)?;
     if current == wanted {
@@ -133,6 +134,42 @@ pub(crate) fn follow_table_move(table: pg_sys::Oid) -> TViewResult<()> {
     crate::cache::invalidate_all();
     // SAFETY: `table` is the TVIEW's existing table.
     unsafe { pg_sys::CacheInvalidateRelcacheByRelid(table) };
+    Ok(())
+}
+
+/// Give a tiered TVIEW table's partitions the schema and names its own now
+/// derive: `ALTER TABLE … SET SCHEMA` and `RENAME` move the parent alone.
+fn follow_tier_partitions(table: pg_sys::Oid, schema: &str, name: &str) -> TViewResult<()> {
+    for (tier, label) in [('h', "hot"), ('c', "cold")] {
+        let Some(partition) = crate::ddl::create::partition_of(table, tier)? else {
+            continue;
+        };
+        let (current_schema, current_name) = relation_name(partition)?;
+        let wanted = crate::ddl::create::partition_name(name, label);
+        let owner = crate::owner::relation_owner(partition)?;
+        let mut statements = Vec::new();
+        if current_schema != schema {
+            statements.push(format!(
+                "ALTER TABLE {}.{} SET SCHEMA {}",
+                crate::utils::ident::quoted(&current_schema),
+                crate::utils::ident::quoted(&current_name),
+                crate::utils::ident::quoted(schema)
+            ));
+        }
+        if current_name != wanted {
+            statements.push(format!(
+                "ALTER TABLE {}.{} RENAME TO {}",
+                crate::utils::ident::quoted(schema),
+                crate::utils::ident::quoted(&current_name),
+                crate::utils::ident::quoted(&wanted)
+            ));
+        }
+        crate::owner::AsOwner::run(crate::owner::Owner::of_role(owner), |_frame| {
+            statements
+                .iter()
+                .try_for_each(|sql| crate::utils::spi::run_ddl(sql))
+        })?;
+    }
     Ok(())
 }
 

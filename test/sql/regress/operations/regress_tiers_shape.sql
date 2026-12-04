@@ -129,6 +129,72 @@ SELECT expect('a write to a source', :'LAST_ERROR_SQLSTATE' || ' ' || (:'LAST_ER
     '0A000 true');
 SELECT expect('unchanged', (SELECT data->>'total' FROM tv_order WHERE pk_order = 1), '10');
 
+-- The same options again change nothing: the storage a tiered table reports is
+-- its partitions'.
+SELECT expect('same options', pg_tviews_create_or_replace('tv_order', $d$ SELECT o.pk_order, o.id,
+    jsonb_build_object('status', o.status, 'total', o.total) AS data FROM tb_order o $d$,
+    '{"tablespace": "regress_tier_hot", "index_tablespace": "regress_tier_idx",
+      "tiers": {"cold_tablespace": "regress_tier_cold",
+                "settled": [{"path": "status", "in": ["closed", "cancelled"]}]}}'), 'unchanged');
+
+-- User DDL on the partitions is refused; the TVIEW's are pg_tviews' own.
+CREATE TABLE tv_order_extra (pk_order bigint, id uuid, data jsonb, tviews_tier "char" NOT NULL);
+SELECT refused('PARTITION OF', $s$CREATE TABLE tv_order_z PARTITION OF tv_order FOR VALUES IN ('z')$s$,
+    '0A000', 'pg_tviews'' own');
+SELECT refused('ATTACH', $s$ALTER TABLE tv_order ATTACH PARTITION tv_order_extra FOR VALUES IN ('z')$s$,
+    '0A000', 'ATTACH PARTITION');
+SELECT refused('DETACH', 'ALTER TABLE tv_order DETACH PARTITION tv_order__cold', '0A000', 'DETACH PARTITION');
+SELECT refused('DROP', 'DROP TABLE tv_order__cold', '0A000', 'DROP TABLE');
+SELECT refused('RENAME', 'ALTER TABLE tv_order__hot RENAME TO tv_elsewhere', '0A000', 'RENAME');
+SELECT refused('SET SCHEMA', 'ALTER TABLE tv_order__hot SET SCHEMA tviews', '0A000', 'SET SCHEMA');
+DROP TABLE tv_order_extra;
+
+-- A rename or a schema move of the TVIEW's table takes its partitions along.
+CREATE SCHEMA regress_tier_s;
+ALTER TABLE tv_order RENAME TO tv_orders;
+SELECT expect('renamed', (SELECT string_agg(inhrelid::regclass::text, ' ' ORDER BY inhrelid::regclass::text)
+    FROM pg_inherits WHERE inhparent = 'tv_orders'::regclass), 'tv_orders__cold tv_orders__hot');
+ALTER TABLE tv_orders SET SCHEMA regress_tier_s;
+SELECT expect('moved', (SELECT string_agg(inhrelid::regclass::text, ' ' ORDER BY inhrelid::regclass::text)
+    FROM pg_inherits WHERE inhparent = 'regress_tier_s.tv_orders'::regclass),
+    'regress_tier_s.tv_orders__cold regress_tier_s.tv_orders__hot');
+ALTER TABLE regress_tier_s.tv_orders SET SCHEMA public;
+ALTER TABLE tv_orders RENAME TO tv_order;
+SELECT expect('back', tree('tv_order'),
+    'idx_tv_order_id:I:regress_tier_idx tv_order:p:regress_tier_hot tv_order__cold:r:regress_tier_cold '
+    || 'tv_order__cold_id_idx:i:regress_tier_idx tv_order__cold_pkey:i:regress_tier_idx '
+    || 'tv_order__hot:r:regress_tier_hot tv_order__hot_id_idx:i:regress_tier_idx '
+    || 'tv_order__hot_pkey:i:regress_tier_idx tv_order_pkey:I:regress_tier_idx');
+DROP SCHEMA regress_tier_s;
+
+-- Tiered to plain and back are rewrites, keeping the rows.
+SELECT expect('to plain', pg_tviews_create_or_replace('tv_order', $d$ SELECT o.pk_order, o.id,
+    jsonb_build_object('status', o.status, 'total', o.total) AS data FROM tb_order o $d$,
+    '{"tablespace": "regress_tier_hot", "index_tablespace": "regress_tier_idx"}'), 'rebuilt');
+SELECT expect('plain tree', tree('tv_order'),
+    'idx_tv_order_id:i:regress_tier_idx tv_order:r:regress_tier_hot tv_order_pkey:i:regress_tier_idx');
+SELECT expect('plain registry', (SELECT options->>'tiers' IS NULL FROM tviews.registry WHERE entity = 'order')::text, 'true');
+SELECT expect('plain rows', (SELECT count(*)::text FROM tv_order), '3');
+SELECT expect('to tiered', pg_tviews_create_or_replace('tv_order', $d$ SELECT o.pk_order, o.id,
+    jsonb_build_object('status', o.status, 'total', o.total) AS data FROM tb_order o $d$,
+    '{"tablespace": "regress_tier_hot", "index_tablespace": "regress_tier_idx",
+      "tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "status", "in": ["closed"]}]}}'),
+    'rebuilt');
+SELECT expect('tiered again', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
+    FROM tv_order), '1:tv_order__hot 2:tv_order__hot 3:tv_order__hot');
+SELECT expect('conditions changed', (SELECT options->'tiers'->'settled' FROM tviews.registry WHERE entity = 'order')::text,
+    '[{"in": ["closed"], "path": "status"}]');
+-- A storage change of a tiered TVIEW is a rewrite: its parameters are its partitions'.
+SELECT expect('fillfactor', pg_tviews_create_or_replace('tv_order', $d$ SELECT o.pk_order, o.id,
+    jsonb_build_object('status', o.status, 'total', o.total) AS data FROM tb_order o $d$,
+    '{"tablespace": "regress_tier_hot", "index_tablespace": "regress_tier_idx", "fillfactor": 80,
+      "tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "status", "in": ["closed"]}]}}'),
+    'rebuilt');
+SELECT expect('partitions carry it', (SELECT string_agg(c.relname || ':' || array_to_string(c.reloptions, ','), ' '
+    ORDER BY c.relname) FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid WHERE h.inhparent = 'tv_order'::regclass),
+    'tv_order__cold:fillfactor=80 tv_order__hot:fillfactor=80');
+SELECT expect('reported', (SELECT options->>'fillfactor' FROM tviews.registry WHERE entity = 'order'), '80');
+
 -- pg_tviews_drop removes the whole tree.
 SELECT pg_tviews_drop('order');
 SELECT expect('dropped', (SELECT count(*)::text FROM pg_class WHERE relname LIKE 'tv_order%'), '0');
