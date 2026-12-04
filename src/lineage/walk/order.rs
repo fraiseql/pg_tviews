@@ -660,6 +660,22 @@ pub fn repeating_relation(view_oid: Oid, output: &str) -> TViewResult<Option<Rep
     }
 }
 
+/// The attribute number of `relid`'s tier column when it is a tiered TVIEW's
+/// table: a partitioned table with a column named [`crate::utils::TIER_COLUMN`].
+///
+/// SAFETY: `relid` names a relation the caller has locked.
+unsafe fn tier_attnum(relid: Oid) -> Option<i16> {
+    // SAFETY: the caller's contract; the name is a valid C string.
+    unsafe {
+        if pg_sys::get_rel_relkind(relid) != pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed() {
+            return None;
+        }
+        let name = std::ffi::CString::new(crate::utils::TIER_COLUMN).ok()?;
+        let attnum = pg_sys::get_attnum(relid, name.as_ptr());
+        (attnum > 0).then_some(attnum)
+    }
+}
+
 impl Checker {
     /// The unique keys of table `relid`.
     fn keys(&mut self, relid: Oid) -> &Vec<UniqueKey> {
@@ -714,6 +730,26 @@ impl Checker {
                     pg_sys::index_close(irel, pg_sys::NoLock.cast_signed());
                 }
                 pg_sys::relation_close(rel, pg_sys::NoLock.cast_signed());
+            }
+            // A tiered TVIEW's table (ADR 0318) is keyed on its identity and its
+            // tier, and pg_tviews keeps one row per identity: the identity alone
+            // is a key too.
+            // SAFETY: as above, the relation's descriptor read by name.
+            if let Some(tier) = unsafe { tier_attnum(relid) } {
+                let identity: Vec<UniqueKey> = out
+                    .iter()
+                    .filter(|k| k.primary && k.columns.contains(&tier))
+                    .map(|k| UniqueKey {
+                        columns: k.columns.iter().copied().filter(|&a| a != tier).collect(),
+                        predicate: k.predicate,
+                        not_null: k.not_null,
+                        primary: true,
+                    })
+                    .collect();
+                for key in &mut out {
+                    key.primary = false;
+                }
+                out.extend(identity);
             }
             // The primary key first: the one a hint names.
             out.sort_by_key(|k| !k.primary);

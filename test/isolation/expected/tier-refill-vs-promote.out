@@ -1,0 +1,43 @@
+Parsed test spec with 2 sessions
+
+starting permutation: f_begin f_write r_begin r_reopen f_commit r_commit r_check
+step f_begin: BEGIN;
+step f_write: UPDATE tb_order SET total = 31 WHERE pk_order = 3;
+step r_begin: BEGIN;
+step r_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1; <waiting ...>
+step f_commit: COMMIT;
+step r_reopen: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|h   |t    
+       3|h   |t    
+(3 rows)
+
+
+starting permutation: r_begin r_reopen f_begin f_write r_commit f_commit r_check
+step r_begin: BEGIN;
+step r_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1;
+step f_begin: BEGIN;
+step f_write: UPDATE tb_order SET total = 31 WHERE pk_order = 3; <waiting ...>
+step r_commit: COMMIT;
+step f_write: <... completed>
+step f_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|h   |t    
+       3|h   |t    
+(3 rows)
+

@@ -196,10 +196,10 @@ pub fn moving() -> bool {
 
 /// While alive, a move is running; dropped, also when an error unwinds past
 /// it (a caught one included), it is not.
-struct Moving;
+pub(crate) struct Moving;
 
 impl Moving {
-    fn begin() -> Self {
+    pub(crate) fn begin() -> Self {
         MOVING.with(|m| m.set(true));
         Self
     }
@@ -248,6 +248,11 @@ pub fn move_settled(meta: &TviewMeta, max_rows: i64) -> TViewResult<i64> {
     let is_settled = settled.sql("t.data");
     crate::owner::AsOwner::run(crate::owner::Owner::of_tview(meta)?, |frame| {
         frame.require_owner_of(meta.tview_oid)?;
+        // A full refresh rewrites the rows the move would hold: the move skips
+        // the TVIEW while one runs, and one waits for the move.
+        if !crate::concurrency::try_lock_refresh_intent(meta.tview_oid.to_u32()) {
+            return Ok(0);
+        }
         let candidates: Vec<String> = crate::utils::spi::kept_rows(
             frame,
             &format!(
@@ -321,6 +326,27 @@ pub fn identities_in_both(meta: &TviewMeta) -> TViewResult<i64> {
 #[must_use]
 pub fn tier_column() -> String {
     ident::quoted(TIER_COLUMN)
+}
+
+/// Mutant T03: the recompute's promotion deletes a tiered TVIEW's cold rows
+/// from its cold partition by name, past the test builds' oracle, so a TVIEW
+/// reading it misses the deletion. The relation the promotion deletes from,
+/// and the oracle's pass while the statement runs.
+///
+/// # Errors
+/// The catalog cannot be read.
+pub(crate) fn promoted_from(
+    meta: &TviewMeta,
+    qi_tv: &str,
+) -> TViewResult<(String, Option<Moving>)> {
+    if !crate::mutant::on("T03") {
+        return Ok((qi_tv.to_string(), None));
+    }
+    let cold = crate::catalog::queries::partition_of(meta.tview_oid, 'c')?
+        .map(crate::utils::qualified_relname_from_oid)
+        .transpose()?
+        .unwrap_or_else(|| qi_tv.to_string());
+    Ok((cold, Some(Moving::begin())))
 }
 
 #[cfg(test)]

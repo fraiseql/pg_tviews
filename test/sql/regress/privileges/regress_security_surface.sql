@@ -83,6 +83,8 @@ INSERT INTO public.maintenance VALUES
     -- suspending refresh: an operator's (E1-06)
     ('tviews.pg_tviews_suspend_triggers()'),
     ('tviews.pg_tviews_resume_triggers()'),
+    -- the move of settled rows to the cold tier: an operator's (ADR 0318)
+    ('tviews.pg_tviews_move_settled(text,integer)'),
     -- a value lock's tag: superusers only
     ('tviews.pg_tviews_value_lock_tag(regclass,text,text)');
 DO $$

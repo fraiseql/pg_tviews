@@ -30,9 +30,7 @@ pub fn meta_table() -> String {
     format!("{}.pg_tview_meta", crate::utils::ext_schema())
 }
 
-/// The column `pg_tviews` writes a tiered TVIEW's row tier to (`h` hot, `c`
-/// cold, ADR 0318), part of its table's primary key with the identity.
-pub const TIER_COLUMN: &str = "tviews_tier";
+pub use crate::utils::TIER_COLUMN;
 
 /// Represents a row in `pg_tview_meta` (your own catalog table).
 #[derive(Debug, Clone)]

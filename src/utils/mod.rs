@@ -5,6 +5,10 @@ pub mod lexer;
 pub mod shmem;
 pub mod spi;
 
+/// The column `pg_tviews` writes a tiered TVIEW's row tier to (`h` hot, `c`
+/// cold, ADR 0318), part of its table's primary key with the identity.
+pub const TIER_COLUMN: &str = "tviews_tier";
+
 /// Emit an internal diagnostic: a `DEBUG1` message, visible with
 /// `client_min_messages = debug1` or `log_min_messages = debug1`. Use it for tracing
 /// only; anything the user must act on belongs in `warning!`/`error!`.

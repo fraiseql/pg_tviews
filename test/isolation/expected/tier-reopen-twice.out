@@ -1,0 +1,105 @@
+Parsed test spec with 2 sessions
+
+starting permutation: o_begin o_reopen c_begin c_revive o_commit c_commit c_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step o_begin: BEGIN;
+step o_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1;
+step c_begin: BEGIN;
+step c_revive: UPDATE tb_customer SET state = 'live' WHERE pk_customer = 1; <waiting ...>
+step o_commit: COMMIT;
+step c_revive: <... completed>
+step c_commit: COMMIT;
+step c_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|h   |t    
+(2 rows)
+
+
+starting permutation: c_begin c_revive o_begin o_reopen c_commit o_commit c_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step c_begin: BEGIN;
+step c_revive: UPDATE tb_customer SET state = 'live' WHERE pk_customer = 1;
+step o_begin: BEGIN;
+step o_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1; <waiting ...>
+step c_commit: COMMIT;
+step o_reopen: <... completed>
+step o_commit: COMMIT;
+step c_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|h   |t    
+(2 rows)
+
+
+starting permutation: o_begin o_recompute o_reopen c_begin c_recompute c_revive o_commit c_commit c_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step o_begin: BEGIN;
+step o_recompute: SET LOCAL pg_tviews.direct_patch_enabled = off;
+step o_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1;
+step c_begin: BEGIN;
+step c_recompute: SET LOCAL pg_tviews.direct_patch_enabled = off;
+step c_revive: UPDATE tb_customer SET state = 'live' WHERE pk_customer = 1; <waiting ...>
+step o_commit: COMMIT;
+step c_revive: <... completed>
+step c_commit: COMMIT;
+step c_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|h   |t    
+(2 rows)
+
+
+starting permutation: c_begin c_recompute c_revive o_begin o_recompute o_reopen c_commit o_commit c_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step c_begin: BEGIN;
+step c_recompute: SET LOCAL pg_tviews.direct_patch_enabled = off;
+step c_revive: UPDATE tb_customer SET state = 'live' WHERE pk_customer = 1;
+step o_begin: BEGIN;
+step o_recompute: SET LOCAL pg_tviews.direct_patch_enabled = off;
+step o_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1; <waiting ...>
+step c_commit: COMMIT;
+step o_reopen: <... completed>
+step o_commit: COMMIT;
+step c_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|h   |t    
+(2 rows)
+

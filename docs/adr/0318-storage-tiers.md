@@ -159,19 +159,32 @@ a write that keeps them settled.
 
 - **No statement of pg_tviews ever changes `tviews_tier` in an `UPDATE`** (T1). A row changes
   partition by `DELETE` + `INSERT`, in one transaction, under its row lock and its key lock. A
-  concurrent writer then sees the T2 case, which the missing-key re-read of `lock_rows`
-  already handles.
+  concurrent writer then sees the T2 case: the row it waited for is gone, and its copy is not
+  in the writer's snapshot. The recompute finds the copy by the missing-key re-read of
+  `lock_rows`. An in-place `UPDATE` has no such re-read, and READ COMMITTED skips a row
+  deleted under it: the entity patch sends a tiered TVIEW's rows it found but did not change
+  to the recompute, and the fan-out patch runs again, in a new statement, until it writes
+  nothing (its guard leaves alone every row it already wrote).
+- **Every content write names the parent** `tv_x`, with `tviews_tier` in its predicate or its
+  values; only the move (below) names the partitions. A TVIEW reading this one has its
+  statement triggers on the parent, and a statement naming a partition fires none of them.
 - The recompute upsert writes into the tier the table above gives it: its conflict target
   becomes `(<identity>, tviews_tier)`, and the rows `lock_rows` found cold and no longer
-  settled are deleted from `__cold` before it (Q4: the upsert cannot move them).
+  settled are deleted through the parent (`WHERE tviews_tier = 'c'`) in the same statement
+  (Q4: the upsert cannot move them). Its key locks cover the cold rows it finds.
 - The in-place patches (direct, fan-out) update the row where it is, then promote the rows
-  their `RETURNING` shows as cold and no longer settled.
-- `full` reconciles over both partitions and inserts the rows it creates into `__hot`.
+  they wrote that are cold and no longer settled.
+- `full` reconciles over the parent, both partitions at once: rows it updates in place are
+  promoted as a patch's are, rows it creates take the column's default, hot.
+- A fill of a table no other transaction can write meanwhile (the create fill, a rebuild
+  under `TRUNCATE`'s lock) places each row by its document: settled rows cold. The refill
+  of a TVIEW restored empty runs while writers create rows, so its rows land hot, as a
+  write's do, and meet a concurrent write's in `__hot`'s primary key; the move demotes them.
 - Deletes, `TRUNCATE` and the change feed act on the parent and do not care about tiers.
 
 #### Demotion
 
-`tviews.pg_tviews_move_settled(tview regclass DEFAULT NULL, max_rows int DEFAULT 10000)`
+`tviews.pg_tviews_move_settled(tview text DEFAULT NULL, max_rows int DEFAULT 10000)`
 moves up to `max_rows` settled rows of each tiered TVIEW (or of one) from hot to cold and
 returns how many it moved. One transaction per batch:
 
@@ -179,8 +192,12 @@ returns how many it moved. One transaction per batch:
    holds is skipped, never waited for.
 2. Try-lock their keys (`lock_new_keys` with a try variant). Keys it can't lock are skipped
    too, so the move never waits and never deadlocks with a writer.
-3. `DELETE` from `__hot` and `INSERT` into `__cold`, in identity order, so the cold
-   partition's pages and index fill nearly sequentially.
+3. `DELETE` from `__hot` and `INSERT` into `__cold`, naming the partitions, in identity
+   order, so the cold partition's pages and index fill nearly sequentially.
+
+The move takes a refresh's intent lock on the TVIEW's relation, without waiting: a full
+refresh (which holds it whole) makes the move skip the TVIEW, and one starting during a move
+waits for it, so the reconcile never updates a row the move takes from under it.
 
 A move does not change a row's content, so it is not a refresh. It fires no pg_tviews
 trigger on the TVIEW's table (a TVIEW that reads this one as a base table would otherwise

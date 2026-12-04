@@ -33,7 +33,7 @@ pub fn rebuild_one(entity: &str) -> TViewResult<u64> {
         crate::concurrency::reads::lock_whole_read_set(&meta)?;
     }
     let inserted = AsOwner::run(Owner::of_entity(entity)?, |frame| {
-        let (qi_tv, insert) = rebuild_statements(frame, entity)?;
+        let (qi_tv, insert) = rebuild_statements(frame, entity, Placed::ByDocument)?;
         crate::utils::spi::run_in(frame, &format!("TRUNCATE {qi_tv}"), &[])?;
         crate::utils::spi::run_counted_in(frame, &insert)
     })?;
@@ -62,7 +62,10 @@ pub fn refill(entity: &str) -> TViewResult<u64> {
         crate::concurrency::reads::lock_whole_read_set(&meta)?;
     }
     let inserted = AsOwner::run(Owner::of_entity(entity)?, |frame| {
-        let (qi_tv, insert) = rebuild_statements(frame, entity)?;
+        // Hot, as every write creates rows: a concurrent write creating a row
+        // of the same key meets this one in the hot partition's primary key,
+        // where ON CONFLICT sees it; the move demotes the settled ones later.
+        let (qi_tv, insert) = rebuild_statements(frame, entity, Placed::Hot)?;
         crate::utils::spi::run_in(frame, &format!("DELETE FROM {qi_tv}"), &[])?;
         // ON CONFLICT checks the partition a row is routed to: a tiered TVIEW's
         // row kept in the other one is looked for (ADR 0318).
@@ -95,7 +98,7 @@ pub fn refill(entity: &str) -> TViewResult<u64> {
 pub fn fill_empty_tview(entity: &str) -> TViewResult<()> {
     crate::concurrency::require_read_committed();
     AsOwner::run(Owner::of_entity(entity)?, |frame| {
-        let (_, insert) = rebuild_statements(frame, entity)?;
+        let (_, insert) = rebuild_statements(frame, entity, Placed::ByDocument)?;
         crate::utils::spi::run_in(frame, &insert, &[])
     })?;
     crate::queue::log::record_rebuilt(entity)
@@ -104,7 +107,11 @@ pub fn fill_empty_tview(entity: &str) -> TViewResult<()> {
 /// The schema-qualified TVIEW table and the `INSERT … SELECT` that fills it from
 /// its backing view, once the view is known to return one row per key, with the
 /// view's own columns listed.
-fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, String)> {
+fn rebuild_statements(
+    frame: &OwnerFrame,
+    entity: &str,
+    placement: Placed,
+) -> TViewResult<(String, String)> {
     let meta = TviewMeta::load_by_entity(entity)?.ok_or_else(|| TViewError::TviewNotFound {
         name: entity.to_string(),
     })?;
@@ -128,8 +135,12 @@ fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, 
     // A key names one row: a UNION view returning several for one is refused
     // before the fill, instead of failing on the table's primary key.
     crate::refresh::refuse_duplicate_keys(frame, &meta, "true", &[])?;
-    // A tiered TVIEW's rows are placed by their documents.
-    let (tier_column, placed) = match crate::refresh::tiers::Settled::of(&meta)? {
+    // A tiered TVIEW's rows are placed by their documents, or land hot.
+    let settled = match placement {
+        Placed::ByDocument => crate::refresh::tiers::Settled::of(&meta)?,
+        Placed::Hot => None,
+    };
+    let (tier_column, placed) = match settled {
         Some(settled) => (
             format!(", {}", crate::refresh::tiers::tier_column()),
             format!(
@@ -143,6 +154,16 @@ fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, 
         "INSERT INTO {qi_tv} ({col_list}{tier_column}) SELECT {col_list}{placed} FROM {qi_view}"
     );
     Ok((qi_tv, insert))
+}
+
+/// Where a fill puts a tiered TVIEW's rows (ADR 0318).
+#[derive(Clone, Copy)]
+enum Placed {
+    /// Each by its document, settled ones cold: the fill of a table no other
+    /// transaction can write meanwhile (new, or truncated under its lock).
+    ByDocument,
+    /// All hot, as any write creates rows.
+    Hot,
 }
 
 /// Bring `entity`'s rows to its view's as its owner, under the lock a write's

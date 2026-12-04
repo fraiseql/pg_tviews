@@ -508,6 +508,16 @@ pub fn holds_new_key(tview: pg_sys::Oid, key: &str) -> bool {
     REGISTRY.with_borrow(|r| r.escalated(relid, Space::Keys, Side::Writer) || r.holds(&held))
 }
 
+/// Take a refresh's intent lock on relation `relid` if no transaction holds it
+/// whole as a writer (a full refresh), without waiting; returns whether it
+/// did. The move of a tiered TVIEW's rows (ADR 0318) takes it on the TVIEW: a
+/// full refresh then waits for the move, and a move meeting one skips the TVIEW.
+pub fn try_lock_refresh_intent(relid: u32) -> bool {
+    let mut pass = Pass::default();
+    pass.intent(relid, Side::Refresh);
+    try_take(&pass)
+}
+
 /// Lock relation `relid` as a whole for `side`, to the end of the transaction:
 /// a writer that changes every value (a full refresh), or a transaction past the
 /// escalation threshold.
@@ -663,8 +673,6 @@ pub fn lock_value(relid: u32, attnum: i16) -> crate::TViewResult<Option<LockValu
     Ok(value)
 }
 
-/// Acquire `tag` in `mode`: at once, or after waiting for the transactions that
-/// hold a conflicting lock. A wait is counted and timed.
 /// Take `tag` in `mode` if no other transaction holds it in a conflicting mode;
 /// returns whether it did.
 fn try_acquire(tag: &pg_sys::LOCKTAG, mode: pg_sys::LOCKMODE) -> bool {
@@ -673,6 +681,8 @@ fn try_acquire(tag: &pg_sys::LOCKTAG, mode: pg_sys::LOCKMODE) -> bool {
     got != pg_sys::LockAcquireResult::LOCKACQUIRE_NOT_AVAIL
 }
 
+/// Acquire `tag` in `mode`: at once, or after waiting for the transactions that
+/// hold a conflicting lock. A wait is counted and timed.
 fn acquire(tag: &pg_sys::LOCKTAG, mode: pg_sys::LOCKMODE) {
     // SAFETY: a transaction is in progress (a trigger or a flush runs inside one)
     // and the tag is a well-formed advisory tag; the lock belongs to the current

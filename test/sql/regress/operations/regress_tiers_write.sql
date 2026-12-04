@@ -159,7 +159,8 @@ UPDATE tb_rate SET grade = 'new';
 SELECT expect('full: reopened', placed('tv_rated', 'pk_rated'), '1:h 2:h 3:h 4:h 5:h');
 SELECT checked('tv_rated', 'pk_rated', 'full, reopened');
 
--- The refill of a TVIEW its owner emptied places every row by its document.
+-- The refill of a TVIEW its owner emptied lands every row hot, as a write does;
+-- the move demotes the settled ones.
 -- (Each backend checks a TVIEW once: a new connection.)
 UPDATE tb_order SET status = 'closed' WHERE pk_order = 2;
 TRUNCATE tv_order;
@@ -167,8 +168,9 @@ TRUNCATE tv_order;
 SET client_min_messages TO WARNING;
 \set VERBOSITY terse
 UPDATE tb_order SET total = total + 1 WHERE pk_order = 1;
-SELECT expect('refilled', placed('tv_order', 'pk_order'), '1:h 2:c 3:h 4:h 5:h');
+SELECT expect('refilled', placed('tv_order', 'pk_order'), '1:h 2:h 3:h 4:h 5:h');
 SELECT checked('tv_order', 'pk_order', 'refill');
+SELECT expect('refilled, moved', pg_tviews_move_settled('tv_order')::text, '1');
 UPDATE tb_order SET status = 'open' WHERE pk_order = 2;
 SELECT expect('refilled, reopened', placed('tv_order', 'pk_order'), '1:h 2:h 3:h 4:h 5:h');
 

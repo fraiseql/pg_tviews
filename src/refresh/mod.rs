@@ -319,6 +319,7 @@ pub(crate) fn run_counted_upsert(
         column: tier_column,
         value: tier_value,
         inserted,
+        oracle_pass: _oracle_pass,
     } = TierUpsert::new(meta, qi_tv, &qi_key)?;
     let sql = format!(
         "WITH src AS ({source_sql}), {cte}{tier_cte}\
@@ -408,6 +409,8 @@ struct TierUpsert {
     column: String,
     value: String,
     inserted: String,
+    /// Mutant T03's pass of the oracle, held while the statement runs.
+    oracle_pass: Option<tiers::Moving>,
 }
 
 impl TierUpsert {
@@ -422,13 +425,16 @@ impl TierUpsert {
                 column: String::new(),
                 value: String::new(),
                 inserted: "xmax = 0".to_string(),
+                oracle_pass: None,
             });
         };
         let tier = tiers::tier_column();
         let data = ident::quoted("data");
+        let (promoted_from, oracle_pass) = tiers::promoted_from(meta, qi_tv)?;
         Ok(Self {
+            oracle_pass,
             cte: format!(
-                "promoted AS (DELETE FROM {qi_tv} t USING src s \
+                "promoted AS (DELETE FROM {promoted_from} t USING src s \
                  WHERE t.{tier} OPERATOR(pg_catalog.=) 'c' \
                    AND t.{qi_key} OPERATOR(pg_catalog.=) s.{qi_key} AND NOT {} \
                  RETURNING t.{qi_key}), ",

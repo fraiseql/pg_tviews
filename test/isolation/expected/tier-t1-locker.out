@@ -1,0 +1,25 @@
+Parsed test spec with 2 sessions
+
+starting permutation: p_begin p_reopen l_begin l_lock p_commit l_lock l_commit
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order SET status = 'open' WHERE pk_order = 1;
+step l_begin: BEGIN;
+step l_lock: SELECT pk_order, tviews_tier, data->>'status' AS status FROM tv_order WHERE pk_order = 1 FOR UPDATE; <waiting ...>
+step p_commit: COMMIT;
+step l_lock: <... completed>
+pk_order|tviews_tier|status
+--------+-----------+------
+(0 rows)
+
+step l_lock: SELECT pk_order, tviews_tier, data->>'status' AS status FROM tv_order WHERE pk_order = 1 FOR UPDATE;
+pk_order|tviews_tier|status
+--------+-----------+------
+       1|h          |open  
+(1 row)
+
+step l_commit: COMMIT;
