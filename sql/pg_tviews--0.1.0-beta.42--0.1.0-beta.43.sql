@@ -34,6 +34,39 @@ CREATE FUNCTION @extschema@."pg_tviews_move_settled"(
 LANGUAGE c
 AS 'MODULE_PATHNAME', 'pg_tviews_move_settled_wrapper';
 REVOKE EXECUTE ON FUNCTION @extschema@.pg_tviews_move_settled(TEXT, INT) FROM PUBLIC;
+-- tviews.stats shows each tiered TVIEW's tiers: added columns, the read
+-- contract keeps its version.
+DROP VIEW @extschema@.stats;
+DROP FUNCTION @extschema@.pg_tviews_stats_rows();
+CREATE FUNCTION @extschema@."pg_tviews_stats_rows"() RETURNS TABLE (
+	"schema" TEXT,
+	"name" TEXT,
+	"entity" TEXT,
+	"view_recomputes" bigint,
+	"noop_skipped" bigint,
+	"patch_captured" bigint,
+	"patch_applied" bigint,
+	"patch_fallbacks" bigint,
+	"propagation_pruned" bigint,
+	"rows_written" bigint,
+	"rows_deleted" bigint,
+	"full_refreshes" bigint,
+	"refresh_ms" double precision,
+	"stats_reset" timestamp with time zone,
+	"untracked" bool,
+	"promotions" bigint,
+	"demotions" bigint,
+	"rows_hot" bigint,
+	"rows_cold" bigint,
+	"settled_hot" bigint
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'pg_tviews_stats_rows_wrapper';
+CREATE VIEW @extschema@.stats AS SELECT * FROM @extschema@.pg_tviews_stats_rows();
+COMMENT ON VIEW @extschema@.stats IS
+'Refresh statistics of each TVIEW since the server started or pg_tviews_reset_stats()';
+GRANT SELECT ON @extschema@.stats TO PUBLIC;
 -- END tiers
 
 CREATE OR REPLACE FUNCTION @extschema@.pg_tviews_catalog_revision()

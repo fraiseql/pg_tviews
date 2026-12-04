@@ -45,6 +45,7 @@ One row per registered TVIEW of the current database:
 | `refresh_ms` | time spent refreshing this TVIEW (`double precision`) |
 | `stats_reset` | when its counters started |
 | `untracked` | the shared table was full when it first refreshed: its counters are NULL |
+| `promotions`, `demotions`, `rows_hot`, `rows_cold`, `settled_hot` | a tiered TVIEW's tiers (ADR 0318, added in 0.1.0-beta.43) |
 
 `tviews.pg_tviews_stats_reset(tview text DEFAULT NULL)` zeroes one TVIEW (resolved as in ADR
 0211) or every TVIEW of the database. Its `EXECUTE` is revoked from `PUBLIC`, like the other

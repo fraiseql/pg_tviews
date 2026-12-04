@@ -178,6 +178,11 @@ pub fn promote(
         &args,
         crate::utils::spi::Plan::Generic,
     )?;
+    crate::stats::add(
+        &meta.entity_name,
+        crate::stats::Counter::Promotions,
+        moved.len() as u64,
+    );
     Ok(moved.len())
 }
 
@@ -289,6 +294,11 @@ pub fn move_settled(meta: &TviewMeta, max_rows: i64) -> TViewResult<i64> {
             &[super::key_array(&meta.key_type, &keys)?],
             crate::utils::spi::Plan::Generic,
         )?;
+        crate::stats::add(
+            &meta.entity_name,
+            crate::stats::Counter::Demotions,
+            moved.len() as u64,
+        );
         Ok(i64::try_from(moved.len()).unwrap_or(i64::MAX))
     })
 }
@@ -327,6 +337,65 @@ pub fn identities_in_both(meta: &TviewMeta) -> TViewResult<i64> {
 #[must_use]
 pub fn tier_column() -> String {
     ident::quoted(TIER_COLUMN)
+}
+
+/// A TVIEW's rows per tier as `tviews.stats` shows them: NULL but for a
+/// tiered TVIEW. The row counts are the partitions' planner estimates (NULL
+/// before the first ANALYZE or VACUUM); the settled hot rows, the move's
+/// backlog, are counted, for a caller with its owner's privileges only.
+#[derive(Debug, Default)]
+pub struct Sizes {
+    pub tiered: bool,
+    pub rows_hot: Option<i64>,
+    pub rows_cold: Option<i64>,
+    pub settled_hot: Option<i64>,
+}
+
+/// [`Sizes`] of `entity`'s TVIEW; empty when it cannot be read.
+#[must_use]
+pub fn sizes(entity: &str) -> Sizes {
+    let Ok(Some(meta)) = TviewMeta::load_by_entity(entity) else {
+        return Sizes::default();
+    };
+    let Ok(Some(settled)) = Settled::of(&meta) else {
+        return Sizes::default();
+    };
+    let estimate = |tier: char| {
+        let partition = crate::catalog::queries::partition_of(meta.tview_oid, tier).ok()??;
+        let tuples = crate::utils::spi::one::<f32>(
+            "SELECT reltuples FROM pg_catalog.pg_class WHERE oid OPERATOR(pg_catalog.=) $1",
+            &[crate::utils::spi::oid(partition)],
+        )
+        .ok()??;
+        // Reason: an estimate, never above the 2^63 rows a table can hold
+        #[allow(clippy::cast_possible_truncation)]
+        (tuples >= 0.0).then(|| tuples.round() as i64)
+    };
+    let settled_hot = (|| {
+        let owner = crate::owner::relation_owner(meta.tview_oid).ok()?;
+        // SAFETY: a role membership check by OID.
+        if !unsafe { pgrx::pg_sys::has_privs_of_role(pgrx::pg_sys::GetUserId(), owner) } {
+            return None;
+        }
+        let hot = crate::catalog::queries::partition_of(meta.tview_oid, 'h').ok()??;
+        let hot = crate::utils::qualified_relname_from_oid(hot).ok()?;
+        crate::owner::AsOwner::run(crate::owner::Owner::of_tview(&meta).ok()?, |_frame| {
+            crate::utils::spi::one::<i64>(
+                &format!(
+                    "SELECT pg_catalog.count(*) FROM {hot} t WHERE {}",
+                    settled.sql("t.data")
+                ),
+                &[],
+            )
+        })
+        .ok()?
+    })();
+    Sizes {
+        tiered: true,
+        rows_hot: estimate('h'),
+        rows_cold: estimate('c'),
+        settled_hot,
+    }
 }
 
 /// Mutant T03: the recompute's promotion deletes a tiered TVIEW's cold rows

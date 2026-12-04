@@ -209,8 +209,10 @@ that calls it can come later, alongside the rebuild launcher, if a deployment ne
 
 #### Observability
 
-`tviews.stats` gains, per tiered TVIEW: rows per tier, settled rows still hot (the backlog),
-promotions and demotions. A high promotion count means `settled` is wrong for the domain.
+`tviews.stats` gains, per tiered TVIEW: rows per tier (`rows_hot`, `rows_cold`, the
+partitions' planner estimates), settled rows still hot (`settled_hot`, the backlog, counted
+for the owner only), `promotions` and `demotions` (counted when the transaction commits). A
+high promotion count means `settled` is wrong for the domain.
 `pg_tviews_check_health()` reports duplicate identities across tiers, partitions or indexes
 outside their declared tablespace, and a missing partition.
 

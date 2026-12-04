@@ -319,6 +319,7 @@ pub(crate) fn run_counted_upsert(
         column: tier_column,
         value: tier_value,
         inserted,
+        promoted,
         oracle_pass: _oracle_pass,
     } = TierUpsert::new(meta, qi_tv, &qi_key)?;
     let sql = format!(
@@ -328,9 +329,9 @@ pub(crate) fn run_counted_upsert(
                      {unless} \
                      {conflict} RETURNING {qi_pk}::pg_catalog.int8 AS k, {} AS i, {} AS r, \
                                           {inserted} AS inserted, \
-                                          {qi_key}::pg_catalog.text AS key) \
+                                          {qi_key}::pg_catalog.text AS key, {promoted} AS p) \
          SELECT (SELECT array_agg({qi_key}::pg_catalog.text) FROM src), \
-                (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(k, i, inserted, r, key)) \
+                (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(k, i, inserted, r, key, p)) \
                  FROM written), {key}",
         meta.id_text(qi_tv),
         meta.reference_values(qi_tv, old.is_none())
@@ -364,6 +365,11 @@ pub(crate) fn run_counted_upsert(
     crate::stats::record_noop_skipped(entity, keys.len().saturating_sub(rows.len()) as u64);
     let mut written = Written::default();
     let mut created = Vec::new();
+    let promotions = rows
+        .iter()
+        .filter(|row| row[5].as_bool() == Some(true))
+        .count();
+    crate::stats::add(entity, crate::stats::Counter::Promotions, promotions as u64);
     for row in rows {
         let (Some(pk), id, Some(inserted)) = (
             row[0].as_i64(),
@@ -409,6 +415,8 @@ struct TierUpsert {
     column: String,
     value: String,
     inserted: String,
+    /// Whether a written row was promoted (its cold row deleted in the statement).
+    promoted: String,
     /// Mutant T03's pass of the oracle, held while the statement runs.
     oracle_pass: Option<tiers::Moving>,
 }
@@ -425,6 +433,7 @@ impl TierUpsert {
                 column: String::new(),
                 value: String::new(),
                 inserted: "xmax = 0".to_string(),
+                promoted: "false".to_string(),
                 oracle_pass: None,
             });
         };
@@ -451,6 +460,10 @@ impl TierUpsert {
             // A partitioned table has no xmax to read. A subquery reads the
             // table as the statement found it: a row no identity had is new; a
             // promoted row (its cold one was there) is not.
+            promoted: format!(
+                "EXISTS (SELECT FROM promoted p \
+                 WHERE p.{qi_key} OPERATOR(pg_catalog.=) {qi_tv}.{qi_key})"
+            ),
             inserted: format!(
                 "NOT EXISTS (SELECT FROM {qi_tv} e \
                  WHERE e.{qi_key} OPERATOR(pg_catalog.=) {qi_tv}.{qi_key})"
