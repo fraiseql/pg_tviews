@@ -12,6 +12,10 @@
 \set ON_ERROR_STOP on
 SET client_min_messages TO WARNING;
 \set VERBOSITY terse
+SELECT current_setting('server_version_num')::int / 10000 AS server_major \gset
+\setenv PGTV_SERVER_MAJOR :server_major
+\set dumpdir `mktemp -d`
+\setenv PGTV_DUMPDIR :dumpdir
 DROP EXTENSION IF EXISTS pg_tviews CASCADE;
 DROP EXTENSION IF EXISTS jsonb_delta CASCADE;
 DROP TABLE IF EXISTS tb_order CASCADE;
@@ -194,6 +198,31 @@ SELECT expect('partitions carry it', (SELECT string_agg(c.relname || ':' || arra
     ORDER BY c.relname) FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid WHERE h.inhparent = 'tv_order'::regclass),
     'tv_order__cold:fillfactor=80 tv_order__hot:fillfactor=80');
 SELECT expect('reported', (SELECT options->>'fillfactor' FROM tviews.registry WHERE entity = 'order'), '80');
+
+-- Dump and restore keep the tree, the placement and the tiers.
+\setenv PGTV_SRC :DBNAME
+\! test "$(pg_dump --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')" = "$PGTV_SERVER_MAJOR" && dropdb --if-exists "${PGTV_SRC}_tr" && createdb "${PGTV_SRC}_tr" && pg_dump -Fc -f "$PGTV_DUMPDIR/tr.dump" "$PGTV_SRC" && pg_restore --exit-on-error -d "${PGTV_SRC}_tr" "$PGTV_DUMPDIR/tr.dump"
+\if :SHELL_ERROR
+  DO $$ BEGIN RAISE EXCEPTION 'FAIL: pg_dump / pg_restore round trip failed'; END $$;
+\endif
+\set restored :DBNAME '_tr'
+\set src :DBNAME
+\c :restored
+SET client_min_messages TO WARNING;
+SELECT expect('restored tree', tree('tv_order'),
+    'idx_tv_order_id:I:regress_tier_idx tv_order:p:regress_tier_hot tv_order__cold:r:regress_tier_cold '
+    || 'tv_order__cold_id_idx:i:regress_tier_idx tv_order__cold_pkey:i:regress_tier_idx '
+    || 'tv_order__hot:r:regress_tier_hot tv_order__hot_id_idx:i:regress_tier_idx '
+    || 'tv_order__hot_pkey:i:regress_tier_idx tv_order_pkey:I:regress_tier_idx');
+SELECT expect('restored registry', (SELECT options->'tiers' FROM tviews.registry WHERE entity = 'order')::text,
+    '{"settled": [{"in": ["closed"], "path": "status"}], "cold_tablespace": "regress_tier_cold"}');
+SELECT expect('restored rows', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
+    FROM tv_order), '1:tv_order__hot 2:tv_order__hot 3:tv_order__hot');
+SELECT expect('restored fresh', (SELECT count(*)::text FROM tviews.pg_tviews_verify('order')), '0');
+SELECT refused('restored partition DDL', 'DROP TABLE tv_order__cold', '0A000', 'DROP TABLE');
+\c :src
+SET client_min_messages TO WARNING;
+\! dropdb --if-exists "${PGTV_SRC}_tr"; rm -rf "$PGTV_DUMPDIR"
 
 -- pg_tviews_drop removes the whole tree.
 SELECT pg_tviews_drop('order');
