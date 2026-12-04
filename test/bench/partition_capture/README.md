@@ -1,0 +1,18 @@
+# Partitioned capture
+
+What a write to a partitioned base table costs when a TVIEW reaches it through a join
+(`mapped`): the row trigger PostgreSQL copies onto each partition maps each changed row
+on its own, where a plain table maps a statement's rows at once (#331.4).
+
+```sh
+./bench.sh            # ROUNDS=5 ROWS=20000; CPUS=2-3 pins the client with taskset
+```
+
+`setup.sql` builds the same schema twice, the event table partitioned (4 range
+partitions) and plain; a TVIEW over the categories reads the events through `tb_item`.
+Each round inserts `ROWS` events, updates them all and deletes them, on each table in
+turn (the order alternating). The script prints the median times and the ratios.
+
+| Run | Plain INSERT | Partitioned INSERT | Plain UPDATE | Partitioned UPDATE |
+|---|---|---|---|---|
+| 2026-12-04, dev box (not quiet) | 616 ms | 5766 ms (×9.4) | 443 ms | 2794 ms (×6.3) |

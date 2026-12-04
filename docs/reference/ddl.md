@@ -591,6 +591,17 @@ trigger fires only on the table the statement names. So a write or a `TRUNCATE` 
 targets a partition directly refreshes the TVIEW like one through the partitioned
 table, and a `TRUNCATE` of the partitioned table refreshes it in full, once.
 
+Mapping each row is the cost of this: a partitioned table the TVIEW reaches through a join
+(`mapped`, as `tviews.registry.cascade_kinds` says) runs its mapping query once per
+changed row, where a plain table runs it once per statement over the statement's rows.
+On 20,000 rows read through one join (`test/bench/partition_capture/bench.sh`), an
+`INSERT` took about 9 times as long as on a plain table (5.8 s against 0.6 s), an
+`UPDATE` about 6 times (2.8 s against 0.4 s). A row of a partitioned table the TVIEW's
+key comes from (`local`) needs no query, and costs what a plain table's does. To avoid
+the cost, key the TVIEW on the partitioned table, read it through a join to its own key
+(`e.fk_cat = c.pk_cat`, `local`) rather than through another table, or write large
+batches to a plain staging table. Mapping once per statement is tracked in #341.
+
 A definition reads the partitioned table, never a partition: `pg_tviews_create`
 refuses one that names a partition (`0A000`), in `FROM`, a join, a subquery, a CTE,
 a `LATERAL` subquery or a view it reads, at any depth of the tree. Writes routed
