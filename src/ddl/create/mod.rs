@@ -5,6 +5,7 @@ mod register;
 mod relations;
 mod select;
 mod storage;
+mod tablespace;
 
 use derive::derive_as;
 pub(crate) use indexes::{ManagedIndex, index_name, key_index, managed_indexes};
@@ -18,6 +19,9 @@ use relations::{
     relation_exists, relation_oid, tview_exists,
 };
 pub use storage::{Compression, DataStorage, Storage, TOAST_TUPLE_TARGET};
+pub use tablespace::{
+    check_tablespaces, index_tablespace_of, move_relations, tablespace_clause, tablespace_oid,
+};
 
 #[cfg(test)]
 mod tests;

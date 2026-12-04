@@ -29,7 +29,8 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE
 AS 'SELECT 16';
 
 -- The registry publishes each TVIEW's invalid state (an added column: the read
--- contract keeps its version).
+-- contract keeps its version), and its tablespaces in options (NULL: the
+-- database's default, where every existing TVIEW stays).
 CREATE OR REPLACE VIEW @extschema@.registry AS
 SELECT
     n.nspname::text AS schema,
@@ -64,6 +65,14 @@ SELECT
             (SELECT o.option_value::integer
              FROM pg_catalog.pg_options_to_table(c.reloptions) o
              WHERE o.option_name = 'toast_tuple_target'),
+        'tablespace', (SELECT t.spcname::text FROM pg_catalog.pg_tablespace t
+                       WHERE t.oid = c.reltablespace),
+        'index_tablespace', (
+            SELECT t.spcname::text
+            FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_catalog.pg_tablespace t ON t.oid = ic.reltablespace
+            WHERE i.indrelid = c.oid AND i.indisprimary),
         'indexes', m.declared_indexes,
         'group_keys', m.group_keys,
         'uncascaded_policy', m.uncascaded_policy,

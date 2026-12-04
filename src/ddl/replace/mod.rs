@@ -536,6 +536,17 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_options_tablespaces() {
+        let options =
+            parse_options(&serde_json::json!({"tablespace": "hdd", "index_tablespace": null}))
+                .unwrap();
+        assert_eq!(options.tablespace.as_deref(), Some("hdd"));
+        assert_eq!(options.index_tablespace, None);
+        assert!(parse_options(&serde_json::json!({"tablespace": ""})).is_err());
+        assert!(parse_options(&serde_json::json!({"index_tablespace": 1})).is_err());
+    }
+
+    #[test]
     fn test_parse_options_typename() {
         let options = parse_options(&serde_json::json!({"typename": "BlogPost"})).unwrap();
         assert_eq!(options.typename.as_deref(), Some("BlogPost"));

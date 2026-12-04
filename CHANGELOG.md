@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Options `tablespace` and `index_tablespace`** ([ADR 0318](docs/adr/0318-storage-tiers.md),
+  Decision 1). A TVIEW's table goes in `tablespace`, its primary key and pg_tviews'
+  indexes in `index_tablespace` (default: `tablespace`); `tviews.registry.options` reports
+  both (`null`: the database's default, where every existing TVIEW stays). A replace with
+  other tablespaces moves them. `ALTER … SET TABLESPACE` of a TVIEW's relations, `ALL IN
+  TABLESPACE` moves that would reach one, and `CREATE TABLE tv_x … TABLESPACE … AS` are
+  refused, naming the option.
 - **`pg_tviews_verify(tview)` and the health check's `freshness`** (#331). The health
   check compares each TVIEW's stored rows with what its definition yields: every row of a
   TVIEW under 1,000 rows, a sample of keys of a larger one, both sides in one statement.

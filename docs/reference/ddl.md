@@ -62,6 +62,8 @@ A TVIEW is its definition and its options; no setting changes it
 | `data_compression` | `lz4` (`pglz` on a server built without lz4) | how `data` is compressed ([below](#storage-of-data)) |
 | `data_storage` | `"main"` | `data` kept inline, out of line only as a last resort ([below](#storage-of-data)) |
 | `toast_tuple_target` | `null` (PostgreSQL's 2032) | row size above which `data` is compressed or moved out of line |
+| `tablespace` | `null` (the database's default) | the table's tablespace ([below](#tablespaces)) |
+| `index_tablespace` | `tablespace` | the tablespace of its primary key and of pg_tviews' indexes on it |
 | `indexes` | `[]` | JSON-path btrees over `data` ([below](#json-path-indexes)) |
 | `group_keys` | `null` | aggregate TVIEW keys |
 | `uncascaded_policy` | `"error"` | what a write to a table no cascade reaches does ([below](#tables-no-cascade-reaches)) |
@@ -202,6 +204,33 @@ less.
 PostgreSQL applies a compression or storage change to new values only. pg_tviews
 writes the rows again when one changes, so the declared storage is the one every row
 has; `tviews.registry.options` reads it back from the catalog.
+
+### Tablespaces
+
+`tablespace` places the table, `index_tablespace` its primary key and the indexes
+pg_tviews keeps on it (`indexes`, `data_gin_index`, propagation indexes), and defaults to
+`tablespace`. An archive-only TVIEW goes on slow disks, or any TVIEW's indexes on fast
+ones in front of a heap on slow ones:
+
+```sql fragment
+SELECT tviews.pg_tviews_create('tv_archive', $$ SELECT … $$,
+                               '{"tablespace": "hdd", "index_tablespace": "nvme"}');
+```
+
+The TVIEW's owner needs `CREATE` on each tablespace other than the database's default
+(`42501`, naming the option); an unknown tablespace is `42704`. A replace with other
+tablespaces moves the table (`ALTER TABLE … SET TABLESPACE`, which copies it under an
+`ACCESS EXCLUSIVE` lock) or the indexes, and returns `altered`. `tviews.registry.options`
+reads the placement back from the catalog, `null` for the database's default.
+
+The options are the one place a TVIEW's placement is declared. Refused, naming the
+option (`0A000`): `ALTER TABLE tv_x SET TABLESPACE`, `ALTER INDEX … SET TABLESPACE` of its
+primary key or of a pg_tviews index, `ALTER TABLE` or `ALTER INDEX ALL IN TABLESPACE … SET
+TABLESPACE` that would move one of them (add `OWNED BY` to leave them out), and `CREATE
+TABLE tv_x … TABLESPACE … AS`. An index of your own on a TVIEW's table is yours to place.
+`ALTER DATABASE … SET TABLESPACE` moves only the relations in the database's default:
+a TVIEW without `tablespace` follows the database, one with it stays. `pg_dump` and
+`pg_restore` keep the placement.
 
 ### JSON-path indexes
 

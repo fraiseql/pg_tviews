@@ -127,6 +127,11 @@ pub struct Storage {
     pub data_storage: DataStorage,
     /// `None`: PostgreSQL's default.
     pub toast_tuple_target: Option<i32>,
+    /// The heap's tablespace; `InvalidOid`: the database's default.
+    pub tablespace: pgrx::pg_sys::Oid,
+    /// The tablespace of the primary key and the managed indexes; `InvalidOid`:
+    /// the database's default.
+    pub index_tablespace: pgrx::pg_sys::Oid,
 }
 
 impl Storage {
@@ -141,6 +146,8 @@ impl Storage {
         data_compression: Compression::Lz4,
         data_storage: DataStorage::Main,
         toast_tuple_target: None,
+        tablespace: pgrx::pg_sys::InvalidOid,
+        index_tablespace: pgrx::pg_sys::InvalidOid,
     };
 
     /// The `data` column's clauses in `CREATE TABLE`.

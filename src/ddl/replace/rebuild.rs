@@ -17,7 +17,8 @@ pub(super) fn current_storage(entity: &str, declared: &Storage) -> TViewResult<S
                     "SELECT (options->>'logged')::boolean, (options->>'fillfactor')::integer, \
                             (options->>'data_gin_index')::boolean, \
                             options->>'data_compression', options->>'data_storage', \
-                            (options->>'toast_tuple_target')::integer \
+                            (options->>'toast_tuple_target')::integer, \
+                            options->>'tablespace', options->>'index_tablespace' \
                      FROM {}.registry WHERE entity = $1",
                     crate::utils::ext_schema()
                 ),
@@ -32,10 +33,25 @@ pub(super) fn current_storage(entity: &str, declared: &Storage) -> TViewResult<S
             row.get::<String>(4)?,
             row.get::<String>(5)?,
             row.get::<i32>(6)?,
+            row.get::<String>(7)?,
+            row.get::<String>(8)?,
         ))
     })
     .map_err(|e| crate::utils::spi::catalog_error("Read TVIEW storage", &e))?;
-    let (logged, fillfactor, data_gin_index, compression, data_storage, toast_tuple_target) = row;
+    let (
+        logged,
+        fillfactor,
+        data_gin_index,
+        compression,
+        data_storage,
+        toast_tuple_target,
+        tablespace,
+        index_tablespace,
+    ) = row;
+    let placed = |name: Option<String>| {
+        name.as_deref()
+            .map_or(pg_sys::InvalidOid, create::tablespace_oid)
+    };
     Ok(Storage {
         logged: logged.unwrap_or(true),
         fillfactor: fillfactor.unwrap_or(100),
@@ -49,6 +65,8 @@ pub(super) fn current_storage(entity: &str, declared: &Storage) -> TViewResult<S
             .and_then(DataStorage::parse)
             .unwrap_or(declared.data_storage),
         toast_tuple_target,
+        tablespace: placed(tablespace),
+        index_tablespace: placed(index_tablespace),
     })
 }
 
@@ -61,6 +79,29 @@ pub(super) fn alter_storage(
     current: Storage,
     desired: Storage,
 ) -> TViewResult<()> {
+    let placement = |s: &Storage| (s.tablespace, s.index_tablespace);
+    if placement(&desired) != placement(&current) {
+        // The owner keeps its TVIEW only where it may create.
+        create::check_tablespaces(
+            crate::owner::relation_owner(table)?,
+            if desired.tablespace == current.tablespace {
+                pg_sys::InvalidOid
+            } else {
+                desired.tablespace
+            },
+            if desired.index_tablespace == current.index_tablespace {
+                pg_sys::InvalidOid
+            } else {
+                desired.index_tablespace
+            },
+        )?;
+        create::move_relations(
+            qualified_tv,
+            table,
+            placement(&current),
+            placement(&desired),
+        )?;
+    }
     if desired.logged != current.logged {
         let entity = crate::catalog::TviewMeta::entity_of_table(table)?.unwrap_or_default();
         crate::lifecycle::validity::before_persistence_change(&entity, desired.logged)?;

@@ -225,8 +225,24 @@ pub(crate) fn create_materialized_table(
 ) -> TViewResult<Vec<String>> {
     let qi_schema = ident::quoted(schema_name);
     let qi_tview = ident::quoted(tview_name);
-    // `<name> <type>`, with PRIMARY KEY on the identity column.
-    let key = |name: &str| if name == identity { " PRIMARY KEY" } else { "" };
+    // The creator places its TVIEW only where it may create (as PostgreSQL
+    // checks it, but naming the option).
+    // SAFETY: reads the backend's current user id.
+    let creator = unsafe { pg_sys::GetUserId() };
+    super::check_tablespaces(creator, storage.tablespace, storage.index_tablespace)?;
+    // `<name> <type>`, with PRIMARY KEY on the identity column, its index in
+    // the indexes' tablespace.
+    let primary_key = format!(
+        " PRIMARY KEY USING INDEX{}",
+        super::tablespace_clause(storage.index_tablespace)?
+    );
+    let key = |name: &str| {
+        if name == identity {
+            primary_key.as_str()
+        } else {
+            ""
+        }
+    };
 
     // Build column definitions based on inferred schema
     let mut columns = Vec::new();
@@ -303,7 +319,7 @@ pub(crate) fn create_materialized_table(
             key(col_name)
         ));
     }
-    if !columns.iter().any(|c| c.ends_with(" PRIMARY KEY")) {
+    if !columns.iter().any(|c| c.contains(" PRIMARY KEY ")) {
         return Err(TViewError::DefinitionRefused {
             reason: format!("{tview_name} has no column {identity} to key its rows on"),
         });
@@ -313,8 +329,9 @@ pub(crate) fn create_materialized_table(
 
     let unlogged_keyword = if storage.logged { "" } else { "UNLOGGED " };
     let with = storage.with_clause();
+    let tablespace = super::tablespace_clause(storage.tablespace)?;
     let create_table_sql = format!(
-        "CREATE {unlogged_keyword}TABLE {qi_schema}.{qi_tview} (\n    {columns_sql}\n){with}"
+        "CREATE {unlogged_keyword}TABLE {qi_schema}.{qi_tview} (\n    {columns_sql}\n){with}{tablespace}"
     );
 
     crate::utils::spi::run_ddl(&create_table_sql).map_err(|e| TViewError::SpiError {

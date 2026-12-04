@@ -141,7 +141,22 @@ impl ManagedIndex {
         if taken == Some(true) {
             return Ok(None);
         }
-        let ddl = self.ddl(schema_name, tview_name);
+        // In the tablespace of the table's primary key (option `index_tablespace`).
+        let table = crate::utils::spi::one::<pg_sys::Oid>(
+            "SELECT c.oid FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relname = $1 AND n.nspname = $2",
+            &[
+                crate::utils::spi::text(tview_name),
+                crate::utils::spi::text(schema_name),
+            ],
+        )?
+        .unwrap_or(pg_sys::InvalidOid);
+        let ddl = format!(
+            "{}{}",
+            self.ddl(schema_name, tview_name),
+            super::tablespace_clause(super::index_tablespace_of(table)?)?
+        );
         crate::utils::spi::run_ddl(&ddl).map_err(|e| TViewError::SpiError {
             query: ddl.clone(),
             error: e.to_string(),

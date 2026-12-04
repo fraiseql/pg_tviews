@@ -17,6 +17,7 @@ mod definitions;
 mod indexes;
 mod statements;
 mod tables;
+mod tablespaces;
 mod triggers;
 
 use ctas::{
@@ -543,6 +544,8 @@ struct FollowUps {
     trigger_ddl: Option<TriggerDdl>,
     /// Tables a `COPY FROM` or a `TRUNCATE` writes in replica mode.
     replica_writes: Vec<(pg_sys::Oid, &'static str)>,
+    /// Relations moved to another tablespace.
+    tablespace_move: Option<tablespaces::TablespaceMove>,
     /// A subscription created or given publications.
     subscription_ddl: Option<SubscriptionDdl>,
     /// A catalog load the rebind trigger does not see.
@@ -576,6 +579,7 @@ impl FollowUps {
                 row_security_before: None,
                 trigger_ddl: None,
                 replica_writes: Vec::new(),
+                tablespace_move: None,
                 subscription_ddl: None,
                 unbound_copy: None,
                 definition_change: None,
@@ -621,6 +625,10 @@ impl FollowUps {
                     .then(|| trigger_ddl_of(pstmt))
                     .flatten(),
                 replica_writes: replica_writes_of(pstmt),
+                // A replace moves a TVIEW's relations itself.
+                tablespace_move: (!ours && !crate::revision::in_own_script())
+                    .then(|| tablespaces::tablespace_move_of(pstmt))
+                    .flatten(),
                 subscription_ddl: subscription_ddl_of(pstmt).unwrap_or_else(|e| e.raise()),
                 unbound_copy: unbound_copy_of(pstmt).unwrap_or_else(|e| e.raise()),
                 definition_change: if ours {
@@ -645,6 +653,11 @@ impl FollowUps {
         }
         if let Some(ddl) = &self.trigger_ddl
             && let Err(e) = ddl.refuse()
+        {
+            e.raise();
+        }
+        if let Some(moved) = &self.tablespace_move
+            && let Err(e) = moved.refuse()
         {
             e.raise();
         }

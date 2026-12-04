@@ -17,6 +17,10 @@ pub(crate) struct Options {
     pub(super) data_compression: Option<Compression>,
     pub(super) data_storage: Option<DataStorage>,
     pub(super) toast_tuple_target: Option<i32>,
+    /// The heap's tablespace, as named; `None`: the database's default.
+    pub(super) tablespace: Option<String>,
+    /// The indexes' tablespace, as named; `None`: `tablespace`.
+    pub(super) index_tablespace: Option<String>,
     /// An aggregate TVIEW's group keys.
     pub(super) group_keys: Option<GroupKeys>,
     /// What a write to a table no cascade reaches does.
@@ -70,6 +74,14 @@ impl Options {
     /// Returns an error naming a table or function that does not resolve.
     pub(crate) fn resolve(self) -> TViewResult<Declared> {
         let defaults = Storage::DEFAULT;
+        let tablespace = match &self.tablespace {
+            Some(name) => crate::ddl::create::tablespace_oid(name),
+            None => defaults.tablespace,
+        };
+        let index_tablespace = match &self.index_tablespace {
+            Some(name) => crate::ddl::create::tablespace_oid(name),
+            None => tablespace,
+        };
         Ok(Declared {
             storage: Storage {
                 logged: self.logged.unwrap_or(defaults.logged),
@@ -81,6 +93,8 @@ impl Options {
                 },
                 data_storage: self.data_storage.unwrap_or(defaults.data_storage),
                 toast_tuple_target: self.toast_tuple_target.or(defaults.toast_tuple_target),
+                tablespace,
+                index_tablespace,
             },
             group_keys: self.group_keys,
             declarations: Declarations::new(
@@ -139,6 +153,9 @@ pub(crate) fn parse_options(value: &serde_json::Value) -> TViewResult<Options> {
             "toast_tuple_target" => {
                 options.toast_tuple_target = nullable(value, || toast_tuple_target(key, value))?;
             }
+            // `null`, as tviews.registry publishes the database's default.
+            "tablespace" => options.tablespace = nullable(value, || name(key, value))?,
+            "index_tablespace" => options.index_tablespace = nullable(value, || name(key, value))?,
             "uncascaded_policy" => options.uncascaded_policy = Some(policy(key, value, "")?),
             "uncascaded_tables" => options.uncascaded_tables = Some(uncascaded_tables(key, value)?),
             "function_reads" => options.function_reads = Some(function_reads(key, value)?),
@@ -155,7 +172,7 @@ pub(crate) fn parse_options(value: &serde_json::Value) -> TViewResult<Options> {
                     format!(
                         "unknown option \"{other}\" (known: logged, fillfactor, \
                          data_gin_index, data_compression, data_storage, toast_tuple_target, \
-                         group_keys, uncascaded_policy, uncascaded_tables, \
+                         tablespace, index_tablespace, group_keys, uncascaded_policy, uncascaded_tables, \
                          function_reads, time_refresh, typename, indexes, settings)"
                     ),
                 ));
@@ -207,6 +224,14 @@ fn is_custom_setting(name: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         })
+}
+
+/// A name: a non-empty string.
+fn name(key: &str, value: &serde_json::Value) -> TViewResult<String> {
+    match value.as_str() {
+        Some(name) if !name.is_empty() => Ok(name.to_string()),
+        _ => Err(invalid(key, "must be a tablespace name (a string) or null")),
+    }
 }
 
 fn boolean(key: &str, value: &serde_json::Value) -> TViewResult<bool> {
