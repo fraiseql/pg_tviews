@@ -81,7 +81,7 @@ SELECT must(
                             "group_keys": null, "uncascaded_policy": "error",
                             "uncascaded_tables": {}, "function_reads": {},
                             "time_refresh": null, "typename": null, "settings": {},
-                            "tablespace": null, "index_tablespace": null}'::jsonb
+                            "tablespace": null, "index_tablespace": null, "tiers": null}'::jsonb
      FROM tviews.registry WHERE entity = 'user'),
     'tv_user row: ' || (SELECT row(schema, name, options)::text
                         FROM tviews.registry WHERE entity = 'user'));

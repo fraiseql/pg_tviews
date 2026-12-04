@@ -57,6 +57,21 @@ pub fn tablespace_clause(oid: pg_sys::Oid) -> TViewResult<String> {
     ))
 }
 
+/// [`tablespace_clause`] for a partitioned table or index, which `PostgreSQL`
+/// refuses to place in the database's default by name: empty for `InvalidOid`,
+/// under [`crate::owner::DefaultTablespace`] so the session's setting does not
+/// place it either.
+///
+/// # Errors
+/// The tablespace is gone.
+pub fn partitioned_clause(oid: pg_sys::Oid) -> TViewResult<String> {
+    if oid == pg_sys::InvalidOid {
+        Ok(String::new())
+    } else {
+        tablespace_clause(oid)
+    }
+}
+
 /// Refuse placing `role`'s TVIEW in a tablespace it may not create in (42501),
 /// naming the option. The database's default needs no privilege.
 ///

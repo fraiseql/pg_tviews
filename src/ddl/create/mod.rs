@@ -6,6 +6,7 @@ mod relations;
 mod select;
 mod storage;
 mod tablespace;
+mod tiers;
 
 use derive::derive_as;
 pub(crate) use indexes::{ManagedIndex, index_name, key_index, managed_indexes};
@@ -20,8 +21,11 @@ use relations::{
 };
 pub use storage::{Compression, DataStorage, Storage, TOAST_TUPLE_TARGET};
 pub use tablespace::{
-    check_tablespaces, index_tablespace_of, move_relations, tablespace_clause, tablespace_oid,
+    check_tablespaces, index_tablespace_of, move_relations, partitioned_clause, tablespace_clause,
+    tablespace_oid,
 };
+pub(crate) use tiers::current as current_tiers;
+pub use tiers::{TIER_COLUMN, Tiers, TiersDeclared, partition_name};
 
 #[cfg(test)]
 mod tests;
@@ -80,6 +84,8 @@ pub(crate) struct Options<'a> {
     pub declarations: Option<Declarations>,
     /// The declared GraphQL type name; `None` for `PascalCase(entity)`.
     pub typename: Option<&'a str>,
+    /// The table is tiered, hot and cold (ADR 0318).
+    pub tiers: Option<&'a Tiers>,
     /// The owner of the TVIEW a rebuild restores, which the caller may change but
     /// need not be: the definition is analyzed as that owner, and the table is
     /// left empty for the rebuild to fill as the owner once it is restored, so the
@@ -180,6 +186,7 @@ fn create_tview_inner(
         storage,
         declarations,
         typename,
+        tiers,
         rebuilt_for,
     } = options;
     let declarations = declarations.unwrap_or_else(Declarations::defaults);
@@ -237,6 +244,7 @@ fn create_tview_inner(
         &declarations,
     )?;
     let lineage = &derivation.lineage;
+    check_tier_column(&tv_table_name, view_oid, tiers, lineage)?;
     // Refused before any lock: a table it may not attach refreshes to.
     let plan = crate::dependency::trigger_plan(lineage);
     crate::dependency::check_installable(&plan, &[], entity_name)?;
@@ -253,6 +261,7 @@ fn create_tview_inner(
         &lineage.identity.name,
         storage,
         view_oid,
+        tiers,
     )?;
 
     // A refresh reads every row of the tables the TVIEW reads: refused before
@@ -309,6 +318,7 @@ fn create_tview_inner(
         typename,
     }
     .write(declarations, false)?;
+    crate::catalog::row::set_tiers(entity_name, tiers.map(Tiers::settled_json))?;
 
     finish(
         entity_name,
@@ -318,6 +328,31 @@ fn create_tview_inner(
         &final_select_sql,
     )?;
     Ok(rows)
+}
+
+/// Refuse a definition outputting the tier column, which is `pg_tviews`' to
+/// write, and settled paths a tiered TVIEW's `data` does not produce.
+fn check_tier_column(
+    tv_table_name: &str,
+    view_oid: pg_sys::Oid,
+    tiers: Option<&Tiers>,
+    lineage: &crate::lineage::Lineage,
+) -> TViewResult<()> {
+    if crate::utils::column_types(view_oid)?
+        .iter()
+        .any(|(name, _)| name == TIER_COLUMN)
+    {
+        return Err(TViewError::DefinitionRefused {
+            reason: format!(
+                "the definition of {tv_table_name} outputs a column named {TIER_COLUMN}, which \
+                 pg_tviews writes the tier of a tiered TVIEW's rows to: rename it"
+            ),
+        });
+    }
+    match tiers {
+        Some(tiers) => tiers.check_paths(lineage.data.as_ref()),
+        None => Ok(()),
+    }
 }
 
 /// Fill a new TVIEW's table from its backing view `view_oid`: a view that may

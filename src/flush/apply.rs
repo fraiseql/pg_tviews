@@ -84,6 +84,7 @@ impl Flush {
     /// Bring `entity`'s rows named by `keys` to what its view computes, then queue
     /// the rows of the TVIEWs embedding the rows that changed.
     pub(super) fn apply_entity(&mut self, entity: &str, keys: Vec<RefreshKey>) -> TViewResult<()> {
+        refuse_tiered(&*self.meta(entity)?)?;
         // The entity is read and written as the owner of its tv_* table, whoever
         // wrote to the base table.
         crate::owner::AsOwner::run(crate::owner::Owner::of_entity(entity)?, |frame| {
@@ -316,6 +317,7 @@ impl Flush {
         }
         for ((entity, lookup_col), rows) in groups {
             let meta = self.meta(&entity)?;
+            refuse_tiered(&meta)?;
             let changed =
                 crate::owner::AsOwner::run(crate::owner::Owner::of_tview(&meta)?, |frame| {
                     if self.max_rows.is_some() {
@@ -365,4 +367,18 @@ impl Flush {
         self.metas.insert(entity.to_string(), meta.clone());
         Ok(meta)
     }
+}
+
+/// Refuse writes reaching a tiered TVIEW: its write path moves rows between
+/// tiers, which this build does not do yet.
+fn refuse_tiered(meta: &crate::catalog::TviewMeta) -> TViewResult<()> {
+    if meta.tiers.is_some() {
+        return Err(crate::TViewError::DefinitionRefused {
+            reason: format!(
+                "tv_{} is tiered: writes reaching a tiered TVIEW are not maintained yet",
+                meta.entity_name
+            ),
+        });
+    }
+    Ok(())
 }

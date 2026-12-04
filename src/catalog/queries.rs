@@ -1038,3 +1038,19 @@ pub fn unlogged_read(entity: Option<&str>) -> TViewResult<(Option<String>, Optio
     );
     crate::utils::spi::two::<String, String>(&sql, &[entity.into()])
 }
+
+/// Whether `table` is a tiered TVIEW's table (ADR 0318): its primary key holds
+/// the tier column besides the identity.
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn is_tiered_table(table: Oid) -> TViewResult<bool> {
+    Ok(crate::utils::spi::one::<bool>(
+        &format!(
+            "SELECT tiers IS NOT NULL FROM {} WHERE table_oid = $1::pg_catalog.oid",
+            super::meta_table()
+        ),
+        &[crate::utils::spi::oid(table)],
+    )?
+    .unwrap_or(false))
+}

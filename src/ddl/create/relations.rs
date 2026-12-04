@@ -49,8 +49,14 @@ pub(crate) fn key_table_on_identity(table: pg_sys::Oid, identity: &str) -> TView
         "SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attnum) \
          FROM pg_catalog.pg_index i \
          JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) \
-         WHERE i.indrelid = $1 AND i.indisprimary",
-        &[crate::utils::spi::oid(table)],
+         WHERE i.indrelid = $1 AND i.indisprimary \
+           AND NOT ($2 AND a.attname = 'tviews_tier')",
+        &[
+            crate::utils::spi::oid(table),
+            crate::utils::spi::boolean(
+                crate::catalog::queries::is_tiered_table(table).map_err(catalog)?,
+            ),
+        ],
     )
     .map_err(catalog)?
     .unwrap_or_default();
@@ -222,22 +228,27 @@ pub(crate) fn create_materialized_table(
     identity: &str,
     storage: Storage,
     view_oid: pg_sys::Oid,
+    tiers: Option<&super::Tiers>,
 ) -> TViewResult<Vec<String>> {
     let qi_schema = ident::quoted(schema_name);
-    let qi_tview = ident::quoted(tview_name);
     // The creator places its TVIEW only where it may create (as PostgreSQL
     // checks it, but naming the option).
     // SAFETY: reads the backend's current user id.
     let creator = unsafe { pg_sys::GetUserId() };
     super::check_tablespaces(creator, storage.tablespace, storage.index_tablespace)?;
+    if let Some(tiers) = tiers {
+        super::check_tablespaces(creator, tiers.cold_tablespace, pg_sys::InvalidOid)?;
+    }
     // `<name> <type>`, with PRIMARY KEY on the identity column, its index in
     // the indexes' tablespace.
     let primary_key = format!(
         " PRIMARY KEY USING INDEX{}",
         super::tablespace_clause(storage.index_tablespace)?
     );
+    // A tiered table is keyed on (identity, tier): a partitioned table's unique
+    // keys include its partition key. One row per identity is pg_tviews' to keep.
     let key = |name: &str| {
-        if name == identity {
+        if name == identity && tiers.is_none() {
             primary_key.as_str()
         } else {
             ""
@@ -319,27 +330,82 @@ pub(crate) fn create_materialized_table(
             key(col_name)
         ));
     }
-    if !columns.iter().any(|c| c.contains(" PRIMARY KEY ")) {
+    let quoted_identity = ident::quoted(identity);
+    if !columns.iter().any(|c| {
+        c.split_once(' ')
+            .is_some_and(|(name, _)| name == quoted_identity)
+    }) {
         return Err(TViewError::DefinitionRefused {
             reason: format!("{tview_name} has no column {identity} to key its rows on"),
         });
     }
+    if tiers.is_some() {
+        columns.push(format!(
+            "{} \"char\" NOT NULL DEFAULT 'h'",
+            ident::quoted(super::TIER_COLUMN)
+        ));
+        columns.push(format!(
+            "PRIMARY KEY ({quoted_identity}, {}){}",
+            ident::quoted(super::TIER_COLUMN),
+            match super::partitioned_clause(storage.index_tablespace)? {
+                clause if clause.is_empty() => clause,
+                clause => format!(" USING INDEX{clause}"),
+            }
+        ));
+    }
 
     let columns_sql = columns.join(",\n    ");
+    let _placed = crate::owner::DefaultTablespace::pin();
+    for sql in table_statements(&qi_schema, tview_name, &columns_sql, storage, tiers)? {
+        crate::utils::spi::run_ddl(&sql).map_err(|e| TViewError::SpiError {
+            query: sql,
+            error: e.to_string(),
+        })?;
+    }
 
+    create_tview_indexes(tview_name, schema, schema_name, storage.data_gin_index)
+}
+
+/// The `CREATE TABLE` statements of a TVIEW's table: one, or for a tiered TVIEW
+/// the partitioned table and its `__hot` and `__cold` partitions.
+fn table_statements(
+    qi_schema: &str,
+    tview_name: &str,
+    columns_sql: &str,
+    storage: Storage,
+    tiers: Option<&super::Tiers>,
+) -> TViewResult<Vec<String>> {
+    let qi_tview = ident::quoted(tview_name);
     let unlogged_keyword = if storage.logged { "" } else { "UNLOGGED " };
     let with = storage.with_clause();
     let tablespace = super::tablespace_clause(storage.tablespace)?;
-    let create_table_sql = format!(
-        "CREATE {unlogged_keyword}TABLE {qi_schema}.{qi_tview} (\n    {columns_sql}\n){with}{tablespace}"
-    );
-
-    crate::utils::spi::run_ddl(&create_table_sql).map_err(|e| TViewError::SpiError {
-        query: create_table_sql,
-        error: e.to_string(),
-    })?;
-
-    create_tview_indexes(tview_name, schema, schema_name, storage.data_gin_index)
+    let Some(tiers) = tiers else {
+        return Ok(vec![format!(
+            "CREATE {unlogged_keyword}TABLE {qi_schema}.{qi_tview} (\n    {columns_sql}\n){with}{tablespace}"
+        )]);
+    };
+    // Storage parameters belong to the partitions: a partitioned table has no
+    // heap. Its tablespace is the hot partition's.
+    let mut statements = vec![format!(
+        "CREATE TABLE {qi_schema}.{qi_tview} (\n    {columns_sql}\n) PARTITION BY LIST ({}){}",
+        ident::quoted(super::TIER_COLUMN),
+        super::partitioned_clause(storage.tablespace)?
+    )];
+    for (tier, value, placed) in [
+        ("hot", 'h', tablespace),
+        (
+            "cold",
+            'c',
+            super::tablespace_clause(tiers.cold_tablespace)?,
+        ),
+    ] {
+        statements.push(format!(
+            "CREATE TABLE {qi_schema}.{} PARTITION OF {qi_schema}.{qi_tview} \
+             FOR VALUES IN ('{value}'){with}{placed}",
+            ident::quoted(&super::partition_name(tview_name, tier))
+        ));
+    }
+    Ok(statements)
 }
 
 /// Populate the materialized table with initial data from the backing view, and

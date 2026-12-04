@@ -71,7 +71,11 @@
         -- (refused, unbound, triggers_disabled, subscribed), each
         -- {sqlstate, since}: a read raises until a repair clears it. No error
         -- text: every role reads this table.
-        invalid JSONB NOT NULL DEFAULT '{}'
+        invalid JSONB NOT NULL DEFAULT '{}',
+        -- A tiered TVIEW (ADR 0318): {"settled": [{"path", "in"}, …]}, the
+        -- conditions that place a row in the cold partition; NULL for one plain
+        -- table. The partitions' tablespaces are read from pg_class.
+        tiers JSONB
     );
 
     COMMENT ON TABLE @extschema@.pg_tview_meta IS

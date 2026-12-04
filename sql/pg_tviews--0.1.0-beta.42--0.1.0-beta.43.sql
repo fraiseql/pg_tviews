@@ -23,6 +23,11 @@ AS 'MODULE_PATHNAME', 'pg_tviews_verify_wrapper';
 -- Why a TVIEW's rows cannot be vouched for: a read raises until it is repaired.
 ALTER TABLE @extschema@.pg_tview_meta ADD COLUMN invalid JSONB NOT NULL DEFAULT '{}';
 
+-- BEGIN tiers (ADR 0318, Decision 2): a revert of the tiers removes this block,
+-- the registry's options.tiers key and revision.rs's note, and keeps revision 16.
+ALTER TABLE @extschema@.pg_tview_meta ADD COLUMN tiers JSONB;
+-- END tiers
+
 CREATE OR REPLACE FUNCTION @extschema@.pg_tviews_catalog_revision()
 RETURNS integer
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -73,6 +78,15 @@ SELECT
             JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
             JOIN pg_catalog.pg_tablespace t ON t.oid = ic.reltablespace
             WHERE i.indrelid = c.oid AND i.indisprimary),
+        'tiers', CASE WHEN m.tiers IS NOT NULL THEN pg_catalog.jsonb_build_object(
+            'cold_tablespace', (
+                SELECT t.spcname::text
+                FROM pg_catalog.pg_inherits h
+                JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                JOIN pg_catalog.pg_tablespace t ON t.oid = p.reltablespace
+                WHERE h.inhparent = c.oid
+                  AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''c'')'),
+            'settled', m.tiers->'settled') END,
         'indexes', m.declared_indexes,
         'group_keys', m.group_keys,
         'uncascaded_policy', m.uncascaded_policy,

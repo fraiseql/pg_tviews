@@ -30,6 +30,10 @@ pub fn meta_table() -> String {
     format!("{}.pg_tview_meta", crate::utils::ext_schema())
 }
 
+/// The column `pg_tviews` writes a tiered TVIEW's row tier to (`h` hot, `c`
+/// cold, ADR 0318), part of its table's primary key with the identity.
+pub const TIER_COLUMN: &str = "tviews_tier";
+
 /// Represents a row in `pg_tview_meta` (your own catalog table).
 #[derive(Debug, Clone)]
 pub struct TviewMeta {
@@ -80,6 +84,9 @@ pub struct TviewMeta {
     pub collections: Vec<Rc<Collection>>,
     /// Whether `collections` was read.
     collections_read: bool,
+    /// A tiered TVIEW's stored tiers (`{"settled": […]}`, ADR 0318); `None` for
+    /// one plain table.
+    pub tiers: Option<serde_json::Value>,
 }
 
 /// The release that derived a TVIEW's plan.
@@ -208,7 +215,7 @@ pub(crate) fn meta_select(with_collections: bool) -> String {
          uncascaded_table_oids::oid[] AS uncascaded_table_oids, uncascaded_table_policies, \
          function_read_functions, function_read_tables::oid[] AS function_read_tables, \
          time_refresh IS NOT DISTINCT FROM 'external' AS time_refresh_external, \
-         time_dependent, needs_reregister, typename, frame_settings, \
+         time_dependent, needs_reregister, typename, frame_settings, tiers, \
          EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = table_oid \
           AND a.attname = 'id' AND a.attnum > 0 AND NOT a.attisdropped) AS has_public_id, \
          (SELECT CASE WHEN a.atttypid IN ('pg_catalog.int2'::pg_catalog.regtype, \
@@ -608,6 +615,7 @@ impl TviewMeta {
                     .as_ref(),
             ),
             time_dependent: row.named::<bool>("time_dependent")?.unwrap_or(false),
+            tiers: row.named::<pgrx::JsonB>("tiers")?.map(|j| j.0),
             plan_release: if row.named::<bool>("needs_reregister")?.unwrap_or(false) {
                 PlanRelease::Earlier
             } else {
@@ -679,6 +687,7 @@ impl Default for TviewMeta {
             public_id: None,
             collections: Vec::new(),
             collections_read: false,
+            tiers: None,
         }
     }
 }

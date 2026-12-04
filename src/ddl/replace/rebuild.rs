@@ -236,6 +236,7 @@ pub(super) fn rebuild(
             storage: declared.storage,
             declarations: Some(declared.declarations),
             typename: declared.typename.as_deref(),
+            tiers: declared.tiers.as_ref(),
             rebuilt_for: Some(owner),
         },
     )?;

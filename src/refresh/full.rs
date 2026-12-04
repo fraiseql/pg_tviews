@@ -165,8 +165,12 @@ impl Comparison {
             "SELECT a.attname::text FROM pg_catalog.pg_index i \
              JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
               AND a.attnum = ANY (i.indkey) \
-             WHERE i.indrelid = $1 AND i.indisprimary ORDER BY a.attnum",
-            &[crate::utils::spi::oid(meta.tview_oid)],
+             WHERE i.indrelid = $1 AND i.indisprimary \
+               AND NOT ($2 AND a.attname = 'tviews_tier') ORDER BY a.attnum",
+            &[
+                crate::utils::spi::oid(meta.tview_oid),
+                crate::utils::spi::boolean(meta.tiers.is_some()),
+            ],
         )?;
         let quoted = |columns: &[&String], prefix: &str| -> Vec<String> {
             columns

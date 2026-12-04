@@ -1,0 +1,141 @@
+-- A tiered TVIEW's table (ADR 0318, Decision 2 "The table"): partitioned by
+-- LIST (tviews_tier) into <table>__hot, in `tablespace`, and <table>__cold, in
+-- the tiers' cold_tablespace, keyed on (identity, tviews_tier), every index in
+-- index_tablespace. Readers read the parent; new rows are hot. Refused: a
+-- definition output named tviews_tier, tiers on an UNLOGGED TVIEW, a settled
+-- path the definition does not produce, no cold_tablespace. Writes to a tiered
+-- TVIEW's sources are refused until its write path exists.
+--
+--   psql -v ON_ERROR_STOP=1 -f test/sql/regress/operations/regress_tiers_shape.sql
+-- expect-output: tiers shape: PASS
+
+\set ON_ERROR_STOP on
+SET client_min_messages TO WARNING;
+\set VERBOSITY terse
+DROP EXTENSION IF EXISTS pg_tviews CASCADE;
+DROP EXTENSION IF EXISTS jsonb_delta CASCADE;
+DROP TABLE IF EXISTS tb_order CASCADE;
+DROP TABLESPACE IF EXISTS regress_tier_hot;
+DROP TABLESPACE IF EXISTS regress_tier_cold;
+DROP TABLESPACE IF EXISTS regress_tier_idx;
+SET allow_in_place_tablespaces = on;
+CREATE TABLESPACE regress_tier_hot LOCATION '';
+CREATE TABLESPACE regress_tier_cold LOCATION '';
+CREATE TABLESPACE regress_tier_idx LOCATION '';
+RESET allow_in_place_tablespaces;
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_order (pk_order int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(),
+                       status text NOT NULL, total int);
+INSERT INTO tb_order (pk_order, status, total) VALUES (1, 'open', 10), (2, 'closed', 20), (3, 'open', 30);
+
+CREATE FUNCTION expect(what text, got text, want text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+    IF got IS DISTINCT FROM want THEN
+        RAISE EXCEPTION 'FAIL: %: got %, want %', what, got, want;
+    END IF;
+    RETURN what || ': ok';
+END $$;
+CREATE FUNCTION refused(what text, stmt text, state text, pattern text) RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLSTATE <> state OR SQLERRM !~ pattern THEN
+            RAISE EXCEPTION 'FAIL: % failed with % %', what, SQLSTATE, SQLERRM;
+        END IF;
+        RETURN what || ': refused';
+    END;
+    RAISE EXCEPTION 'FAIL: % was accepted', what;
+END $$;
+-- Each relation of a TVIEW's tree: name, kind, tablespace.
+CREATE FUNCTION tree(tv regclass) RETURNS text LANGUAGE sql AS $$
+    SELECT string_agg(c.relname || ':' || c.relkind::text || ':' || COALESCE(t.spcname, '-'), ' ' ORDER BY c.relname)
+    FROM pg_class c LEFT JOIN pg_tablespace t ON t.oid = c.reltablespace
+    WHERE c.oid = tv OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = tv)
+       OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = tv
+                    OR indrelid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = tv)) $$;
+
+SELECT pg_tviews_create('tv_order', $d$ SELECT o.pk_order, o.id,
+    jsonb_build_object('status', o.status, 'total', o.total) AS data FROM tb_order o $d$,
+    '{"tablespace": "regress_tier_hot", "index_tablespace": "regress_tier_idx",
+      "tiers": {"cold_tablespace": "regress_tier_cold",
+                "settled": [{"path": "status", "in": ["closed", "cancelled"]}]}}');
+SELECT expect('tree', tree('tv_order'),
+    'idx_tv_order_id:I:regress_tier_idx tv_order:p:regress_tier_hot tv_order__cold:r:regress_tier_cold '
+    || 'tv_order__cold_id_idx:i:regress_tier_idx tv_order__cold_pkey:i:regress_tier_idx '
+    || 'tv_order__hot:r:regress_tier_hot tv_order__hot_id_idx:i:regress_tier_idx '
+    || 'tv_order__hot_pkey:i:regress_tier_idx tv_order_pkey:I:regress_tier_idx');
+SELECT expect('primary key', (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_index i
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+    WHERE i.indrelid = 'tv_order'::regclass AND i.indisprimary), 'pk_order,tviews_tier');
+SELECT expect('rows, all hot', (SELECT string_agg(pk_order || ':' || tableoid::regclass, ' ' ORDER BY pk_order)
+    FROM tv_order), '1:tv_order__hot 2:tv_order__hot 3:tv_order__hot');
+SELECT expect('registry', (SELECT options->'tiers' FROM tviews.registry WHERE entity = 'order')::text,
+    '{"settled": [{"in": ["closed", "cancelled"], "path": "status"}], "cold_tablespace": "regress_tier_cold"}');
+SELECT expect('readers read the parent', (SELECT data->>'total' FROM tv_order WHERE pk_order = 3), '30');
+-- Every TVIEW-level fact holds of the parent.
+SELECT expect('fresh', (SELECT count(*)::text FROM tviews.pg_tviews_verify('order')), '0');
+
+-- In the database's default, which a partitioned relation may not name: the
+-- session's default_tablespace does not place it either.
+SET default_tablespace = regress_tier_idx;
+SELECT pg_tviews_create('tv_plain_tiers', $d$ SELECT o.pk_order AS pk_plain_tiers, o.id,
+    jsonb_build_object('status', o.status) AS data FROM tb_order o $d$,
+    '{"tiers": {"cold_tablespace": "pg_default", "settled": [{"path": "status", "in": ["closed"]}]}}');
+RESET default_tablespace;
+SELECT expect('default tree', tree('tv_plain_tiers'),
+    'idx_tv_plain_tiers_id:I:- tv_plain_tiers:p:- tv_plain_tiers__cold:r:- tv_plain_tiers__cold_id_idx:i:- '
+    || 'tv_plain_tiers__cold_pkey:i:- tv_plain_tiers__hot:r:- tv_plain_tiers__hot_id_idx:i:- '
+    || 'tv_plain_tiers__hot_pkey:i:- tv_plain_tiers_pkey:I:-');
+SELECT expect('default registry', (SELECT options->'tiers'->>'cold_tablespace' IS NULL
+    AND options->'tablespace' = 'null' FROM tviews.registry WHERE entity = 'plain_tiers')::text, 'true');
+SELECT pg_tviews_drop('plain_tiers');
+
+-- Refusals.
+SELECT refused('tviews_tier as an output', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, ''h''::"char" AS tviews_tier, jsonb_build_object() AS data FROM tb_order',
+    '{"tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "s", "in": ["x"]}]}}')$s$,
+    '0A000', 'tviews_tier');
+SELECT refused('UNLOGGED', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
+    '{"logged": false, "tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "status", "in": ["x"]}]}}')$s$,
+    '22023', 'logged');
+SELECT refused('unknown settled path', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
+    '{"tiers": {"cold_tablespace": "regress_tier_cold", "settled": [{"path": "state", "in": ["x"]}]}}')$s$,
+    '22023', '"state"');
+SELECT refused('no cold tablespace', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
+    '{"tiers": {"settled": [{"path": "status", "in": ["x"]}]}}')$s$,
+    '22023', 'cold_tablespace');
+SELECT refused('no settled condition', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
+    '{"tiers": {"cold_tablespace": "regress_tier_cold", "settled": []}}')$s$,
+    '22023', 'settled');
+SELECT refused('unknown cold tablespace', $s$SELECT pg_tviews_create('tv_t2',
+    'SELECT pk_order AS pk_t2, id, jsonb_build_object(''status'', status) AS data FROM tb_order',
+    '{"tiers": {"cold_tablespace": "regress_nope", "settled": [{"path": "status", "in": ["x"]}]}}')$s$,
+    '42704', 'regress_nope');
+
+-- Not yet maintained: a write to a source is refused, not left stale. At top
+-- level: inside a function the flush waits for the function to return.
+\set ON_ERROR_STOP off
+UPDATE tb_order SET total = 11 WHERE pk_order = 1;
+\set ON_ERROR_STOP on
+SELECT expect('a write to a source', :'LAST_ERROR_SQLSTATE' || ' ' || (:'LAST_ERROR_MESSAGE' ~ 'tiered')::text,
+    '0A000 true');
+SELECT expect('unchanged', (SELECT data->>'total' FROM tv_order WHERE pk_order = 1), '10');
+
+-- pg_tviews_drop removes the whole tree.
+SELECT pg_tviews_drop('order');
+SELECT expect('dropped', (SELECT count(*)::text FROM pg_class WHERE relname LIKE 'tv_order%'), '0');
+
+DROP EXTENSION pg_tviews CASCADE;
+DROP TABLE tb_order;
+DROP TABLESPACE regress_tier_hot;
+DROP TABLESPACE regress_tier_cold;
+DROP TABLESPACE regress_tier_idx;
+SELECT 'tiers shape: PASS';

@@ -110,6 +110,15 @@ SELECT
             JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
             JOIN pg_catalog.pg_tablespace t ON t.oid = ic.reltablespace
             WHERE i.indrelid = c.oid AND i.indisprimary),
+        'tiers', CASE WHEN m.tiers IS NOT NULL THEN pg_catalog.jsonb_build_object(
+            'cold_tablespace', (
+                SELECT t.spcname::text
+                FROM pg_catalog.pg_inherits h
+                JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                JOIN pg_catalog.pg_tablespace t ON t.oid = p.reltablespace
+                WHERE h.inhparent = c.oid
+                  AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''c'')'),
+            'settled', m.tiers->'settled') END,
         'indexes', m.declared_indexes,
         'group_keys', m.group_keys,
         'uncascaded_policy', m.uncascaded_policy,

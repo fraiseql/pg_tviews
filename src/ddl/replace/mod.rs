@@ -102,6 +102,7 @@ pub(crate) fn create_or_replace(
         declarations: Declarations::of(&meta),
         typename: crate::catalog::row::typename(&entity)?,
         indexes: create::present_json_indexes(&entity, meta.tview_oid)?,
+        tiers: create::current_tiers(&entity, meta.tview_oid)?,
     };
     // Options other than the definition's own (storage, declarations, type name,
     // indexes) change in place.
@@ -302,6 +303,7 @@ fn create_new(entity: &str, schema: &str, query: &str, declared: &Declared) -> T
             storage: declared.storage,
             declarations: Some(declared.declarations.clone()),
             typename: declared.typename.as_deref(),
+            tiers: declared.tiers.as_ref(),
             rebuilt_for: None,
         },
     )?;
@@ -347,8 +349,12 @@ fn same_table_key(table: pg_sys::Oid, key: Option<&str>) -> TViewResult<bool> {
         "SELECT a.attname::text FROM pg_catalog.pg_index i \
          JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
           AND a.attnum = ANY (i.indkey) \
-         WHERE i.indrelid = $1 AND i.indisprimary",
-        &[crate::utils::spi::oid(table)],
+         WHERE i.indrelid = $1 AND i.indisprimary \
+           AND NOT ($2 AND a.attname = 'tviews_tier')",
+        &[
+            crate::utils::spi::oid(table),
+            crate::utils::spi::boolean(crate::catalog::queries::is_tiered_table(table)?),
+        ],
     )?;
     Ok(key.is_some_and(|key| current == [key]))
 }

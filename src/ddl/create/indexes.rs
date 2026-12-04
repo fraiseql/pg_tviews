@@ -152,11 +152,21 @@ impl ManagedIndex {
             ],
         )?
         .unwrap_or(pg_sys::InvalidOid);
+        // A partitioned table's index in the database's default takes no clause.
+        // SAFETY: a syscache lookup by OID.
+        let partitioned = unsafe { pg_sys::get_rel_relkind(table) }
+            == pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed();
+        let placed = super::index_tablespace_of(table)?;
         let ddl = format!(
             "{}{}",
             self.ddl(schema_name, tview_name),
-            super::tablespace_clause(super::index_tablespace_of(table)?)?
+            if partitioned {
+                super::partitioned_clause(placed)?
+            } else {
+                super::tablespace_clause(placed)?
+            }
         );
+        let _placed = crate::owner::DefaultTablespace::pin();
         crate::utils::spi::run_ddl(&ddl).map_err(|e| TViewError::SpiError {
             query: ddl.clone(),
             error: e.to_string(),
