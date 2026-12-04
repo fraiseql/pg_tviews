@@ -41,11 +41,45 @@ keep their tables; `tviews.registry.options` reports what they have.
 
 ## Per-TVIEW overrides
 
+The examples on this page run in order in a fresh database, on these tables and
+TVIEWs (`tv_post` made the old way, with a GIN index on `data`):
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    email   text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    title   text NOT NULL
+);
+CREATE TABLE tb_event_log (
+    pk_event_log bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id           uuid NOT NULL DEFAULT gen_random_uuid(),
+    kind         text NOT NULL
+);
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'email', email) AS data
+    FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT pk_post, id, jsonb_build_object('id', id, 'title', title) AS data
+    FROM tb_post
+$$, '{"fillfactor": 100, "data_gin_index": true}');
+```
+
 Declare a different value as an option of the TVIEW:
 
 ```sql
-SELECT pg_tviews_create('tv_event_log', $$ … $$,
-    '{"fillfactor": 100, "data_gin_index": true}');
+SELECT tviews.pg_tviews_create('tv_event_log', $$
+    SELECT pk_event_log, id, jsonb_build_object('id', id, 'kind', kind) AS data
+    FROM tb_event_log
+$$, '{"fillfactor": 100, "data_gin_index": true}');
 -- fillfactor 100: append-mostly, rows are rarely refreshed
 -- data_gin_index: top-level containment queries needed
 ```

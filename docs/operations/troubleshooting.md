@@ -2,7 +2,40 @@
 
 Common issues and solutions for pg_tviews deployment and operation. The extension's
 objects live in schema `tviews`; examples use the `tb_user` / `tb_post` tables with
-TVIEWs `tv_user` and `tv_post`.
+TVIEWs `tv_user` and `tv_post`. The examples run after this setup, which leaves
+`tv_post` to the first example that creates it:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+CREATE TABLE tb_comment (
+    pk_comment bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id         uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_post    bigint NOT NULL REFERENCES tb_post,
+    body       text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (2, 'Hi');
+
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+
+CREATE ROLE ts_doc_app;   -- the application role of the examples
+```
 
 ## Quick Diagnosis
 
@@ -68,8 +101,8 @@ extension control file`)
 SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user;
 
 -- As the extension owner or a superuser
-GRANT USAGE ON SCHEMA tviews TO app_user;
-GRANT SELECT ON tviews.registry TO app_user;
+GRANT USAGE ON SCHEMA tviews TO ts_doc_app;
+GRANT SELECT ON tviews.registry TO ts_doc_app;
 ```
 
 Create TVIEWs as the role that should own them: refreshes run as the TVIEW owner.
@@ -108,7 +141,7 @@ $$);
 **Error** (SQLSTATE 42P07): `TVIEW tv_post already exists`, with the hint
 `pg_tviews_create_or_replace() changes an existing TVIEW.`
 
-```sql
+```sql fragment
 SELECT tviews.pg_tviews_create_or_replace('tv_post', $$ ... $$);
 ```
 
@@ -162,7 +195,7 @@ Circular dependencies between TVIEWs are rejected at create time. Replace one
 direction with a computed field read from the base table:
 
 ```sql
-SELECT tviews.pg_tviews_create('tv_post', $$
+SELECT tviews.pg_tviews_create_or_replace('tv_post', $$
     SELECT p.pk_post, p.id,
            jsonb_build_object(
                'title', p.title,
@@ -189,9 +222,9 @@ keys than `pg_tviews.max_queue_size`. See
 1. **Compare the TVIEW with its view**:
    ```sql
    SELECT count(*) AS rows_differing FROM (
-       (SELECT pk_post, data FROM public.tv_post EXCEPT SELECT pk_post, data FROM public.v_post)
+       (SELECT pk_post, data FROM public.tv_post EXCEPT SELECT pk_post, data FROM tviews.public__tv_post)
        UNION ALL
-       (SELECT pk_post, data FROM public.v_post EXCEPT SELECT pk_post, data FROM public.tv_post)
+       (SELECT pk_post, data FROM tviews.public__tv_post EXCEPT SELECT pk_post, data FROM public.tv_post)
    ) d;
    ```
 2. **Check the triggers** (named `trg_tview_*` on each base table):
@@ -205,7 +238,7 @@ keys than `pg_tviews.max_queue_size`. See
    ```sql
    SELECT name, cascade_kinds, uncascaded_tables, needs_reregister
    FROM tviews.registry WHERE entity = 'post';
-   SELECT tviews.pg_tviews_show_mapping_query('tv_post', 'tb_user'::regclass);
+   SELECT tviews.pg_tviews_show_mapping_query('tv_post', 'tb_post'::regclass);
    ```
 4. **Check that refresh is not suspended** in the writing transaction:
    ```sql
@@ -241,7 +274,7 @@ SELECT * FROM tviews.pg_tviews_profile('post');
 SELECT * FROM tviews.pg_tviews_ensure_propagation_indexes('post', dry_run => true);
 
 -- Plan of one key's refresh
-EXPLAIN ANALYZE SELECT * FROM public.v_post WHERE pk_post = 1;
+EXPLAIN ANALYZE SELECT * FROM tviews.public__tv_post WHERE pk_post = 1;
 
 -- Refresh work per TVIEW, from any session
 SELECT * FROM tviews.stats WHERE entity = 'post';
@@ -324,7 +357,9 @@ no per-session settings to reset.
 ```sql
 -- This session: pg_tviews' internal diagnostics (DEBUG1 messages)
 SET client_min_messages = debug1;
+```
 
+```sql fragment
 -- Server: log statements slower than 1 s (refreshes run inside them)
 ALTER SYSTEM SET log_min_duration_statement = 1000;
 SELECT pg_reload_conf();
@@ -377,6 +412,13 @@ When reporting issues, include:
    ```
 
 - **GitHub Issues**: [github.com/fraiseql/pg_tviews/issues](https://github.com/fraiseql/pg_tviews/issues)
+
+The examples' role outlives their database; remove it:
+
+```sql
+DROP OWNED BY ts_doc_app;
+DROP ROLE ts_doc_app;
+```
 
 ## See Also
 

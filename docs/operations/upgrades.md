@@ -17,8 +17,9 @@ PGDATABASE=your_database docs/operations/upgrade/scripts/pre-upgrade-checks.sh
 # 4. Rehearse on a copy of production
 ```
 
-Versions by hand:
+Versions by hand, in a database with the extension:
 ```sql
+CREATE EXTENSION IF NOT EXISTS pg_tviews CASCADE;
 SELECT extversion FROM pg_extension WHERE extname = 'pg_tviews';  -- catalog in this database
 SELECT tviews.pg_tviews_version();                                -- library loaded by the server
 ```

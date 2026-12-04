@@ -14,6 +14,7 @@ says how. The decisions behind it are in `docs/adr/`; the SQL surface is in
 | Backing view `tviews.<schema>__tv_<entity>` | The definition, as a view. Every refresh reads it. Owned like its table, `SELECT` granted as on its table ([ADR 0136, #181 amendment](docs/adr/0136-tool-facing-surface.md)). |
 | `tviews.pg_tview_meta` | One row per TVIEW: entity, OIDs, definition, identity, policies and declarations, and the propagation plan (`plan`). Internal: tools read `tviews.registry` instead. |
 | Triggers on base tables | Installed per TVIEW from its plan (below). |
+| `tv_<entity>__hot`, `tv_<entity>__cold` | The two partitions of a tiered TVIEW (option `tiers`), its table then partitioned by `LIST (tviews_tier)` ([below](#tiered-tviews)). |
 
 The extension lives in schema `tviews` and its version is the crate version, with one
 upgrade script per release ([ADR 0136](docs/adr/0136-tool-facing-surface.md),
@@ -88,7 +89,7 @@ kind asks for. Every trigger function takes the TVIEW's entity as its argument.
   triggers onto partitions). It reads the key off the old and the new row by attribute
   number, captures a direct patch when every changed column is in the plan's direct
   map and the key is unchanged, and enqueues. No SPI per row.
-- **Delta triggers** (`src/delta.rs`, one statement trigger per event with transition
+- **Delta triggers** (`src/delta/`, one statement trigger per event with transition
   tables): for `mapped`, `all_keys` and `tview` tables. The handler runs the table's
   mapping query (prepared once per backend) over the changed rows, as the TVIEW's
   owner, and enqueues the keys; for an UPDATE it captures the fan-out patch instead
@@ -132,8 +133,8 @@ flush nor the triggers its writes fire left work. For each entity
 1. a whole-TVIEW key rebuilds it from its view;
 2. keys carrying a usable direct patch are written straight into `tv_<entity>`
    (`src/refresh/direct.rs`); a row not yet materialised is recomputed;
-3. other keys are recomputed from the backing view (`src/refresh/row.rs`,
-   `bulk.rs`): an upsert by identity that skips unchanged rows and deletes rows the view
+3. other keys are recomputed from the backing view (`src/refresh/recompute.rs`,
+   `src/refresh/mod.rs`): an upsert by identity that skips unchanged rows and deletes rows the view
    no longer produces;
 4. fan-out patches write a parent's changed columns into every child row in one
    `UPDATE`;
@@ -143,6 +144,30 @@ flush nor the triggers its writes fire left work. For each entity
 
 A flush that fails fails the write. `pg_tviews.max_propagation_depth` bounds the
 passes.
+
+### Tiered TVIEWs
+
+A TVIEW with option `tiers` ([ADR 0318](docs/adr/0318-storage-tiers.md)) is a table
+partitioned by `LIST (tviews_tier)`: `__hot` on its `tablespace`, `__cold` on
+`cold_tablespace`, primary key `(<identity>, tviews_tier)`. Each engine above places rows
+(`src/refresh/tiers.rs`): the recompute's upsert writes each row into the tier its
+document gives and deletes, in the same statement, the cold copy of a row it promotes;
+the patches update rows where they are and then promote the ones no longer settled; the
+create fill and a rebuild place by document. Two rules hold every write together:
+
+- **No `UPDATE` changes `tviews_tier`.** A row changes partition by `DELETE` + `INSERT`
+  under its row lock and key lock (`scripts/check-tier-update.sh`). A writer waiting on a
+  row that moved finds it gone: the recompute re-reads the missing key, the entity patch
+  hands such rows to the recompute, and the fan-out patch runs again until it writes
+  nothing.
+- **Content writes name the parent**, where a reader TVIEW's statement triggers are; only
+  `pg_tviews_move_settled` names the partitions, since a move changes no content
+  (`scripts/check-tier-writes-name-parent.sh`).
+
+One row per identity is kept by the key locks (every statement that creates a row of a
+key holds its lock), checked in test builds by an oracle trigger and in production by
+`pg_tviews_check_health()`. The partitions are pg_tviews' own: `src/hooks/tiers.rs`
+refuses DDL on them.
 
 ## Owner execution and render settings
 
@@ -206,7 +231,7 @@ them once recovery ends (`src/rebuild_worker.rs`).
 | `src/catalog/` | `TviewMeta`, `TviewPlan`, catalog reads |
 | `src/ddl/`, `src/hooks/` | Create, replace, drop, rename; utility hook |
 | `src/dependency/` | Base-table discovery, trigger installation |
-| `src/trigger.rs`, `src/delta.rs` | Row and statement triggers |
+| `src/trigger.rs`, `src/delta/` | Row and statement triggers |
 | `src/queue/` | Transaction-local pending work |
 | `src/flush/`, `src/propagate.rs`, `src/executor.rs` | Flush engine, parents, statement nesting |
 | `src/refresh/` | Recompute, bulk, direct patch |

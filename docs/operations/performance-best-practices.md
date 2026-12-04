@@ -2,6 +2,47 @@
 
 This guide provides proven strategies for optimal pg_tviews performance.
 
+The runnable examples share one setup, with `tviews` on the `search_path`; a block
+comparing a good and a bad form, or naming tables the setup lacks, is an illustration:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+SET search_path = "$user", public, tviews;
+
+CREATE TABLE tb_user (
+    pk_user    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id         uuid NOT NULL DEFAULT gen_random_uuid(),
+    name       text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id         uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user    bigint NOT NULL REFERENCES tb_user,
+    title      text NOT NULL,
+    content    text,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON tb_post (fk_user);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title, content)
+SELECT 1 + i % 2, 'Post ' || i, repeat('text ', 100) FROM generate_series(1, 2000) AS i;
+
+CREATE TABLE tv_post AS
+SELECT
+    tb_post.pk_post,
+    tb_post.id,
+    tb_post.fk_user,
+    jsonb_build_object(
+        'id', tb_post.id,
+        'title', tb_post.title,
+        'excerpt', LEFT(tb_post.content, 200),
+        'author_id', tb_user.id
+    ) as data
+FROM tb_post
+JOIN tb_user ON tb_post.fk_user = tb_user.pk_user;
+```
+
 ---
 
 ## Table of Contents
@@ -19,7 +60,7 @@ This guide provides proven strategies for optimal pg_tviews performance.
 
 ### ✅ DO: Keep JSONB Documents Lean
 
-```sql
+```sql fragment
 -- ✅ GOOD: Minimal JSONB (< 1 MB per row)
 CREATE TABLE tv_post AS
 SELECT
@@ -55,7 +96,7 @@ FROM tb_post;
 
 ### ✅ DO: Limit Cascade Depth
 
-```sql
+```sql fragment
 -- ✅ GOOD: Shallow hierarchy (2-3 levels)
 tb_user -> tv_user -> tv_post -> tv_comment
 
@@ -69,7 +110,7 @@ tb_user -> tv_user -> tv_post -> tv_comment -> tv_reply -> tv_notification -> tv
 
 ### ✅ DO: Use INTEGER Foreign Keys
 
-```sql
+```sql fragment
 -- ✅ GOOD: Trinity pattern (integer FKs)
 CREATE TABLE tb_post (
     pk_post BIGSERIAL PRIMARY KEY,
@@ -122,7 +163,7 @@ full rebuild of a TVIEW costs a fixed amount (about 1 s per 200 000 rows of ~1 K
 roughly 15% of a TVIEW's rows, rebuilding once is faster
 ([ADR 0077](../adr/0077-refresh-strategy-selection.md)):
 
-```sql
+```sql fragment
 BEGIN;
 SELECT pg_tviews_suspend_triggers();   -- this transaction only
 UPDATE tb_post SET … ;                 -- the bulk change, recorded, not refreshed
@@ -139,16 +180,19 @@ no reader waits, but it reads the whole view and compares every row.
 
 ### ✅ DO: Index All Foreign Keys
 
+pg_tviews indexes every `fk_*` column of a TVIEW with its `pk_<entity>` when it creates
+the TVIEW. Check that every column the propagation plan looks rows up by is still
+covered, and create what is missing:
+
 ```sql
 -- Trinity pattern: All fk_* columns should be indexed
-CREATE INDEX idx_tv_post_fk_user ON tv_post(fk_user);
-CREATE INDEX idx_tv_comment_fk_post ON tv_comment(fk_post);
-CREATE INDEX idx_tv_notification_fk_user ON tv_notification(fk_user);
+SELECT * FROM pg_tviews_ensure_propagation_indexes('post', dry_run => true);  -- what is missing
+SELECT * FROM pg_tviews_ensure_propagation_indexes('post');                   -- create it
 ```
 
 **Impact**: 10-100× faster cascade updates
 
-**When**: Always, for every TVIEW with dependencies
+**When**: After dropping or replacing indexes on a TVIEW with dependencies
 
 ### ✅ DO: Index UUID Columns for API Queries
 
@@ -180,7 +224,7 @@ CREATE INDEX idx_tv_post_status ON tv_post USING GIN((data -> 'status'));
 
 ### ❌ DON'T: Over-Index Small Tables
 
-```sql
+```sql fragment
 -- ❌ BAD: path indexes on a 1000-row table, over the ones pg_tviews creates
 CREATE INDEX tv_tag_name ON tv_tag((data->>'name'));
 CREATE INDEX tv_tag_created ON tv_tag((data->>'created_at'));
@@ -199,7 +243,7 @@ CREATE INDEX tv_tag_created ON tv_tag((data->>'created_at'));
 
 ### ✅ DO: Query by Primary Key (INTEGER)
 
-```sql
+```sql fragment
 -- ✅ FAST: Query by pk_* (integer, indexed)
 SELECT * FROM tv_post WHERE pk_post = 123;
 
@@ -280,7 +324,7 @@ UPDATE tb_post SET title = tb_post.title || ' [updated]';  -- Huge cascade!
 
 ### ✅ DO: Suspend Refreshes for Bulk Loading
 
-```sql
+```sql fragment
 -- For initial data load only
 BEGIN;
 
@@ -326,10 +370,12 @@ WHERE pk_post = 123
 
 ### ✅ DO: Configure work_mem Appropriately
 
-```sql
+```sql fragment
 -- For typical workloads
 ALTER SYSTEM SET work_mem = '64MB';  -- Per operation
+```
 
+```sql
 -- For large cascades (session-level)
 SET work_mem = '256MB';
 UPDATE tb_user SET name = 'Updated';  -- Large cascade
@@ -344,21 +390,20 @@ RESET work_mem;
 ### ✅ DO: Monitor Memory Usage
 
 ```sql
--- Check current memory usage
-SELECT
-    pg_stat_activity.pid,
-    pg_stat_activity.usename,
-    pg_stat_activity.query,
-    pg_size_pretty(SUM(pg_backend_memory_contexts.total_bytes)) as memory
+-- Memory used by the current session (pg_backend_memory_contexts shows only its own)
+SELECT pg_size_pretty(SUM(total_bytes)) as memory
+FROM pg_backend_memory_contexts;
+
+-- Another backend: write its memory contexts to the server log (superuser)
+SELECT pg_log_backend_memory_contexts(pg_stat_activity.pid)
 FROM pg_stat_activity
-JOIN LATERAL pg_backend_memory_contexts ON true
 WHERE pg_stat_activity.state = 'active'
-GROUP BY pg_stat_activity.pid, pg_stat_activity.usename, pg_stat_activity.query;
+  AND pg_stat_activity.pid <> pg_backend_pid();
 ```
 
 ### ❌ DON'T: Store Large BLOBs in JSONB
 
-```sql
+```sql fragment
 -- ❌ BAD: Base64-encoded image in JSONB
 jsonb_build_object(
     'image', encode(tb_post.image_data, 'base64')  -- Multi-MB string!
@@ -388,7 +433,7 @@ DECLARE
     tv_table TEXT;
 BEGIN
     FOR tv_table IN
-        SELECT 'tv_' || entity FROM pg_tview_meta
+        SELECT format('%I.%I', schema, name) FROM tviews.registry
     LOOP
         EXECUTE 'ANALYZE ' || tv_table;
     END LOOP;
@@ -405,14 +450,14 @@ END $$;
 -- Find unused indexes
 SELECT
     pg_stat_user_indexes.schemaname,
-    pg_stat_user_indexes.tablename,
-    pg_stat_user_indexes.indexname,
+    pg_stat_user_indexes.relname,
+    pg_stat_user_indexes.indexrelname,
     pg_size_pretty(pg_relation_size(pg_stat_user_indexes.indexrelid)) as size,
     pg_stat_user_indexes.idx_scan
 FROM pg_stat_user_indexes
-WHERE pg_stat_user_indexes.tablename LIKE 'tv_%'
+WHERE pg_stat_user_indexes.relname LIKE 'tv_%'
   AND pg_stat_user_indexes.idx_scan = 0
-  AND pg_stat_user_indexes.indexname NOT LIKE '%_pkey'
+  AND pg_stat_user_indexes.indexrelname NOT LIKE '%_pkey'
 ORDER BY pg_relation_size(pg_stat_user_indexes.indexrelid) DESC;
 
 -- Drop unused indexes (saves space + update overhead)
@@ -480,9 +525,9 @@ VACUUM ANALYZE tv_post;
 
 ## Anti-Patterns to Avoid
 
-### ❌ Don't: Create TVIEWs on TVIEWs
+### ❌ Don't: Read another TVIEW only to copy its fields
 
-```sql
+```sql fragment
 -- ❌ BAD: TVIEW depends on another TVIEW
 CREATE TABLE tv_post_summary AS
 SELECT
@@ -506,11 +551,14 @@ SELECT
 FROM tb_post;
 ```
 
-**Why**: Creates unnecessary cascade chains and coupling.
+**Why**: A summary that only copies fields of one table adds a cascade step (a write
+refreshes `tv_post`, then `tv_post_summary`) for nothing. Reading another TVIEW is
+supported and is the way to compose documents: embed its `data` when the summary needs the
+other TVIEW's document, as `tv_post` embeds its author's.
 
 ### ❌ Don't: Use SELECT * in TVIEW Definition
 
-```sql
+```sql fragment
 -- ❌ BAD: SELECT *
 CREATE TABLE tv_post AS
 SELECT
@@ -534,7 +582,7 @@ FROM tb_post;
 
 ### ❌ Don't: Mix Business Logic in TVIEWs
 
-```sql
+```sql fragment
 -- ❌ BAD: Complex business logic
 CREATE TABLE tv_order AS
 SELECT

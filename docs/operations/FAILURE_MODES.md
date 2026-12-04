@@ -3,7 +3,37 @@
 pg_tviews refreshes TVIEW rows inside the transaction that writes the base tables
 (at the end of each statement and on COMMIT). Most failures therefore follow ordinary
 transaction rules: if anything fails, the base-table writes and the TVIEW writes roll
-back together. Examples use the entity `user` (`tb_user`, `v_user`, `tv_user`).
+back together. Examples use the entity `user` (`tb_user`, `tv_user`) and a `tv_post`
+that embeds it; the examples run after this setup:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (2, 'Hi');
+
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+```
 
 ## Database Failures
 

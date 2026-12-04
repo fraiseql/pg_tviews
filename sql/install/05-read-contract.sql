@@ -1,4 +1,4 @@
--- The read contract for tools (ADR 0136 Decision 4; version 2, ADR 0211). Plain SQL over
+-- The read contract for tools (ADR 0136 Decision 4; version 3, ADR 0211). Plain SQL over
 -- the internal tables and the system catalogs, calling no function of the library,
 -- so it can be read without the library, with a mismatched one, and on a standby.
 -- contract_version() covers the view's columns, the `options` keys and the

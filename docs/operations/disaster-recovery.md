@@ -62,25 +62,47 @@ echo "Backup completed: $BACKUP_DIR/tview_metadata_$TIMESTAMP.sql.gz"
 
 ## Recovery Scenarios
 
+The SQL below runs in order in a fresh database, on one TVIEW:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    title   text NOT NULL
+);
+INSERT INTO tb_post (title) VALUES ('Hello'), ('Again');
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT pk_post, id, jsonb_build_object('id', id, 'title', title) AS data
+    FROM tb_post
+$$);
+```
+
 ### Scenario 1: Corrupted TVIEW Data
 
 **Problem**: tv_* table data is inconsistent with base tables
 
 **Symptoms**:
 - Queries return stale or incorrect data
-- Health check shows "ERROR" status for metadata consistency
+- Health check shows "ERROR" status for `freshness`
 
 **Recovery**:
 
 ```sql
+-- List the rows that differ from the definition, then refill the TVIEW
+SELECT * FROM tviews.pg_tviews_verify('post');
+SELECT tviews.pg_tviews_refresh('post');
+
 -- Option A: Drop and recreate single TVIEW
-DROP TABLE tv_your_entity CASCADE;
-CREATE TABLE tv_your_entity AS
+DROP TABLE tv_post CASCADE;
+CREATE TABLE tv_post AS
 SELECT
-    tb_your_entity.pk_your_entity,
-    tb_your_entity.id,
-    jsonb_build_object('id', tb_your_entity.id, 'field', tb_your_entity.field) as data
-FROM tb_your_entity;
+    tb_post.pk_post,
+    tb_post.id,
+    jsonb_build_object('id', tb_post.id, 'title', tb_post.title) as data
+FROM tb_post;
 
 -- Option B: Full system rebuild (for multiple corrupted TVIEWs)
 -- See "Complete System Reset" below
@@ -97,12 +119,14 @@ FROM tb_your_entity;
 
 **Recovery**:
 
-```sql
--- Restore from backup
+```bash
+# Restore from backup
 psql -d your_db < tview_metadata_backup.sql
+```
 
+```sql
 -- Verify restoration
-SELECT COUNT(*) FROM pg_tview_meta;
+SELECT COUNT(*) FROM tviews.pg_tview_meta;
 
 -- Re-install triggers (they may be missing)
 SELECT * FROM tviews.pg_tviews_reregister_all();
@@ -213,25 +237,19 @@ FROM pg_stat_activity
 WHERE datname = current_database()
   AND pid != pg_backend_pid();
 
--- 2. Drop all TVIEWs
-DO $$
-DECLARE
-    rec record;
-BEGIN
-    FOR rec IN SELECT entity FROM pg_tview_meta LOOP
-        EXECUTE 'DROP TABLE tv_' || rec.entity || ' CASCADE';
-    END LOOP;
-END $$;
+-- 2. Drop all TVIEWs (this empties tviews.pg_tview_meta)
+SELECT tviews.pg_tviews_drop(format('%I.%I', schema, name), if_exists => true,
+                             cascade => true)
+FROM tviews.registry;
 
--- 3. Clean metadata
-TRUNCATE pg_tview_meta;
-TRUNCATE pg_tview_audit_log;
+-- 3. Clean the audit trail
+TRUNCATE tviews.pg_tview_audit_log;
 
 -- 4. Recreate TVIEWs from application scripts
 -- (Run your TVIEW creation scripts)
 
 -- 5. Verify system health
-SELECT * FROM pg_tviews_check_health();
+SELECT * FROM tviews.pg_tviews_check_health();
 ```
 
 ### Force TVIEW Recreation
@@ -357,7 +375,7 @@ fi
 - **Performance monitoring**: Continuous
 
 ### Configuration
-```sql
+```sql fragment
 -- Enable WAL archiving for PITR
 ALTER SYSTEM SET wal_level = 'replica';
 ALTER SYSTEM SET archive_mode = 'on';

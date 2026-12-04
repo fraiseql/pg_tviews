@@ -7,8 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+Definitions and statements accepted until beta.42 that left a TVIEW stale are now refused
+(details under Fixed). Pre-1.0, nothing is deprecated first; each refusal names its way out:
+
+| Now refused | SQLSTATE | Way out |
+|---|---|---|
+| A definition reading a partition directly; attaching a table a TVIEW reads as a partition | `0A000` | read the root with a condition on the partition key |
+| A join by columns no unique key covers | `0A000` | a unique index on them, `jsonb_agg` in a subquery, or `DISTINCT ON … ORDER BY` |
+| Order-dependent frames and aggregates (`ROWS` frames not unbounded both ways, `any_value`, float statistics) without an `ORDER BY` determining every row | `0A000` | an `ORDER BY` that determines every row, or a `RANGE`/`GROUPS` frame |
+| `current_setting()` in a row-deciding key | `0A000` | keep every row, and filter where `tv_*` is read (a `WHERE`, or a row security policy on `tv_*`) |
+| A literal key repeated in `jsonb_build_object` | `0A000` | name each key once |
+| A LOGGED TVIEW reading an UNLOGGED relation, and `SET UNLOGGED` of a table one reads | `0A000` | make both LOGGED, or the TVIEW `"logged": false` |
+| Writes and maintenance under `session_replication_role = replica` | `55000` | `pg_tviews_suspend_triggers()` before the load and `pg_tviews_resume_triggers()` after; maintenance with `origin` |
+| `ENABLE REPLICA`/`ALWAYS` and `DROP TRIGGER` of pg_tviews' triggers | `0A000` | none: pg_tviews alone installs, switches and removes them (suspend refresh for a bulk load) |
+| Subscribing a table a TVIEW reads (`ALTER SUBSCRIPTION`) | `0A000` | take the table out of the publication, or drop the TVIEW first |
+| Reads of a TVIEW whose writes were missed (triggers disabled, subscription, data-only restore with `--disable-triggers`) | `55000` | `pg_tviews_refresh` or `pg_tviews_reregister`, as the error names |
+| `DROP INDEX CONCURRENTLY` of a unique index a TVIEW's table relies on | `0A000` | drop it without `CONCURRENTLY`: the TVIEWs are re-derived in the statement |
+| `DROP INDEX` or `DROP CONSTRAINT` of a unique key a definition needs (its join would repeat) | `0A000` | change the definition first (`pg_tviews_create_or_replace`) |
+| A write a stored mapping cannot follow | `55000` | `pg_tviews_reregister` |
+
+**Upgrading.** The catalog revision is 16. `ALTER EXTENSION pg_tviews UPDATE` updates from
+0.1.0-beta.42 only; from an older release, `DROP EXTENSION pg_tviews CASCADE`, `CREATE
+EXTENSION pg_tviews` and create the TVIEWs again ([upgrade](docs/operations/upgrade.md)).
+The update marks each TVIEW it cannot re-derive invalid (`refused`): its reads fail until
+`pg_tviews_reregister()` or `pg_tviews_create_or_replace()` repairs it, and the health
+check lists it. `pg_tviews_resync` is removed. `tviews.stats` gains five columns (read
+contract unchanged, version 3).
+
 ### Added
 
+- **Storage tiers** ([ADR 0318](docs/adr/0318-storage-tiers.md), Decision 2; #318). Option
+  `tiers` (`{"cold_tablespace": …, "settled": [{"path": …, "in": […]}]}`) partitions a
+  TVIEW's table into `__hot` and `__cold` by a condition on each row's document: settled
+  rows on `cold_tablespace`, the others on `tablespace`. A write that reopens a cold row
+  moves it hot in the same transaction; `pg_tviews_move_settled(tview, max_rows)` moves
+  settled rows cold, never waiting on a writer, and changes no content (no reader
+  recomputes, nothing is published). Readers read `tv_x` as before. A tiered TVIEW is
+  LOGGED and may not read the current time; its partitions are pg_tviews' own (DDL on
+  them is refused). `tviews.stats` gains `promotions`, `demotions`, `rows_hot`,
+  `rows_cold` and `settled_hot`; the health check gains `tier_identity`,
+  `tier_placement`, `tier_partitions` and `tier_grants`. Tiers pay when active rows are
+  spread over the table ([SSD and HDD servers](docs/operations/ssd-hdd-servers.md)).
 - **Options `tablespace` and `index_tablespace`** ([ADR 0318](docs/adr/0318-storage-tiers.md),
   Decision 1). A TVIEW's table goes in `tablespace`, its primary key and pg_tviews'
   indexes in `index_tablespace` (default: `tablespace`); `tviews.registry.options` reports

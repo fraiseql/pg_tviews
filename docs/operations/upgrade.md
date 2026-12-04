@@ -4,6 +4,40 @@ A release updates from the release before it, with one `ALTER EXTENSION pg_tview
 UPDATE`. Between installing the new package and running that update, pg_tviews refuses
 every write to the TVIEWs' base tables: plan a short write outage per database.
 
+The SQL on this page runs in order in a fresh database, on these TVIEWs:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+CREATE TABLE tb_lost (
+    pk_lost bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid()
+);
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+SELECT tviews.pg_tviews_create('tv_lost', $$
+    SELECT pk_lost, id, jsonb_build_object('id', id) AS data FROM tb_lost
+$$);
+```
+
 ## Why the window refuses writes
 
 The library and each database's catalog carry a catalog revision. A library swapped in

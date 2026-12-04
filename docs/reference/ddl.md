@@ -64,6 +64,7 @@ A TVIEW is its definition and its options; no setting changes it
 | `toast_tuple_target` | `null` (PostgreSQL's 2032) | row size above which `data` is compressed or moved out of line |
 | `tablespace` | `null` (the database's default) | the table's tablespace ([below](#tablespaces)) |
 | `index_tablespace` | `tablespace` | the tablespace of its primary key and of pg_tviews' indexes on it |
+| `tiers` | `null` | hot and cold partitions: settled rows on a second tablespace ([below](#storage-tiers)) |
 | `indexes` | `[]` | JSON-path btrees over `data` ([below](#json-path-indexes)) |
 | `group_keys` | `null` | aggregate TVIEW keys |
 | `uncascaded_policy` | `"error"` | what a write to a table no cascade reaches does ([below](#tables-no-cascade-reaches)) |
@@ -231,6 +232,60 @@ TABLE tv_x … TABLESPACE … AS`. An index of your own on a TVIEW's table is yo
 `ALTER DATABASE … SET TABLESPACE` moves only the relations in the database's default:
 a TVIEW without `tablespace` follows the database, one with it stays. `pg_dump` and
 `pg_restore` keep the placement.
+
+### Storage tiers
+
+A TVIEW whose rows settle (orders closed, tickets resolved) can keep the settled ones on
+another tablespace, slow disks, and the others on fast ones ([ADR
+0318](../adr/0318-storage-tiers.md)):
+
+```sql fragment
+SELECT tviews.pg_tviews_create_or_replace('app.tv_order', $$ SELECT … $$, options => '{
+  "tablespace": "nvme",
+  "index_tablespace": "nvme",
+  "tiers": {
+    "cold_tablespace": "hdd",
+    "settled": [{"path": "status", "in": ["closed", "cancelled"]}]
+  }}');
+```
+
+- **The table.** `tv_order` is partitioned by `LIST (tviews_tier)` into `tv_order__hot`
+  (in `tablespace`) and `tv_order__cold` (in `cold_tablespace`); every index of either is
+  in `index_tablespace`. `tviews_tier` is a `"char"` column (`h` or `c`) pg_tviews writes;
+  the definition may not output a column of that name. The primary key is
+  `(<identity>, tviews_tier)`; one row per identity is kept by pg_tviews' key locks and
+  checked by `pg_tviews_check_health()`. Readers read `tv_order` as before: a lookup by
+  identity probes both partitions' indexes.
+- **Settled.** Every condition must hold: `{"path": "a.b", "in": ["v", …]}` compares
+  `data->'a'->>'b'` as text with the listed values. A path the definition's `data` does not
+  produce is refused when the TVIEW is created.
+- **Where a row lives.** A write that makes a cold row's document not settled moves it to
+  the hot partition in the same transaction (a promotion). A settled hot row stays hot until
+  `tviews.pg_tviews_move_settled()` moves it ([below](#moving-settled-rows)); a settled cold
+  row written again stays cold. The create fill and a rebuild place each row by its
+  document.
+- **Refused:** `"tiers"` with `"logged": false` (a tiered TVIEW is LOGGED); a definition
+  that reads the current time (its time refresh does not place rows); an unknown key, an
+  empty `settled`, a condition other than `path` + `in` (`22023`). User DDL that adds,
+  removes, renames or moves a partition, or grants on one, is refused (`0A000`): the
+  partitions are pg_tviews' own, and grants and row security apply on `tv_order`.
+- **Changing it.** A replace with other `tiers`, adding or removing them, or other
+  tablespaces for a tiered TVIEW rebuilds it (`rebuilt`). `tviews.registry.options->'tiers'` reads it back.
+
+#### Moving settled rows
+
+`tviews.pg_tviews_move_settled(tview text DEFAULT NULL, max_rows int DEFAULT 10000)`
+moves up to `max_rows` settled rows of each tiered TVIEW the caller owns (or of one) from
+the hot partition to the cold one, in identity order, and returns how many it moved. It
+never waits: a row another transaction holds is skipped, and a TVIEW under a full refresh
+is skipped. A move changes no row's content: no trigger of a reader fires, nothing is
+published, no report row is added and `tviews.stats` counts no write, only `demotions`.
+It is revoked from PUBLIC: grant it to the role that schedules it (cron, `pg_cron`).
+
+Tiers pay only when the active rows are spread over the table: when they are the recent
+ones, PostgreSQL's cache already keeps them together, and a block cache in front of the slow
+disks does as well. A block cache is not a safe substitute when they are spread: see
+[SSD and HDD servers](../operations/ssd-hdd-servers.md).
 
 ### JSON-path indexes
 

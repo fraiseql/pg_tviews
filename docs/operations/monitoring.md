@@ -14,6 +14,24 @@ covers:
    TVIEW sizes, HOT ratio, dead tuples, fan-out
 4. **Availability**: UNLOGGED TVIEWs emptied by a crash or a failover
 
+The examples on this page run in order in a fresh database, on one TVIEW:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+```
+
 ## Health Checks
 
 ```sql
@@ -89,13 +107,14 @@ Rows where a TVIEW differs from its view (expect none):
 
 ```sql
 SELECT count(*) AS differing_rows FROM (
-  (SELECT pk_user, data FROM public.v_user EXCEPT SELECT pk_user, data FROM public.tv_user)
+  (SELECT pk_user, data FROM tviews.public__tv_user EXCEPT SELECT pk_user, data FROM public.tv_user)
   UNION ALL
-  (SELECT pk_user, data FROM public.tv_user EXCEPT SELECT pk_user, data FROM public.v_user)
+  (SELECT pk_user, data FROM public.tv_user EXCEPT SELECT pk_user, data FROM tviews.public__tv_user)
 ) d;
 ```
 
-This reads the whole view: run it periodically, off-peak, on large TVIEWs. Also watch
+`tviews.public__tv_user` is the TVIEW's backing view (`tviews.registry.view`); only the
+TVIEW's owner may read it. This reads the whole view: run it periodically, off-peak, on large TVIEWs. Also watch
 which base tables cannot reach a TVIEW by key:
 
 ```sql
@@ -281,7 +300,7 @@ FROM tviews.pg_tviews_show_replication();
 
 ## Logging
 
-```sql
+```sql fragment
 ALTER SYSTEM SET log_line_prefix = '%t [%p]: user=%u,db=%d,app=%a ';
 ALTER SYSTEM SET log_min_duration_statement = 1000;  -- slow writes, refresh included
 SELECT pg_reload_conf();
@@ -296,7 +315,7 @@ With `pg_tviews.audit_enabled = on` (a superuser's setting), pg_tviews records
 TVIEW operations such as `CREATE` and `REFRESH` in `tviews.pg_tview_audit_log`.
 It grows without bound: nothing prunes it, and the extension's owner deletes old rows.
 Entries are written in the transaction of the operation, so a rollback takes them
-with it; the table is not part of `pg_dump` output.
+with it; `pg_dump` dumps its rows with the extension's configuration.
 
 ```sql
 SELECT performed_at, operation, entity, performed_by, rows_affected, details

@@ -50,12 +50,13 @@ INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (1, 'Again'), (2, 'Hi'
 | [`pg_tviews_ensure_propagation_indexes(tview text, dry_run boolean DEFAULT false)`](#pg_tviews_ensure_propagation_indexes) | `SETOF text` | owner |
 | [`pg_tviews_ensure_propagation_indexes_all(dry_run boolean DEFAULT false)`](#pg_tviews_ensure_propagation_indexes) | `SETOF text` | operator |
 | [`pg_tviews_resolve(tview text)`](#pg_tviews_resolve) | `text` | anyone |
-| [`pg_tviews_suspend_triggers()`](#suspending-refresh) | `void` | anyone (own session) |
-| [`pg_tviews_resume_triggers()`](#suspending-refresh) | `void` | anyone (own session) |
+| [`pg_tviews_suspend_triggers()`](#suspending-refresh) | `void` | operator (own session) |
+| [`pg_tviews_resume_triggers()`](#suspending-refresh) | `void` | operator (own session) |
 | [`pg_tviews_show_suspended()`](#suspending-refresh) | `text[]` | anyone |
 | [`pg_tviews_flush_and_report(max_entities integer DEFAULT 500, include_data boolean DEFAULT true, reset boolean DEFAULT true, types text[] DEFAULT NULL)`](#pg_tviews_flush_and_report) | `jsonb` | anyone (own transaction) |
 | [`pg_tviews_show_replication()`](#storage-replication-and-recovery) | `TABLE(entity text, persistence text, replica_readable boolean, is_empty boolean, needs_rebuild boolean)` | anyone |
 | [`pg_tviews_rebuild_all(only_empty boolean DEFAULT true)`](#storage-replication-and-recovery) | `TABLE(entity text, rows_inserted bigint)` | operator |
+| [`pg_tviews_move_settled(tview text DEFAULT NULL, max_rows integer DEFAULT 10000)`](#pg_tviews_move_settled) | `bigint` | operator, and owner of each TVIEW |
 | [`pg_tviews_check_health()`](#pg_tviews_check_health) | `TABLE(status text, component text, message text, severity text)` | anyone |
 | [`pg_tviews_verify(tview text)`](#pg_tviews_verify) | `TABLE(key text, stored jsonb, defined jsonb)` | owner |
 | [`pg_tviews_reset_stats(tview text)`](#tviewsstats-and-pg_tviews_reset_stats) | `void` | owner |
@@ -578,6 +579,26 @@ SELECT * FROM tviews.pg_tviews_rebuild_all();
 
 See [Replication](../operations/replication.md).
 
+### pg_tviews_move_settled
+
+```text
+tviews.pg_tviews_move_settled(tview text DEFAULT NULL, max_rows integer DEFAULT 10000) RETURNS bigint
+```
+
+Moves settled rows of a tiered TVIEW ([Storage tiers](ddl.md#storage-tiers)) from its hot
+partition to its cold one: up to `max_rows` per TVIEW, in identity order, for `tview` or,
+with NULL, for every tiered TVIEW the caller has the owner's privileges of. Returns how
+many rows it moved. It never waits: a row another transaction holds, and a TVIEW under a
+full refresh, are skipped until the next call; an invalid TVIEW is not moved. A move
+changes no content: no reader recomputes, nothing is published, no report row is added,
+and `tviews.stats` counts only `demotions`. `tview` not tiered and `max_rows` below 1 are
+`22023`. Revoked from PUBLIC: grant it to the role that schedules it.
+
+```sql fragment
+SELECT tviews.pg_tviews_move_settled();                    -- every tiered TVIEW
+SELECT tviews.pg_tviews_move_settled('app.tv_order', 500);  -- one, 500 rows at most
+```
+
 ## Monitoring
 
 ### pg_tviews_check_health
@@ -711,7 +732,8 @@ SELECT * FROM tviews.pg_tviews_verify('post');
 tviews.stats  -- view: schema, name, entity, view_recomputes, noop_skipped,
               --   patch_captured, patch_applied, patch_fallbacks, propagation_pruned,
               --   rows_written, rows_deleted, full_refreshes, refresh_ms,
-              --   stats_reset, untracked
+              --   stats_reset, untracked, promotions, demotions, rows_hot,
+              --   rows_cold, settled_hot (the last five for a tiered TVIEW)
 tviews.pg_tviews_reset_stats(tview text) RETURNS void
 tviews.pg_tviews_reset_stats_all() RETURNS void
 ```

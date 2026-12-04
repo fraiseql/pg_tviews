@@ -4,7 +4,8 @@
   and for the maintenance functions (see [Amendment](#amendment-maintenance-functions-and-the-real-privilege-model)),
   for backing view privileges (see [Amendment](#amendment-010-beta35-backing-views-are-their-owners-alone))
   and for the owner frame (see [Amendment](#amendment-010-beta36-the-owner-frame))
-  and by [ADR 0211](0211-api-surface.md) (one TVIEW name, removed functions, read contract v2)
+  and by [ADR 0211](0211-api-surface.md) (one TVIEW name, removed functions, read contract v2;
+  the current read contract is version 3)
 - Issues: #136 (fixed schema, privileges), #139 (health check), #137 (upgrade path),
   #133 (read contract), #134 (create-or-replace)
 
@@ -288,7 +289,7 @@ Audit-log history is not carried over; the script says so and the CHANGELOG repe
 ## Decision 4: a versioned read contract (#133)
 
 ```sql
-SELECT tviews.contract_version();   -- integer, 1
+SELECT tviews.contract_version();   -- integer: 1 as decided here, 3 today (ADR 0211)
 SELECT * FROM tviews.registry;      -- one row per registered TVIEW
 ```
 
