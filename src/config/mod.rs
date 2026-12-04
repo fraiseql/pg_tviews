@@ -22,6 +22,7 @@
 //! | `pg_tviews.test_double_insert` | bool | false | superuser, hidden | Test builds only: every refresh upsert inserts each row twice |
 //! | `pg_tviews.test_kept_plan_budget_kb` | int | 0 | superuser, hidden | Test builds only: lower the kept-plan memory budget (#300) |
 //! | `pg_tviews.test_skip_capture` | bool | false | superuser, hidden | Test builds only: `pg_tviews`' triggers fire and do nothing, as if writes went unseen |
+//! | `pg_tviews.test_plan_reads_both` | bool | false | superuser, hidden | Test builds only: the planner check of read sets also checks that the plan reads every column a read set holds |
 //! | `pg_tviews.test_allow_tier_ddl` | bool | false | superuser, hidden | Test builds only: DDL on a tiered TVIEW's partitions is not refused |
 //! | `pg_tviews.test_allow_trigger_ddl` | bool | false | superuser, hidden | Test builds only: trigger DDL on a `pg_tviews` trigger is neither refused nor marks a TVIEW invalid |
 //! | `pg_tviews.test_ffi_fault` | bool | false | superuser, hidden | Test builds only: the row trigger's datum comparison passes an invalid type length (E1-13) |
@@ -105,6 +106,8 @@ static TEST_ALLOW_TRIGGER_DDL_GUC: GucSetting<bool> = GucSetting::<bool>::new(fa
 static TEST_ALLOW_TIER_DDL_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-hooks")]
 static TEST_SKIP_CAPTURE_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
+#[cfg(feature = "test-hooks")]
+static TEST_PLAN_READS_BOTH_GUC: GucSetting<bool> = GucSetting::<bool>::new(false);
 #[cfg(feature = "test-mutants")]
 static TEST_MUTANT_GUC: GucSetting<Option<std::ffi::CString>> =
     GucSetting::<Option<std::ffi::CString>>::new(None);
@@ -269,6 +272,18 @@ fn register_test_hooks() {
           disabling them sets: a test plants a stale TVIEW for what must detect it (the \
           differential harness, health). Never enable in production.",
         &TEST_SKIP_CAPTURE_GUC,
+        GucContext::Suset,
+        GucFlags::NO_SHOW_ALL,
+    );
+    #[cfg(feature = "test-hooks")]
+    GucRegistry::define_bool_guc(
+        c"pg_tviews.test_plan_reads_both",
+        c"TEST ONLY: check read sets against the plan in both directions.",
+        c"The planner check of a new TVIEW's read sets also fails when the plan does not \
+          read a column a read set holds. The planner drops reads it can prove useless \
+          (a folded condition, an unused output), so only the generated shapes, which avoid \
+          them, turn it on. Never enable in production.",
+        &TEST_PLAN_READS_BOTH_GUC,
         GucContext::Suset,
         GucFlags::NO_SHOW_ALL,
     );
@@ -464,6 +479,13 @@ pub fn test_skip_flush() -> bool {
 #[must_use]
 pub fn test_skip_capture() -> bool {
     TEST_SKIP_CAPTURE_GUC.get()
+}
+
+/// TEST ONLY: whether the planner check of read sets runs in both directions.
+#[cfg(feature = "test-hooks")]
+#[must_use]
+pub fn test_plan_reads_both() -> bool {
+    TEST_PLAN_READS_BOTH_GUC.get()
 }
 
 /// TEST ONLY: whether trigger DDL on `pg_tviews`' triggers goes through, and

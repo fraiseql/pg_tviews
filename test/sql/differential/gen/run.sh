@@ -94,7 +94,7 @@ for seed in $seeds; do
   while read -r file n; do
     for wrong in "${wrongs[@]}"; do
     for mode in $MODES; do
-      PGOPTIONS="$(mode_options "$mode")"
+      PGOPTIONS="$(mode_options "$mode") -c pg_tviews.test_plan_reads_both=on"
       [[ "$selftest" == 1 ]] && PGOPTIONS+=" -c pg_tviews.test_skip_capture=on"
       # Settings of the caller's (the mutants runner names its mutant here).
       PGOPTIONS+="${GEN_PGOPTIONS:+ $GEN_PGOPTIONS}"
