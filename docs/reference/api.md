@@ -185,6 +185,9 @@ Creates the TVIEW, or brings an existing one to `query` and `options` with the
 smallest change: `unchanged`, `altered` (options only), `replaced` (same columns, the
 backing view replaced in place) or `rebuilt` (new columns: view and table rebuilt).
 The [contract for tools](read-contract.md) states exactly what each outcome changes.
+An existing TVIEW marked invalid ([the invalid state](#the-invalid-state)) is then
+repaired as by `pg_tviews_reregister`: re-derived, its rows and its readers' rebuilt,
+its marks cleared once their causes are gone.
 `options` is the whole declaration ([Options](#options)): pass every option the TVIEW
 should have. An unqualified name changes the existing TVIEW wherever it lives.
 
@@ -588,8 +591,9 @@ One row per check. `status` is `OK`, `WARNING` or `ERROR`; `severity` is `info`,
 `plans` (stored plans that do not decode), `columns` (column numbers a plan holds that
 no longer match the table), `seq_scans`, `contents`, `function_paths`, `owner_reads`,
 `tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`,
-`time_handoff`, `reregister` (TVIEWs marked `needs_reregister`), `triggers` and `tviews`. A check that cannot run is
-an `ERROR` row.
+`time_handoff`, `reregister` (TVIEWs marked `needs_reregister`: an `ERROR`), `invalid`
+(TVIEWs marked invalid, refusing reads: an `ERROR`), `triggers` and `tviews`. A check
+that cannot run is an `ERROR` row.
 
 `function_paths` is an `ERROR` listing the functions a TVIEW's refresh runs (those its
 definition calls, through operators, aggregates and views, and the user triggers on its

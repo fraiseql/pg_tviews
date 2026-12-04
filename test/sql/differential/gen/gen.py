@@ -59,6 +59,14 @@ tv_* filter on it: the documented row security pattern (docs/reference/ddl.md,
 after each check. The tenant choices draw from their own random stream, so the
 shapes and writes of a seed are those it drew before.
 
+`ddl` adds the kind `via`, a TVIEW reading a table through a security_invoker
+view gv_<entity> whose column the function gen_ddl_f formats, and DDL steps
+between the writes, each followed by a check: CREATE OR REPLACE VIEW of a gv_
+view (another expression), CREATE OR REPLACE FUNCTION gen_ddl_f (another body),
+ALTER COLUMN ... TYPE of an integer column (int and bigint in turn; PostgreSQL
+refuses it for a column a view reads), and DROP INDEX then CREATE UNIQUE INDEX
+of the unique index on a table's id. They draw from their own stream.
+
 `exact` changes the written values instead: numerics with 30 digits and with
 trailing zeros (2.50), jsonb holding decimals, so a value that loses digits or
 scale on the way into a document is seen (the oracle compares binary images).
@@ -108,7 +116,9 @@ SUMMABLE = ("int", "numeric")
 # The opt-in kinds and value forms (the module docstring), until the defects
 # they reproduce are fixed.
 OPT_IN_KINDS: list[str] = []
-OPT_IN: set[str] = {*OPT_IN_KINDS, "exact"}
+OPT_IN: set[str] = {*OPT_IN_KINDS, "exact", "ddl"}
+# the share of the writes followed by a DDL step, under `ddl`
+DDL_SHARE = 0.12
 # the custom settings the `setting` shapes read and the writers set
 SETTINGS = ["gen_set.locale", "gen_set.tenant"]
 # the share of the writes made by a mutation function, and in a transaction
@@ -148,6 +158,7 @@ KINDS = [
 # The productions each kind exercises (a kind with forms adds its form's own).
 KIND_PRODUCTIONS = {
     "plain": ["plain"],
+    "via": ["plain"],
     "join": ["join", "copied-parent"],
     "embed": ["embedded-tview"],
     "subagg": ["correlated-subquery"],
@@ -173,7 +184,8 @@ KIND_PRODUCTIONS = {
     "setting": ["custom-setting"],
     "refused": [],
 }
-assert set(KIND_PRODUCTIONS) == set(KINDS), "every kind names its productions"
+# `via` is drawn under the feature `ddl` only.
+assert set(KIND_PRODUCTIONS) == {*KINDS, "via"}, "every kind names its productions"
 assert all(p in PRODUCTIONS for ps in KIND_PRODUCTIONS.values() for p in ps)
 
 
@@ -265,6 +277,11 @@ class Case:
         opted = [k for k in [*KINDS, *OPT_IN_KINDS] if k in features]
         self.kinds = KINDS + [k for k in opted if k in OPT_IN_KINDS]
         self.kinds += opted * (len(KINDS) // max(len(opted), 1))
+        # The DDL steps: a stream of their own; the variant each object is at.
+        self.dr = random.Random(repr(rng.getstate()[1][16:24]))
+        self.variants: dict[str, int] = {}
+        if "ddl" in features:
+            self.kinds += ["via"] * (len(KINDS) // 4)
 
     # ── schema ──────────────────────────────────────────────────────────────
     def make_tables(self) -> None:
@@ -439,6 +456,72 @@ class Case:
                 + ",\n  ".join(values)
                 + ";"
             )
+
+    # ── DDL steps (feature `ddl`) ───────────────────────────────────────────
+    def via_column(self, t: Table) -> str:
+        """The column gv_<entity> formats: a text one reader C may select."""
+        revoked = self.revoked[1] if self.revoked and self.revoked[0] is t else None
+        texts = [c for c in t.cols_of(("text",)) if c != revoked]
+        return texts[0] if texts else "id::text"
+
+    def via_view(self, t: Table) -> str:
+        col = self.via_column(t)
+        expr = [col, f"upper({col})"][self.variants.get(t.name, 0)]
+        soft = ", deleted_at" if t.soft else ""
+        return (
+            f"CREATE OR REPLACE VIEW gv_{t.entity} WITH (security_invoker = true) AS\n"
+            f"  SELECT {t.pk}, id, tenant_id{soft}, {expr} AS t FROM {t.name}"
+        )
+
+    def via_function(self) -> str:
+        body = ["$1 || '#'", "'<' || $1 || '>'"][self.variants.get("gen_ddl_f", 0)]
+        return (
+            "CREATE OR REPLACE FUNCTION gen_ddl_f(text) RETURNS text IMMUTABLE "
+            f"LANGUAGE sql AS $f$ SELECT {body} $f$"
+        )
+
+    def write_via(self) -> None:
+        self.out.append(self.via_function() + ";")
+        for t in self.tables:
+            self.out.append(self.via_view(t) + ";")
+            self.out.append(
+                f'GRANT SELECT ON gv_{t.entity} TO :"gen_owner", :"gen_writer", '
+                f':"gen_reader_a", :"gen_reader_b", :"gen_reader_c", :"gen_reader_n";'
+            )
+            self.out.append(f"CREATE UNIQUE INDEX gen_uq_{t.entity} ON {t.name} (id);")
+
+    def ddl_step(self) -> tuple[str, str]:
+        """A DDL step and its label, run as the TVIEWs' owner's superuser."""
+        d = self.dr
+        t = d.choice(self.tables)
+        kind = d.choice(["view", "function", "retype", "index"])
+        if kind == "view":
+            self.variants[t.name] = 1 - self.variants.get(t.name, 0)
+            sql = self.via_view(t)
+            return sql + ";", sql.split(" AS", 1)[0]
+        if kind == "function":
+            self.variants["gen_ddl_f"] = 1 - self.variants.get("gen_ddl_f", 0)
+            sql = self.via_function()
+            return sql + ";", sql
+        ints = t.cols_of(("int",))
+        if kind == "retype" and ints:
+            col = d.choice(ints)
+            return (
+                "DO $ddl$ BEGIN\n"
+                f"  EXECUTE format('ALTER TABLE {t.name} ALTER COLUMN {col} TYPE %s',\n"
+                "    CASE WHEN (SELECT atttypid FROM pg_attribute\n"
+                f"               WHERE attrelid = '{t.name}'::regclass AND attname = '{col}')\n"
+                "              = 'int4'::regtype THEN 'bigint' ELSE 'integer' END);\n"
+                "EXCEPTION WHEN feature_not_supported THEN\n"
+                "  IF SQLERRM NOT LIKE '%used by a view or rule%' THEN RAISE; END IF;\n"
+                "END $ddl$;",
+                f"ALTER TABLE {t.name} ALTER COLUMN {col} TYPE (int <-> bigint)",
+            )
+        return (
+            f"DROP INDEX gen_uq_{t.entity};\n"
+            f"CREATE UNIQUE INDEX gen_uq_{t.entity} ON {t.name} (id);",
+            f"DROP INDEX gen_uq_{t.entity}, created again",
+        )
 
     def initial_tenant(self, t: Table, refs: list[int | None]) -> int:
         """The tenant of an initial row of `t` referencing `refs` (a parent's
@@ -724,6 +807,18 @@ class Case:
             f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, jsonb_build_object({self.obj('t', t)}, "
             f"{lit(c.entity + 's')}, {self.child_subquery(t, c, fk, agg)}) AS data\n"
             f"  FROM {t.name} t" + self.where([self.soft("t", t)])
+        )
+        return Shape(tv, key, sql, {}, [], t)
+
+    def shape_via(self) -> Shape:
+        t = self.rng.choice(self.tables)
+        tv = self.tv_name(f"{t.entity}_via")
+        key = "pk_" + tv[3:]
+        soft = "\n  WHERE v.deleted_at IS NULL" if t.soft and self.chance(0.5) else ""
+        sql = (
+            f"SELECT v.{t.pk} AS {key}, v.id{self.tenant_col('v')}, "
+            f"jsonb_build_object('t', v.t, 'f', gen_ddl_f(v.t)) AS data\n"
+            f"  FROM gv_{t.entity} v{soft}"
         )
         return Shape(tv, key, sql, {}, [], t)
 
@@ -1405,6 +1500,10 @@ class Case:
                 self.out.append(stmt + ";")
                 self.out.append(self.check(f"#{i} {stmt}"))
                 i += 1
+            if "ddl" in self.features and self.dr.random() < DDL_SHARE:
+                step, label = self.ddl_step()
+                self.out.append(f'RESET ROLE;\n{step}\nSET ROLE :"gen_writer";')
+                self.out.append(self.check(f"a DDL step: {label}"))
             if self.vr.random() < 0.15:
                 flip = self.flip()
                 self.out.append(f'RESET ROLE;\n{flip};\nSET ROLE :"gen_writer";')
@@ -1413,6 +1512,8 @@ class Case:
     def render(self) -> str:
         self.make_tables()
         self.write_schema()
+        if "ddl" in self.features:
+            self.write_via()
         self.make_shapes()
         self.write_shapes()
         # The read sets, checked by perturbation before any write.

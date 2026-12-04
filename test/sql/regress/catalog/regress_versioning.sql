@@ -219,7 +219,7 @@ CREATE TRIGGER trg_tview_stray AFTER INSERT ON unrelated
 
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM tviews.pg_tviews_check_health()
-                   WHERE component = 'reregister' AND status = 'WARNING'
+                   WHERE component = 'reregister' AND status = 'ERROR'
                      AND message LIKE '2 TVIEWs%pg_tviews_reregister_all()%') THEN
         RAISE EXCEPTION '#137 FAIL: health check does not report needs_reregister: %',
             (SELECT string_agg(component || '=' || message, '; ')

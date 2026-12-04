@@ -697,8 +697,8 @@ pub(super) unsafe fn resolve_relation_oid(rv: *const pg_sys::RangeVar) -> pg_sys
 /// resolved before it runs.
 pub(super) enum ValueRewrite {
     /// `ALTER TABLE … ALTER COLUMN … SET EXPRESSION`: the table and the
-    /// columns whose generation expression changes. `ADD COLUMN`, `DROP COLUMN`
-    /// or `RENAME COLUMN` (`row_type`): the table's row type changes, and with
+    /// columns whose generation expression changes. `ADD COLUMN`, `DROP COLUMN`,
+    /// `ALTER COLUMN … TYPE` or `RENAME COLUMN` (`row_type`): the table's row type changes, and with
     /// it every whole-row read of it (`to_jsonb(t)`).
     Expression {
         table: pg_sys::Oid,
@@ -760,8 +760,12 @@ pub(super) unsafe fn value_rewrite_of(pstmt: *const pg_sys::PlannedStmt) -> Opti
                             columns
                                 .push(CStr::from_ptr((*cmd).name).to_string_lossy().into_owned());
                         }
+                        // A retype runs only on a column no view reads by
+                        // name: one read whole (`to_jsonb(t)`), whose values
+                        // change with the row type.
                         pg_sys::AlterTableType::AT_AddColumn
-                        | pg_sys::AlterTableType::AT_DropColumn => row_type = true,
+                        | pg_sys::AlterTableType::AT_DropColumn
+                        | pg_sys::AlterTableType::AT_AlterColumnType => row_type = true,
                         // Another subcommand leaves the values and the row type
                         // as they are, or is hooked elsewhere.
                         _ => {}

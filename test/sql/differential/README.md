@@ -84,6 +84,11 @@ a TVIEW back: the read must see fresh rows).
   zeros). It also takes the name of any shape kind, which is then half the draws
   (`readset-checks.sh` weights `wholerow,syscol`). The kinds `wholerow`, `syscol` and
   `unordered` started as opt-in and are now in the default grammar.
+- `GEN_FEATURES=ddl` adds DDL steps between the writes, each followed by a check:
+  `CREATE OR REPLACE VIEW` of a view a TVIEW reads, `CREATE OR REPLACE FUNCTION` of
+  a function its definition calls (the shape kind `via` reads both), `ALTER COLUMN
+  … TYPE` of an integer column, and `DROP INDEX` of a unique index, created again.
+  pg_tviews follows each in its statement; the nightly runs them on its own seeds.
   The generator found #288 (an `UPDATE` of a
   referenced `pk_<entity>` left its children's fan-out unwritten) and #289 (a fan-out
   into the children of a parent a LEFT JOIN's `ON` filters out), both now in the

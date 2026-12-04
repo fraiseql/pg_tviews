@@ -38,6 +38,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relation without a trigger, and the TVIEW kept rows whose sources were gone. Creating
   one, `SET UNLOGGED` of a table it reads, and an UNLOGGED partition created or attached
   under a root it reads fail with `0A000`. An UNLOGGED TVIEW may read UNLOGGED tables.
+- **Changes to what a definition reads are followed** (#328). `CREATE OR REPLACE VIEW`
+  of a view a TVIEW reads, `CREATE OR REPLACE FUNCTION` or `ALTER FUNCTION` of a function
+  its definition calls (directly, through a view or another function), `ALTER COLUMN …
+  TYPE` of a column read as part of a whole row, and `DROP INDEX` or `DROP CONSTRAINT` of
+  a unique key its plan relied on left the TVIEW stale or its plan wrong. Each now
+  re-derives the TVIEWs reaching the object in the statement and recomputes their rows,
+  then their readers'. A change that makes a definition refused fails the statement
+  (`0A000`) when its issuer has the TVIEW owner's privileges, and otherwise marks the
+  TVIEW invalid (`refused`). `DROP INDEX CONCURRENTLY` of a unique index a TVIEW's plan
+  relies on is refused.
+- **A TVIEW the update cannot re-derive refuses its reads.** `ALTER EXTENSION pg_tviews
+  UPDATE` marks each TVIEW it leaves to re-register invalid (`refused`), so its reads
+  fail (`55000`) instead of serving rows the release cannot vouch for; the health
+  check's `reregister` component is now an `ERROR`, and a new `invalid` component lists
+  every TVIEW marked invalid. `pg_tviews_create_or_replace()` repairs a marked TVIEW like
+  `pg_tviews_reregister()`.
 
 ### Removed
 

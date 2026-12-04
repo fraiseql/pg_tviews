@@ -372,6 +372,12 @@ pub fn condition(code: PgSqlErrorCode) -> String {
 /// privileges of the role whose work raised it.
 const WITHHELD: &str = "withheld: the work ran as the TVIEW's owner; the server log has the error";
 
+/// The five-character SQLSTATE of `code`.
+#[must_use]
+pub fn sqlstate_of(code: PgSqlErrorCode) -> String {
+    sqlstate_text(code)
+}
+
 fn sqlstate_text(code: PgSqlErrorCode) -> String {
     let packed = code as isize;
     (0..5)
@@ -713,9 +719,12 @@ mod tests {
     #[test]
     fn each_user_facing_variant_has_its_own_sqlstate() {
         let all = every_variant();
+        // A read of a TVIEW marked invalid is refused as an object not in its
+        // prerequisite state (55000), like WrongState: the one shared code, by
+        // decision (the invalid state's D18); the message and hint tell them apart.
         let user: Vec<String> = all
             .iter()
-            .filter(|e| !is_internal(e))
+            .filter(|e| !is_internal(e) && !matches!(e, TViewError::TviewInvalid { .. }))
             .map(TViewError::sqlstate)
             .collect();
         let unique: std::collections::HashSet<&String> = user.iter().collect();

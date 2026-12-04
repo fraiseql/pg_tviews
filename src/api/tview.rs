@@ -47,8 +47,33 @@ fn pg_tviews_create_or_replace(
     crate::revision::check();
     crate::owner::refuse_in_frame("pg_tviews_create_or_replace")?;
     replace::create_or_replace(tview, query, &options.0)
+        .and_then(|outcome| {
+            if outcome != "created" {
+                repair_replaced(tview)?;
+            }
+            Ok(outcome)
+        })
         .map(str::to_string)
         .map_err(|e| e.report_in(&format!("Failed to create or replace TVIEW {tview}")))
+}
+
+/// A TVIEW marked invalid ([`crate::invalid`]) that a replace left registered
+/// is repaired as by [`pg_tviews_reregister`]: its definition re-derived with
+/// this release's analysis, and, when every mark's cause is gone, its rows
+/// rebuilt with the TVIEWs reading it and its marks cleared.
+fn repair_replaced(tview: &str) -> crate::TViewResult<()> {
+    let found = super::owned(tview)?;
+    if crate::owner::as_extension_owner(|| crate::invalid::marks_of(&found.entity))?.is_empty() {
+        return Ok(());
+    }
+    crate::ddl::create::reregister_tview(&found.entity)?;
+    let cleared =
+        crate::invalid::prepare_repair(&found.entity, crate::invalid::Repairing::Reregister)?;
+    if !cleared.is_empty() {
+        crate::admin::rebuild_with_dependents(std::slice::from_ref(&found.entity))?;
+        crate::invalid::clear(&found.entity, &cleared)?;
+    }
+    Ok(())
 }
 
 /// Drop a TVIEW: its table, its backing view, its triggers and its registration.

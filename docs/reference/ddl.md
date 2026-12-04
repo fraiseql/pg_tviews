@@ -1025,6 +1025,37 @@ SELECT tviews.pg_tviews_create_or_replace('tv_user', $$ SELECT … $$);
 `DROP COLUMN … CASCADE` drops the backing view, and with it the whole TVIEW: its
 registration, `tv_<entity>` and its triggers.
 
+### Changes to what a definition reads
+
+A change PostgreSQL lets through to a view, function, column or key a definition
+reads is followed in its statement: each TVIEW reaching it is re-derived as its
+owner (its plan and triggers derived again, its rows recomputed), then the TVIEWs
+reading those.
+
+- `CREATE OR REPLACE VIEW` of a view the definition reads, directly or through
+  other views; `CREATE OR REPLACE FUNCTION` and `ALTER FUNCTION` of a function it
+  calls, directly, through a view, or from another such function. A replace that
+  changes nothing (the same body and attributes) re-derives nothing.
+- `ALTER COLUMN … TYPE` of a column read only as part of a whole row (`to_jsonb(t)`,
+  `t::text`) or inside a declared function's body (`function_reads`), which
+  PostgreSQL records no dependency on: the TVIEWs reading the table are refreshed.
+- `DROP INDEX` of a unique index, or `ALTER TABLE … DROP CONSTRAINT` of a unique or
+  primary key, on a table a TVIEW reads whose plan relies on its keys naming one
+  row: the TVIEW is re-derived without it. A definition this release then refuses
+  fails the statement (below); one it accepts with keys that may now repeat fails
+  the write that brings a duplicate (`21000`), never storing it.
+  `DROP INDEX CONCURRENTLY` of such an index commits on its own, so the TVIEW
+  cannot be re-derived with it: it is refused (`0A000`); drop it without
+  `CONCURRENTLY`.
+
+When the definition no longer holds (the replaced function became `VOLATILE`, the
+view now reads a partition), the statement fails (`0A000`), naming the statement,
+the object and the TVIEW, when its issuer has the privileges of the TVIEW's owner.
+Another role's statement (the owner of a function a TVIEW calls) goes through: the
+TVIEW is marked invalid (`refused`, see [the invalid state](api.md#the-invalid-state))
+with a WARNING, its reads fail until it is repaired with `pg_tviews_reregister()` or
+replaced with `pg_tviews_create_or_replace()`.
+
 Two statements change the values a TVIEW reads without writing a row, and refresh the
 TVIEWs reading them in the statement: `ALTER TABLE … ALTER COLUMN … SET EXPRESSION`
 on a generated column a definition reads, and

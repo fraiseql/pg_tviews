@@ -13,6 +13,7 @@ use pgrx::prelude::*;
 use std::ffi::CStr;
 
 mod ctas;
+mod definitions;
 mod indexes;
 mod statements;
 mod tables;
@@ -171,6 +172,10 @@ unsafe extern "C-unwind" fn tview_process_utility_hook(
         return;
     }
 
+    // Whether pg_tviews issued the statement in its own work (a backing view
+    // replaced by pg_tviews_create_or_replace): read before the guards below
+    // open pg_tviews' own frame.
+    let ours = crate::owner::in_extension_work();
     let pass_through = {
         let _internal = crate::internal_ddl::InternalDdl::begin();
         // What pg_tviews does about the statement resolves nothing on the caller's
@@ -178,7 +183,7 @@ unsafe extern "C-unwind" fn tview_process_utility_hook(
         let _path = crate::owner::CatalogPath::pin();
         flush_before_transaction_end(call);
         // SAFETY: the hook's statement.
-        let follow_ups = unsafe { FollowUps::of(call.pstmt) };
+        let follow_ups = unsafe { FollowUps::of(call.pstmt, ours) };
         let pass_through = handle(decide(call).unwrap_or_else(|e| e.raise()), &mut call);
         pass_through.then(|| {
             follow_ups.prepare();
@@ -542,6 +547,8 @@ struct FollowUps {
     subscription_ddl: Option<SubscriptionDdl>,
     /// A catalog load the rebind trigger does not see.
     unbound_copy: Option<UnboundCopy>,
+    /// A view or function a TVIEW reaches, replaced or altered.
+    definition_change: Option<definitions::DefinitionChange>,
     /// DDL that may leave a LOGGED TVIEW reading an UNLOGGED relation: `SET
     /// UNLOGGED` of what it reads, `SET LOGGED` of the TVIEW, a partition
     /// created or attached.
@@ -549,8 +556,11 @@ struct FollowUps {
 }
 
 impl FollowUps {
+    /// `ours`: `pg_tviews` issued the statement in its own work; a definition it
+    /// changes there is its own to follow.
+    ///
     /// SAFETY: `pstmt` is null or the hook's valid statement.
-    unsafe fn of(pstmt: *mut pg_sys::PlannedStmt) -> Self {
+    unsafe fn of(pstmt: *mut pg_sys::PlannedStmt, ours: bool) -> Self {
         if !extension_installed() {
             return Self {
                 column_rename: None,
@@ -568,6 +578,7 @@ impl FollowUps {
                 replica_writes: Vec::new(),
                 subscription_ddl: None,
                 unbound_copy: None,
+                definition_change: None,
                 may_unlog_source: false,
             };
         }
@@ -612,6 +623,11 @@ impl FollowUps {
                 replica_writes: replica_writes_of(pstmt),
                 subscription_ddl: subscription_ddl_of(pstmt).unwrap_or_else(|e| e.raise()),
                 unbound_copy: unbound_copy_of(pstmt).unwrap_or_else(|e| e.raise()),
+                definition_change: if ours {
+                    None
+                } else {
+                    definitions::definition_change_of(pstmt).unwrap_or_else(|e| e.raise())
+                },
                 may_unlog_source: !crate::revision::in_own_script()
                     && (persistence_change_of(pstmt).is_some()
                         || partition_ddl_of(pstmt)
@@ -655,6 +671,11 @@ impl FollowUps {
     fn run(self) {
         if self.may_unlog_source
             && let Err(e) = crate::ddl::create::refuse_unlogged_reads(None)
+        {
+            e.raise();
+        }
+        if let Some(change) = &self.definition_change
+            && let Err(e) = change.follow()
         {
             e.raise();
         }

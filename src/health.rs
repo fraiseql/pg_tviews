@@ -57,6 +57,7 @@ pub(crate) fn health_check() -> Vec<(String, String, String, String)> {
             change_feed_check(),
             time_handoff_check(),
             reregister_check(),
+            invalid_check(),
             trigger_check(),
             count_check(),
         ]);
@@ -631,12 +632,41 @@ fn reregister_check() -> Check {
     if found.is_empty() {
         ok("reregister", "No TVIEW needs re-registration")
     } else {
-        warning(
+        error(
             "reregister",
             format!(
                 "{} left to re-register: {}; fix each and run \
                  SELECT tviews.pg_tviews_reregister('<TVIEW>'), or \
                  SELECT * FROM tviews.pg_tviews_reregister_all()",
+                count(found.len(), "TVIEW"),
+                found.join("; ")
+            ),
+        )
+    }
+}
+
+/// TVIEWs marked invalid ([`crate::invalid`]): their reads fail until they are
+/// repaired. Each is named with its marks; a TVIEW reading one is not listed.
+fn invalid_check() -> Check {
+    let sql = format!(
+        "SELECT pg_catalog.format('tv_%s: %s', m.entity, \
+                pg_catalog.string_agg(pg_catalog.replace(k, ':', ' ('), '), ' ORDER BY k) || ')') \
+         FROM {schema}.pg_tview_meta m, pg_catalog.jsonb_object_keys(m.invalid) k \
+         GROUP BY m.entity ORDER BY m.entity",
+        schema = crate::utils::ext_schema(),
+    );
+    let found = match crate::utils::spi::rows(&sql, &[], |row| Ok(row.get::<String>(1)?)) {
+        Ok(rows) => rows.into_iter().flatten().collect::<Vec<_>>(),
+        Err(e) => return error("invalid", format!("could not be checked: {e}")),
+    };
+    if found.is_empty() {
+        ok("invalid", "No TVIEW is marked invalid")
+    } else {
+        error(
+            "invalid",
+            format!(
+                "{} refusing reads until repaired: {}; the read error's hint names each repair \
+                 (pg_tviews_refresh, or pg_tviews_reregister for refused and unbound)",
                 count(found.len(), "TVIEW"),
                 found.join("; ")
             ),
