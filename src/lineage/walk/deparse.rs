@@ -22,12 +22,15 @@ impl Walker<'_> {
         crate::utils::guard_depth();
         // SAFETY: each node is checked by tag before it is cast.
         unsafe {
+            // walk: U not written: opaque, or the guard dropped (refresh more)
             match tag(expr)? {
                 pg_sys::NodeTag::T_Var => {
+                    // walk: U a Var with no term: not written, as above
                     let term = term_of(expr)?;
                     next_var();
                     term_sql(&term)
                 }
+                // walk: U as above
                 pg_sys::NodeTag::T_Param => term_sql(&term_of(expr)?),
                 pg_sys::NodeTag::T_Const => self.deparse_const(expr.cast()),
                 pg_sys::NodeTag::T_OpExpr => {
@@ -78,6 +81,7 @@ impl Walker<'_> {
             let mut varlena = false;
             pg_sys::getTypeOutputInfo((*c).consttype, &raw mut output, &raw mut varlena);
             let text = cstr(pg_sys::OidOutputFunctionCall(output, (*c).constvalue));
+            // walk: U a constant whose text holds a NUL: not written, as above
             Some(Sql::text(format!("{}::{ty}", quote_literal(&text)?)))
         }
     }
@@ -99,11 +103,14 @@ impl Walker<'_> {
             match *args {
                 [arg] => {
                     sql.push_text(&format!("OPERATOR({name}) "));
+                    // walk: U not written: opaque, or the guard dropped (refresh more)
                     sql.push_sql(self.deparse(arg, term_of, next_var)?);
                 }
                 [l, r] => {
+                    // walk: U not written: opaque, or the guard dropped (refresh more)
                     sql.push_sql(self.deparse(l, term_of, next_var)?);
                     sql.push_text(&format!(" OPERATOR({name}) "));
+                    // walk: U not written: opaque, or the guard dropped (refresh more)
                     sql.push_sql(self.deparse(r, term_of, next_var)?);
                 }
                 // walk: U an operator of no or three arguments: not written, as above
@@ -131,11 +138,13 @@ impl Walker<'_> {
                 return None;
             };
             let mut sql = Sql::text("(");
+            // walk: U not written: opaque, or the guard dropped (refresh more)
             sql.push_sql(self.deparse(l, term_of, next_var)?);
             sql.push_text(&format!(
                 " OPERATOR({name}) {} (",
                 if (*op).useOr { "ANY" } else { "ALL" }
             ));
+            // walk: U not written: opaque, or the guard dropped (refresh more)
             sql.push_sql(self.deparse(r, term_of, next_var)?);
             sql.push_text("))");
             Some(sql)
@@ -174,6 +183,7 @@ impl Walker<'_> {
                 if (*f).funcvariadic && i == last {
                     sql.push_text("VARIADIC ");
                 }
+                // walk: U not written: opaque, or the guard dropped (refresh more)
                 sql.push_sql(self.deparse(arg, term_of, next_var)?);
             }
             sql.push_text(")");
@@ -193,6 +203,7 @@ impl Walker<'_> {
     ) -> Option<Sql> {
         let mut sql = Sql::text("(");
         // SAFETY: the caller's valid expression.
+        // walk: U not written: opaque, or the guard dropped (refresh more)
         sql.push_sql(unsafe { self.deparse(arg, term_of, next_var)? });
         sql.push_text(&format!(")::{}", self.type_name(ty.0, ty.1)));
         Some(sql)
@@ -213,6 +224,7 @@ impl Walker<'_> {
             let mut sql = Sql::text("(");
             if (*b).boolop == pg_sys::BoolExprType::NOT_EXPR {
                 sql.push_text("NOT ");
+                // walk: n/a(a NOT of no argument: a tree PostgreSQL never builds)
                 sql.push_sql(self.deparse(*args.first()?, term_of, next_var)?);
             } else {
                 let joiner = if (*b).boolop == pg_sys::BoolExprType::AND_EXPR {
@@ -224,6 +236,7 @@ impl Walker<'_> {
                     if i > 0 {
                         sql.push_text(joiner);
                     }
+                    // walk: U not written: opaque, or the guard dropped (refresh more)
                     sql.push_sql(self.deparse(arg, term_of, next_var)?);
                 }
             }
@@ -303,9 +316,11 @@ impl Walker<'_> {
         for &f in &funcids {
             match aggregate_parts(f) {
                 Some(found) => parts.extend(found),
+                // walk: U an aggregate with unreadable parts counts as an untracked function
                 None if !self.graph.untracked_functions.contains(&f.to_u32()) => {
                     self.graph.untracked_functions.push(f.to_u32());
                 }
+                // walk: n/a(an untracked function listed once)
                 None => {}
             }
         }

@@ -67,6 +67,7 @@ pub fn reads(view_oid: Oid) -> TViewResult<Vec<SettingRead>> {
 pub fn check(view_oid: Oid) -> TViewResult<Vec<String>> {
     let reads = reads(view_oid)?;
     if let Some(read) = reads.iter().find(|r| r.decides_rows) {
+        // walk: n/a(a refusal message)
         let named = read.name.as_deref().map_or_else(
             || "a setting it names by an expression".to_string(),
             |n| format!("the setting {n}"),
@@ -83,6 +84,7 @@ pub fn check(view_oid: Oid) -> TViewResult<Vec<String>> {
         });
     }
     let mut names: Vec<String> = Vec::new();
+    // walk: n/a(one named by an expression is read in the frame, unreported)
     for name in reads.into_iter().filter_map(|r| r.name) {
         if !names.contains(&name) {
             names.push(name);
@@ -192,6 +194,7 @@ unsafe fn expressions(node: *mut pg_sys::Node, mode: Mode, walk: &mut Walk) -> T
     // SAFETY: `inner` outlives the walk, which only reads `node`.
     unsafe { walker(node, std::ptr::from_mut(&mut inner).cast()) };
     walk.reads.append(&mut inner.walk.reads);
+    // walk: n/a(the walk's own error, passed up)
     inner.error.map_or(Ok(()), Err)
 }
 
@@ -207,6 +210,7 @@ struct Inner {
 unsafe fn constant_name(args: *mut pg_sys::List) -> Option<String> {
     // SAFETY: a valid list; a Const of type text holds a text datum.
     unsafe {
+        // walk: n/a(a call of no argument: no name)
         let first = *elements::<pg_sys::Node>(args).first()?;
         if tag(first) != Some(pg_sys::NodeTag::T_Const) {
             return None;
@@ -231,6 +235,7 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
             return true;
         }
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => false,
             Some(pg_sys::NodeTag::T_Query) => {
                 let query = node.cast::<pg_sys::Query>();

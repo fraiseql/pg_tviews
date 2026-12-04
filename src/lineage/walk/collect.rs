@@ -27,6 +27,7 @@ pub(super) unsafe fn referenced_columns(
         unsafe {
             let refs = &mut *ctx.cast::<Refs>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     let var = node.cast::<pg_sys::Var>();
@@ -169,6 +170,7 @@ pub(super) unsafe fn column_read_counts(
         unsafe {
             let refs = &mut *ctx.cast::<Refs>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     let var = node.cast::<pg_sys::Var>();
@@ -338,6 +340,7 @@ pub(super) unsafe fn collect_vars(node: *mut pg_sys::Node, out: &mut Vec<*mut pg
         // SAFETY: `ctx` is the Vec passed below; `node` is valid.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     (*ctx.cast::<Vec<*mut pg_sys::Var>>()).push(node.cast());
@@ -365,6 +368,7 @@ pub(super) unsafe fn collect_params(node: *mut pg_sys::Node, out: &mut Vec<*mut 
         // SAFETY: `ctx` is the Vec passed below; `node` is valid.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Param) => {
                     (*ctx.cast::<Vec<*mut pg_sys::Param>>()).push(node.cast());
@@ -395,6 +399,7 @@ pub(super) unsafe fn collect_sublinks(
         // SAFETY: `ctx` is the Vec passed below; `node` is valid.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_SubLink) => {
                     (*ctx.cast::<Vec<*mut pg_sys::SubLink>>()).push(node.cast());
@@ -458,6 +463,7 @@ pub(super) unsafe fn collect_functions(node: *mut pg_sys::Node, out: &mut Vec<Oi
         unsafe {
             let out = &mut *ctx.cast::<Vec<Oid>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => return false,
                 Some(pg_sys::NodeTag::T_SubLink | pg_sys::NodeTag::T_Query) => return false,
                 Some(pg_sys::NodeTag::T_SortGroupClause) => {

@@ -125,7 +125,9 @@ impl Walker<'_> {
     pub(super) unsafe fn tview_key_of(&self, var: *mut pg_sys::Var) -> Option<String> {
         // SAFETY: fields of a valid Var; RTE lists of valid levels.
         unsafe {
+            // walk: n/a(a Var, level or entry out of range: never built)
             let index = self.level_of((*var).varlevelsup as usize)?;
+            // walk: n/a(a Var, level or entry out of range: never built)
             let rtindex = usize::try_from((*var).varno).ok()?;
             let Some(RteInfo::Tview { entity, relid, .. }) =
                 self.levels[index].rtes.get(rtindex.wrapping_sub(1))
@@ -188,6 +190,7 @@ impl Walker<'_> {
                 if p.paramkind != pg_sys::ParamKind::PARAM_SUBLINK {
                     return None;
                 }
+                // walk: n/a(a Var, level or entry out of range: never built)
                 match outputs.get(usize::try_from(p.paramid).ok()?.checked_sub(1)?)? {
                     Resolved::Alt(terms, _) => Some(terms.clone()),
                     Resolved::Opaque => None,
@@ -360,6 +363,7 @@ impl Walker<'_> {
                 .map(|(s, _)| s.levelsup)
                 .min()
         };
+        // walk: U maps nothing: found otherwise or recomputed
         let (la, lb) = (level_of(a)?, level_of(b)?);
         let depth = |l: usize| {
             if l == usize::MAX {

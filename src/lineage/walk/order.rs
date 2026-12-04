@@ -152,6 +152,7 @@ unsafe fn rte(query: *mut pg_sys::Query, rti: usize) -> Option<*mut pg_sys::Rang
     // SAFETY: the range table of a valid Query.
     unsafe {
         elements::<pg_sys::RangeTblEntry>((*query).rtable)
+            // walk: n/a(a Var, level or entry out of range: never built)
             .get(rti.checked_sub(1)?)
             .copied()
     }
@@ -228,6 +229,7 @@ unsafe fn conjuncts(node: *mut pg_sys::Node) -> Vec<*mut pg_sys::Node> {
     // SAFETY: checked by tag before each cast.
     unsafe {
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => Vec::new(),
             Some(pg_sys::NodeTag::T_List) => elements::<pg_sys::Node>(node.cast())
                 .into_iter()
@@ -348,6 +350,7 @@ unsafe fn visit_join(
                         };
                         let side: HashSet<usize> = leaves(nullable).into_iter().collect();
                         let narrowed: HashSet<usize> = match allowed {
+                            // walk: n/a(no narrowing yet: every relation of the side)
                             None => side,
                             Some(a) => side.intersection(a).copied().collect(),
                         };
@@ -399,6 +402,7 @@ impl Level<'_> {
                 if (*var).varlevelsup != 0 {
                     return None;
                 }
+                // walk: n/a(a Var, level or entry out of range: never built)
                 let entry = rte(self.query, index((*var).varno))?;
                 let attno = (*var).varattno;
                 let list = match (*entry).rtekind {
@@ -410,6 +414,7 @@ impl Level<'_> {
                 if attno <= 0 {
                     return None;
                 }
+                // walk: n/a(a Var, level or entry out of range: never built)
                 node = strip(*elements::<pg_sys::Node>(list).get(index(attno) - 1)?);
             }
             None
@@ -473,6 +478,7 @@ impl Level<'_> {
             unsafe {
                 let ctx = &*ctx.cast::<Ctx<'_, '_>>();
                 match tag(node) {
+                    // walk: n/a(a null node: nothing to visit)
                     None => false,
                     // A scalar subquery is one value when every column of this level
                     // it reads is known (its own sites are checked where it is visited).
@@ -605,6 +611,7 @@ pub fn repeating_relation(view_oid: Oid, output: &str) -> TViewResult<Option<Rep
         let known: HashSet<Col> = elements::<pg_sys::TargetEntry>((*query).targetList)
             .into_iter()
             .filter(|&te| !(*te).resjunk && cstr((*te).resname) == output)
+            // walk: U an output that is no column: nothing known of it
             .filter_map(|te| level.column((*te).expr.cast()))
             .collect();
         let Some(&(keyed, _)) = known.iter().next() else {
@@ -670,6 +677,7 @@ unsafe fn tier_attnum(relid: Oid) -> Option<i16> {
         if pg_sys::get_rel_relkind(relid) != pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed() {
             return None;
         }
+        // walk: n/a(a constant name holds no NUL)
         let name = std::ffi::CString::new(crate::utils::TIER_COLUMN).ok()?;
         let attnum = pg_sys::get_attnum(relid, name.as_ptr());
         (attnum > 0).then_some(attnum)
@@ -716,6 +724,7 @@ impl Checker {
                         let columns: Vec<i16> = (*form).indkey.values.as_slice(n).to_vec();
                         let mut tests: *mut pg_sys::List = std::ptr::null_mut();
                         if !(*form).indnullsnotdistinct {
+                            // walk: n/a(a NOT NULL column needs no test)
                             for test in columns.iter().filter_map(|&a| not_null(a)) {
                                 tests = pg_sys::lappend(tests, test.cast());
                             }
@@ -1175,6 +1184,7 @@ impl Checker {
         // SAFETY: nodes of a valid Query.
         unsafe {
             let columns = |exprs: &[*mut pg_sys::Node]| -> HashSet<Col> {
+                // walk: U an expression is no column: nothing known of it
                 exprs.iter().filter_map(|&e| level.column(e)).collect()
             };
             let mut with_sort = columns(given);
@@ -1187,6 +1197,7 @@ impl Checker {
                 let last: Vec<String> = match target {
                     // Each relation still undetermined once the ones named before it
                     // are: the keys to append, and no more.
+                    // walk: n/a(no target named: every relation still undetermined)
                     None => {
                         let relations = leaves((*level.query).jointree.cast());
                         let (mut det, mut named, mut forced) = (det, Vec::new(), HashSet::new());
@@ -1254,6 +1265,7 @@ impl Checker {
                             let column = index(a)
                                 .checked_sub(1)
                                 .and_then(|i| columns.get(i))
+                                // walk: n/a(a refusal message)
                                 .map_or_else(String::new, |&c| {
                                     cstr((*c.cast::<pg_sys::String>()).sval)
                                 });
@@ -1264,6 +1276,7 @@ impl Checker {
                 });
             match key {
                 Some(key) => format!("{name} {alias} (append {key})"),
+                // walk: n/a(a refusal message)
                 None => format!("{name} {alias} (it has no unique key on NOT NULL columns)"),
             }
         }
@@ -1431,6 +1444,7 @@ impl Checker {
     ) -> Option<String> {
         // SAFETY: nodes of a valid Aggref.
         unsafe {
+            // walk: n/a(an aggregate its row order does not change)
             let name = sensitive_aggregate((*agg).aggfnoid, &agg_arg_types(agg))?;
             if (*agg).agglevelsup != 0 {
                 // An aggregate over the rows of an outer level, written in a
@@ -1549,6 +1563,7 @@ impl Checker {
     fn place(&self) -> String {
         self.view_name
             .as_ref()
+            // walk: n/a(a refusal message)
             .map_or_else(|| "the definition".to_string(), |v| format!("view {v}"))
     }
 }
@@ -1732,11 +1747,13 @@ unsafe fn find_cte(
         let up = index((*entry).ctelevelsup);
         let mut levels: Stack = level.stack.clone();
         levels.push(level.query);
+        // walk: n/a(a Var, level or entry out of range: never built)
         let at = levels.len().checked_sub(up + 1)?;
         let owner = levels[at];
         let name = cstr((*entry).ctename);
         let cte = elements::<pg_sys::CommonTableExpr>((*owner).cteList)
             .into_iter()
+            // walk: n/a(a Var, level or entry out of range: never built)
             .find(|&c| cstr((*c).ctename) == name)?;
         levels.truncate(at + 1);
         Some((cte, levels))
@@ -1823,6 +1840,7 @@ unsafe fn level_functions(
         unsafe {
             let found = &mut *ctx.cast::<Found>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Aggref) => {
                     found.aggregates.push(node.cast());
@@ -1859,7 +1877,7 @@ unsafe fn level_functions(
 /// `ARRAY(SELECT …)`.
 ///
 /// SAFETY: `query` is a valid Query.
-unsafe fn sublinks(query: *mut pg_sys::Query) -> Vec<(*mut pg_sys::Query, bool)> {
+pub(super) unsafe fn sublinks(query: *mut pg_sys::Query) -> Vec<(*mut pg_sys::Query, bool)> {
     #[pg_guard]
     unsafe extern "C-unwind" fn walker(
         node: *mut pg_sys::Node,
@@ -1869,6 +1887,7 @@ unsafe fn sublinks(query: *mut pg_sys::Query) -> Vec<(*mut pg_sys::Query, bool)>
         unsafe {
             let out = &mut *ctx.cast::<Vec<(*mut pg_sys::Query, bool)>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_SubLink) => {
                     let link = node.cast::<pg_sys::SubLink>();

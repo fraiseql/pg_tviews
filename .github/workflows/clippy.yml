@@ -44,8 +44,10 @@ jobs:
         run: scripts/check-module-layers.sh
       - name: Check the module layers check flags every defect it should
         run: test/scripts/check-module-layers-test.sh
-      - name: Check every fallback of the lineage walker is tagged
+      - name: Tag lint of the lineage walker (every fallback site says what it does)
         run: scripts/check-walk-arms.sh
+      - name: Check the walker tag lint flags every kind of untagged site
+        run: test/scripts/check-walk-arms-test.sh
       - name: Check the lineage walker resolves levels in one place (CTE bodies)
         run: scripts/check-level-arith.sh
       - name: Check the level check flags every form it should

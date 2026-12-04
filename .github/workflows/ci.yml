@@ -154,6 +154,12 @@ jobs:
           source test/lib/modes.sh
           MODES="$MODES_ALL" ./test/sql/differential/gen/run.sh 5 "1" 40
 
+      # The read-set checks, each shown to catch a wrong read set: the planner
+      # check in both directions (mutants W01, W03) and the perturbation (W02).
+      - name: Read-set checks (test/sql/differential/readset-checks.sh)
+        if: ${{ !cancelled() && matrix.preload == '' }}
+        run: ./test/sql/differential/readset-checks.sh 10 "1"
+
       # What the oracle cannot see: each shape's stored plan and triggers, and the
       # feed of a fixed script, against test/sql/differential/expected/.
       - name: Golden files (test/sql/differential/golden.sh)

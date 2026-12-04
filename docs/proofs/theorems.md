@@ -124,8 +124,13 @@ function was seen; and no arm of the walker passes over a node silently.
 `test/sql/regress/cascade/regress_unchanged_reads.sql`,
 `test/sql/regress/lineage/regress_order_rule.sql`, `test/sql/differential/readset-checks.sh`
 (independently of the walker, the planner's check at creation and the generator's
-perturbation of the columns outside `C` each catch a wrong read set), and
-`scripts/check-walk-arms.sh`.
+perturbation of the columns outside `C` each catch a wrong read set; the planner's check
+runs both ways: every column the plan reads is in `C`, and every column of `C` of a table
+some query level reads in its own `FROM` is read by the plan. A table read only through a
+subquery, CTE or view in `FROM` is exempt from the second way: the walk counts every
+output of those as read and the planner drops the ones nothing reads, so `C` may hold
+more than the plan reads there, which costs refreshes, not freshness), and the tag lint
+`scripts/check-walk-arms.sh` (every fallback site of the walker tagged).
 
 **T2. Statement-path skip.** T1, with its order assumption, for a statement's transition
 tables: if `T` has no virtual generated column in `C` and every old/new pair agrees

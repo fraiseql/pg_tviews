@@ -81,10 +81,12 @@ impl Walk {
                 .levels
                 .len()
                 .checked_sub(up + 1)
+                // walk: n/a(a Var, level or entry out of range: never built)
                 .and_then(|i| self.levels.get(i))?;
             let rtable = elements::<pg_sys::RangeTblEntry>((*query).rtable);
             let rte = *index((*var).varno)
                 .checked_sub(1)
+                // walk: n/a(a Var, level or entry out of range: never built)
                 .and_then(|i| rtable.get(i))?;
             let table = cstr(pg_sys::format_type_be_qualified(pg_sys::get_rel_type_id(
                 (*rte).relid,
@@ -126,6 +128,7 @@ fn function_refusal(funcid: Oid) -> Option<String> {
              written and store it in a column instead"
         ));
     }
+    // walk: n/a(a function neither volatile nor a session reader breaks no rule)
     let reads = builtin.then(|| session_reader(&name)).flatten()?;
     Some(format!(
         "the definition calls {shown}, which reads {reads}, not the rows: its value changes \
@@ -258,6 +261,7 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
             return true;
         }
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => false,
             Some(pg_sys::NodeTag::T_Var) => {
                 walk.refused = walk.system_column(node.cast::<pg_sys::Var>());

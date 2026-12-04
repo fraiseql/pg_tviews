@@ -20,6 +20,7 @@ impl Walker<'_> {
                 graph
                     .conjuncts
                     .iter()
+                    // walk: n/a(only an equality holds key columns)
                     .filter_map(|c| c.equality.as_ref())
                     .flat_map(|(x, y)| [x, y]),
             )
@@ -54,6 +55,7 @@ impl Walker<'_> {
                 // row maps to its own key, so nothing gets a key root.
                 let opaque = top_opaque_reason(query);
                 let flags = Flags {
+                    // walk: n/a(the reason of an enclosing level carries down)
                     opaque_level: opaque.clone().or_else(|| flags.opaque_level.clone()),
                     ..flags.clone()
                 };
@@ -108,11 +110,13 @@ impl Walker<'_> {
                         // walk: n/a(a set operation's leaf names an entry of its range table)
                         continue;
                     };
+                    // walk: n/a(the reason of an enclosing level carries down)
                     let opaque = whole.clone().or_else(|| top_opaque_reason((*rte).subquery));
                     let mut unions = flags.unions.clone();
                     unions.push((union, branch));
                     let leaf_flags = Flags {
                         unions: unions.clone(),
+                        // walk: n/a(the reason of an enclosing level carries down)
                         opaque_level: opaque.clone().or_else(|| flags.opaque_level.clone()),
                         ..flags.clone()
                     };
@@ -181,7 +185,9 @@ impl Walker<'_> {
             let flags = Flags {
                 opaque_level: opaque
                     .clone()
+                    // walk: n/a(the reason of an enclosing level carries down)
                     .or_else(|| partitioned.then(|| WINDOW_REASON.to_string()))
+                    // walk: n/a(the reason of an enclosing level carries down)
                     .or_else(|| flags.opaque_level.clone()),
                 ..flags.clone()
             };
@@ -219,6 +225,7 @@ impl Walker<'_> {
                 self.wanted = match read.get(&(i + 1)) {
                     Some(Some(columns)) => Some(columns.clone()),
                     Some(None) => None,
+                    // walk: n/a(an entry this level reads no column of: nothing wanted of it)
                     None => Some(HashSet::new()),
                 };
                 let info = self.rte(rte, flags);
@@ -313,6 +320,7 @@ impl Walker<'_> {
             let key_columns = |clause: *mut pg_sys::List| -> Vec<Column> {
                 tles.iter()
                     .filter(|tle| in_clause((***tle).ressortgroupref, clause))
+                    // walk: U a DISTINCT ON entry that is no column: no key column is read off it
                     .filter_map(|tle| match self.resolve_expr((**tle).expr.cast()) {
                         Resolved::Col(c) => Some(c),
                         // walk: U a DISTINCT ON entry that is no column: no key column is read
@@ -421,6 +429,7 @@ impl Walker<'_> {
             }
             Resolved::Alt(terms, holes) => {
                 for term in terms {
+                    // walk: n/a(a term reading no table keeps the scope of its rows)
                     let term_scope = term.occs().first().map_or_else(
                         || scope.clone(),
                         |&o| self.graph.occurrences[o].unions.clone(),
@@ -440,6 +449,7 @@ impl Walker<'_> {
         let cte_parent = self
             .cte_parent
             .take()
+            // walk: n/a(the enclosing level when no CTE lookup is pending)
             .or_else(|| self.levels.len().checked_sub(1));
         self.levels.push(Level {
             query,
@@ -625,9 +635,11 @@ impl Walker<'_> {
                 }
                 let inner = match self.ctx.tview_views.get(&relid) {
                     Some(entity) => Flags {
+                        // walk: n/a(the outermost TVIEW's view keeps its name)
                         via_tview: flags.via_tview.clone().or_else(|| Some(entity.clone())),
                         ..flags.clone()
                     },
+                    // walk: n/a(a view that is no TVIEW's)
                     None => Flags {
                         via_view: flags.via_view.clone().or(Some(qualified)),
                         ..flags.clone()
@@ -646,6 +658,7 @@ impl Walker<'_> {
                         Some(Resolved::Col(c)) => vec![c.clone()],
                         Some(Resolved::Alt(terms, _)) => terms
                             .iter()
+                            // walk: U a key under a set operation that is no column: no lookup
                             .filter_map(|t| match t {
                                 Resolved::Col(c) => Some(c.clone()),
                                 // walk: U a key under a set operation that is no column: no
@@ -695,6 +708,7 @@ impl Walker<'_> {
             }
             match unnest_array((*function).funcexpr) {
                 Some(array) => RteInfo::Outputs(vec![self.computed(array, true)]),
+                // walk: U a function in FROM other than unnest of one array: opaque
                 None => RteInfo::Other,
             }
         }
@@ -704,6 +718,7 @@ impl Walker<'_> {
     /// `varlevelsup`, `ctelevelsup` and `agglevelsup` the walker resolves goes
     /// through here: see [`Walker::level_up`].
     pub(super) fn level_of(&self, levelsup: usize) -> Option<usize> {
+        // walk: n/a(a Var, level or entry out of range: never built)
         self.level_up(self.levels.len().checked_sub(1)?, levelsup)
     }
 
@@ -712,6 +727,7 @@ impl Walker<'_> {
     /// references it, but its outer references count from the level that
     /// defines it, as PostgreSQL numbers them.
     pub(super) fn level_up(&self, from: usize, levelsup: usize) -> Option<usize> {
+        // walk: n/a(a Var, level or entry out of range: never built)
         climb(from, levelsup, |level| self.levels.get(level)?.cte_parent)
     }
 
@@ -723,6 +739,7 @@ impl Walker<'_> {
         name: &str,
         levelsup: usize,
     ) -> Option<(*mut pg_sys::CommonTableExpr, usize)> {
+        // walk: n/a(a Var, level or entry out of range: never built)
         let level = self.level_of(levelsup)?;
         let query = self.levels[level].query;
         // SAFETY: the CTE list of a valid Query.
@@ -747,6 +764,7 @@ impl Walker<'_> {
         // SAFETY: each node is checked by tag before it is cast.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => Ok(HashSet::new()),
                 Some(pg_sys::NodeTag::T_RangeTblRef) => {
                     let rtindex = super::index((*node.cast::<pg_sys::RangeTblRef>()).rtindex);
@@ -836,6 +854,7 @@ pub(super) fn climb(
 ) -> Option<usize> {
     let mut level = from;
     for _ in 0..levelsup {
+        // walk: n/a(a Var, level or entry out of range: never built)
         level = parent(level)?;
     }
     Some(level)

@@ -54,6 +54,7 @@ pub(super) unsafe fn top_opaque_reason(query: *mut pg_sys::Query) -> Option<Stri
     // SAFETY: fields of a valid Query.
     unsafe {
         opaque_reason(query, false)
+            // walk: n/a(the second reason, looked for when the first finds none)
             .or_else(|| {
                 (*query)
                     .hasTargetSRFs
@@ -324,6 +325,7 @@ pub(super) unsafe fn equality(
 
 /// SQL string literal of `text`, quoted by PostgreSQL (`quote_literal()`).
 pub(super) fn quote_literal(text: &str) -> Option<String> {
+    // walk: U a text holding a NUL: not quoted, the constant is not written
     let c = std::ffi::CString::new(text).ok()?;
     // SAFETY: a NUL-terminated string; the palloc'd result is copied.
     Some(cstr(unsafe { pg_sys::quote_literal_cstr(c.as_ptr()) }))
