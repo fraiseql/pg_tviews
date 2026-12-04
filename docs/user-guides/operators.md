@@ -193,7 +193,7 @@ large tables run the reported statements with `CREATE INDEX CONCURRENTLY` instea
 | Symptom | Cause | Fix |
 |---|---|---|
 | A read fails with `55000` "… is invalid" | writes `pg_tviews` missed or cannot follow: triggers disabled on a table it reads, a subscription writing one, a restored or refused plan ([the invalid state](../reference/api.md#the-invalid-state)) | the repair the hint names: `pg_tviews_refresh` once the triggers fire again or the table left the subscription, `pg_tviews_reregister` for a plan |
-| A write fails with `55000` naming `session_replication_role = replica` | `pg_tviews`' triggers do not fire in replica mode | write with `session_replication_role = origin`; for a bulk change, `pg_tviews_suspend_triggers()` |
+| A write fails with `55000` naming `session_replication_role = replica` | `pg_tviews`' triggers do not fire in replica mode; tools that load in it (`pgcopydb`, `pg_restore --disable-triggers` as a superuser) meet this too | write with `session_replication_role = origin`; for a bulk change, `pg_tviews_suspend_triggers()`; copy a database with its `tv_*` data excluded, then `pg_tviews_refresh` each TVIEW |
 | `0A000` on `DROP TRIGGER` or `ENABLE REPLICA`/`ALWAYS TRIGGER` | the trigger is one of `pg_tviews`' | leave it: dropping its TVIEW drops it |
 | A write fails naming a TVIEW, hint `pg_tviews_reregister` | its stored plan does not decode or no longer matches the tables | `SELECT tviews.pg_tviews_reregister('<entity>');` |
 | `COMMIT` fails with `55000`, refresh work still queued | a missing or disabled flush trigger | `pg_tviews_reregister`, then check `pg_tviews_check_health()` |
