@@ -1014,7 +1014,7 @@ fn tier_partitions_check() -> Check {
         let mut missing = Vec::new();
         for (meta, name) in tiered {
             for (tier, which) in [('h', "hot"), ('c', "cold")] {
-                if crate::ddl::create::partition_of(meta.tview_oid, tier)?.is_none() {
+                if crate::catalog::queries::partition_of(meta.tview_oid, tier)?.is_none() {
                     missing.push(format!("{name} ({which})"));
                 }
             }

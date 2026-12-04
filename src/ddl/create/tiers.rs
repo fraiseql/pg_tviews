@@ -226,7 +226,7 @@ pub fn current(entity: &str, table: pg_sys::Oid) -> TViewResult<Option<Tiers>> {
     }))
 }
 
-pub use crate::catalog::queries::partition_of;
+use crate::catalog::queries::partition_of;
 
 /// The name of `table`'s partition of `tier` (`hot`, `cold`), fitted to 63 bytes.
 #[must_use]

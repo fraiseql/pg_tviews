@@ -266,7 +266,7 @@ pub fn install(table_oid: pg_sys::Oid) -> TViewResult<()> {
     install_on(table_oid)?;
     let mut tiered = false;
     for tier in ['h', 'c'] {
-        if let Some(partition) = crate::ddl::create::partition_of(table_oid, tier)? {
+        if let Some(partition) = crate::catalog::queries::partition_of(table_oid, tier)? {
             install_on(partition)?;
             tiered = true;
         }

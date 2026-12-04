@@ -25,7 +25,7 @@ pub use tablespace::{
     tablespace_oid,
 };
 pub(crate) use tiers::current as current_tiers;
-pub use tiers::{TIER_COLUMN, Tiers, TiersDeclared, partition_name, partition_of};
+pub use tiers::{TIER_COLUMN, Tiers, TiersDeclared, partition_name};
 
 #[cfg(test)]
 mod tests;

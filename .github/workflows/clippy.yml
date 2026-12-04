@@ -40,8 +40,10 @@ jobs:
         run: scripts/check-tier-writes-name-parent.sh
       - name: Check the tier write checks flag every form they should
         run: test/scripts/check-tier-writes-test.sh
-      - name: Check the lower modules form layers (no dependency cycle)
+      - name: Check the modules form layers (no new dependency cycle)
         run: scripts/check-module-layers.sh
+      - name: Check the module layers check flags every defect it should
+        run: test/scripts/check-module-layers-test.sh
       - name: Check every fallback of the lineage walker is tagged
         run: scripts/check-walk-arms.sh
       - name: Check the lineage walker resolves levels in one place (CTE bodies)
@@ -58,6 +60,8 @@ jobs:
         run: scripts/check-isolation-schedule.sh
       - name: Check the isolation schedule check flags every defect it should
         run: test/scripts/check-isolation-schedule-test.sh
+      - name: Check the disclosure check accepts none and refuses empty, truncated or mixed files
+        run: test/scripts/check-disclosure-test.sh
       - name: Check shapes.md is generated from dialect.toml, and its evidence exists
         run: python3 -I scripts/gen-shapes.py --check
       - name: Check the generator names a rule for every production of dialect.toml

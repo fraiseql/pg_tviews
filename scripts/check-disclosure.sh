@@ -13,7 +13,10 @@
 # override with DISCLOSURE_PATTERNS): one rule per line, `ID<TAB>regex`, where
 # regex is an extended, case-insensitive regex; `re1 && re2` matches when every
 # part matches in the same file or the same commit. Lines starting with # and
-# blank lines are ignored.
+# blank lines are ignored. While no private finding is open the file holds the
+# single directive `none` instead of rules: the check passes and says so. A file
+# with no rule and no `none` (empty, or cut short) fails, as does `none` beside
+# a rule.
 #
 # Usage:
 #   scripts/check-disclosure.sh                 HEAD's tree + commits not on any remote
@@ -50,8 +53,13 @@ fi
 
 ids=()
 rules=()
+none=0
 while IFS= read -r line || [[ -n $line ]]; do
     [[ -z ${line//[[:space:]]/} || $line == \#* ]] && continue
+    if [[ $line == none ]]; then
+        none=1
+        continue
+    fi
     if [[ $line != *$'\t'* ]]; then
         echo "check-disclosure: malformed rule (no tab): $line" >&2
         exit 2
@@ -59,6 +67,14 @@ while IFS= read -r line || [[ -n $line ]]; do
     ids+=("${line%%$'\t'*}")
     rules+=("${line#*$'\t'}")
 done <"$patterns"
+if ((none)); then
+    if ((${#rules[@]} > 0)); then
+        echo "check-disclosure: $patterns says none beside ${#rules[@]} rule(s)" >&2
+        exit 2
+    fi
+    echo "check-disclosure: no private finding open ($patterns says none)"
+    exit 0
+fi
 if ((${#rules[@]} == 0)); then
     echo "check-disclosure: $patterns holds no rule" >&2
     exit 2

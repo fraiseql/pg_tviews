@@ -141,7 +141,7 @@ pub(crate) fn follow_table_move(table: pg_sys::Oid) -> TViewResult<()> {
 /// derive: `ALTER TABLE … SET SCHEMA` and `RENAME` move the parent alone.
 fn follow_tier_partitions(table: pg_sys::Oid, schema: &str, name: &str) -> TViewResult<()> {
     for (tier, label) in [('h', "hot"), ('c', "cold")] {
-        let Some(partition) = crate::ddl::create::partition_of(table, tier)? else {
+        let Some(partition) = crate::catalog::queries::partition_of(table, tier)? else {
             continue;
         };
         let (current_schema, current_name) = relation_name(partition)?;
