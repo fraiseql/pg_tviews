@@ -180,16 +180,21 @@ pub unsafe fn check_read(query_desc: *const pg_sys::QueryDesc, eflags: i32) {
     {
         return;
     }
-    // SAFETY: the caller's query.
-    let relations = unsafe { range_relations(query_desc) };
-    if relations.is_empty() {
-        return;
-    }
     CHECKING.set(true);
     let guard = scopeguard(|| CHECKING.set(false));
     // SAFETY: the caller's query.
     let snapshot = unsafe { (*query_desc).snapshot };
-    let found = invalid_reads(&relations, snapshot);
+    let found = all_valid(snapshot).and_then(|valid| {
+        if valid {
+            return Ok(None);
+        }
+        // SAFETY: the caller's query.
+        let relations = unsafe { range_relations(query_desc) };
+        if relations.is_empty() {
+            return Ok(None);
+        }
+        invalid_reads(&relations, snapshot)
+    });
     drop(guard);
     match found {
         Ok(None) => {}
@@ -209,6 +214,28 @@ impl<F: FnMut()> Drop for ScopeGuard<F> {
 
 const fn scopeguard<F: FnMut()>(f: F) -> ScopeGuard<F> {
     ScopeGuard(f)
+}
+
+/// No TVIEW is invalid, under the latest snapshot or under `snapshot`: the
+/// common case, settled before the query's range table is read. Under
+/// `snapshot` it is only sure when no catalog row is newer than the snapshot's
+/// horizon; otherwise [`invalid_reads`] compares the two states. Parallel mode
+/// reads the catalog afresh on every call, so it goes straight there.
+fn all_valid(snapshot: pg_sys::Snapshot) -> TViewResult<bool> {
+    // SAFETY: a plain backend-global flag.
+    if unsafe { pg_sys::IsInParallelMode() } {
+        return Ok(false);
+    }
+    let state = latest()?;
+    if state.meta.is_none() {
+        return Ok(true);
+    }
+    // SAFETY: a valid snapshot; transaction ids compared as PostgreSQL does.
+    let before_snapshot = snapshot.is_null()
+        || state.newest_xmin.is_none_or(|newest| unsafe {
+            pg_sys::TransactionIdPrecedes(newest, (*snapshot).xmin)
+        });
+    Ok(state.quiet() && before_snapshot)
 }
 
 /// The first invalid TVIEW among `relations`, and why.
