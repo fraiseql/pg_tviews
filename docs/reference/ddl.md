@@ -666,25 +666,24 @@ user's new bio in each of its posts). A field computed from a column (`upper(u.b
 `COALESCE(u.bio, '')`), an array of embedded rows (`jsonb_agg`) and an embed two joins
 away are recomputed. `tviews.stats` counts both (`patch_applied`, `view_recomputes`).
 
-**Partitioned tables.** A partitioned table of any kind but `propagated` gets the
-row trigger, which PostgreSQL copies onto every partition, and maps each changed row
-from it: the transition tables of a statement trigger on the partitioned table would
-miss the rows of a statement that names a partition. Every partition, leaf or middle
-level, also gets the flush and `AFTER TRUNCATE` triggers, because a statement
-trigger fires only on the table the statement names. So a write or a `TRUNCATE` that
-targets a partition directly refreshes the TVIEW like one through the partitioned
-table, and a `TRUNCATE` of the partitioned table refreshes it in full, once.
+**Partitioned tables.** Every member of a partitioned table's tree, leaf or middle
+level, gets the triggers the partitioned table gets, because a statement trigger fires
+only on the table the statement names. A table the TVIEW's key comes from (`local`)
+gets the row trigger, which PostgreSQL copies onto every partition. One the TVIEW
+reaches through a join (`mapped`, as `tviews.registry.cascade_kinds` says) gets the
+delta triggers on every member: a statement naming the root, a middle level or a leaf
+maps its rows once, from the transition tables of the table it names, as a plain table
+does. So a write or a `TRUNCATE` that targets a partition directly refreshes the TVIEW
+like one through the partitioned table, and a `TRUNCATE` of the partitioned table
+refreshes it in full, once.
 
-Mapping each row is the cost of this: a partitioned table the TVIEW reaches through a join
-(`mapped`, as `tviews.registry.cascade_kinds` says) runs its mapping query once per
-changed row, where a plain table runs it once per statement over the statement's rows.
-On 20,000 rows read through one join (`test/bench/partition_capture/bench.sh`), an
-`INSERT` took about 9 times as long as on a plain table (5.8 s against 0.6 s), an
-`UPDATE` about 6 times (2.8 s against 0.4 s). A row of a partitioned table the TVIEW's
-key comes from (`local`) needs no query, and costs what a plain table's does. To avoid
-the cost, key the TVIEW on the partitioned table, read it through a join to its own key
-(`e.fk_cat = c.pk_cat`, `local`) rather than through another table, or write large
-batches to a plain staging table. Mapping once per statement is tracked in #341.
+A tree with a foreign partition is the exception: PostgreSQL collects no transition
+rows from a foreign partition, so such a tree keeps the row trigger and maps each changed
+row on its own. That costs a mapping query per row (on 20,000 rows read through one join,
+about 2.5 times a plain table's time for an `INSERT` and 3.7 times for an `UPDATE`).
+pg_tviews switches a tree's triggers when a foreign partition is created, attached,
+detached or dropped. A partition with columns in another order, or dropped ones, is
+compared by column name.
 
 A definition reads the partitioned table, never a partition: `pg_tviews_create`
 refuses one that names a partition (`0A000`), in `FROM`, a join, a subquery, a CTE,

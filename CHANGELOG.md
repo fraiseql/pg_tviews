@@ -154,6 +154,17 @@ contract unchanged, version 3).
   every TVIEW marked invalid. `pg_tviews_create_or_replace()` repairs a marked TVIEW like
   `pg_tviews_reregister()`.
 
+### Performance
+
+- **A partitioned table maps each statement's rows once** (#341). A partitioned table a
+  TVIEW reaches through a join ran its mapping query once per changed row, from the row
+  trigger PostgreSQL copies onto each partition. Every member of its tree now carries the
+  delta triggers, and a statement naming the root, a middle level or a leaf maps its rows
+  from that table's transition tables, as a plain table does: 20,000 rows insert and
+  update in the time a plain table takes, against 2.5 and 3.7 times that before. A tree
+  with a foreign partition keeps mapping row by row (PostgreSQL collects no transition
+  rows from one); its triggers switch when a foreign partition comes or goes.
+
 ### Removed
 
 - **`pg_tviews_resync(source, keys)`.** It repaired rows written in replica mode, which is

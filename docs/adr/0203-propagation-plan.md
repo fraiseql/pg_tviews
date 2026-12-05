@@ -108,7 +108,8 @@ it is never read as "no dependencies".
 
 ### One run model
 
-- The **row trigger** serves `local` tables and partitions of `mapped` ones: it reads the key
+- The **row trigger** serves `local` tables and partitions of `mapped` ones in a tree with a
+  foreign partition (#341): it reads the key
   off the changed row, captures a direct patch or a fan-out patch when the `TablePlan`
   allows it, and enqueues.
 - The **statement trigger** runs the table's mapping query over the transition tables

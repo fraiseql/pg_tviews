@@ -138,10 +138,21 @@ fn pg_tview_trigger_handler<'a>(
         })
         .oid();
     // A row of a partition: what pg_tviews knows is its partitioned table.
+    let partition = table_oid;
     let table_oid = crate::catalog::partition_root(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not resolve the partition root"));
     let readers = crate::catalog::table_readers(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not read the propagation plans"));
+    // A partition carrying the delta triggers: they map the statement's rows for
+    // the TVIEWs reading the tree through a join (#341), this trigger the others.
+    // SAFETY: the firing trigger's relation, valid for the call.
+    let by_statement = partition != table_oid
+        && unsafe { crate::delta::maps_statements(trigger.trigger_data().tg_relation) };
+    let served_here: Vec<&str> = if partition == table_oid {
+        readers.row().collect()
+    } else {
+        readers.row_of_partition(by_statement).collect()
+    };
     let all_paths = crate::catalog::cascade_paths(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not read the propagation plans"));
     // The changed columns, compared datum by datum, once for every TVIEW: only
@@ -149,7 +160,7 @@ fn pg_tview_trigger_handler<'a>(
     let changed = (!all_paths.is_empty() || !crate::concurrency::links_changed())
         .then(|| changed_columns(trigger, table_oid))
         .flatten();
-    for served in readers.row() {
+    for &served in &served_here {
         if let Err(e) = note_row_write(trigger, served, table_oid, changed.as_ref()) {
             e.raise_in(&format!(
                 "pg_tviews: could not read the catalog row of tv_{served}"
@@ -158,13 +169,13 @@ fn pg_tview_trigger_handler<'a>(
     }
     // If triggers are suspended, record the change instead of enqueuing
     if crate::suspend::is_suspended() {
-        for served in readers.row() {
+        for &served in &served_here {
             crate::suspend::record_change(served);
         }
         return Ok(None);
     }
 
-    for served in readers.row() {
+    for &served in &served_here {
         // Every TVIEW key this row holds, its TVIEW's own rows included (ADR 0169).
         let paths: Vec<&crate::lineage::plan::LocalPath> = all_paths
             .iter()

@@ -11,10 +11,12 @@ use pgrx::pg_sys::Oid;
 pub enum TriggerSet {
     /// The key is read off each changed row: row trigger.
     Row,
-    /// A query maps the statement's changed rows: delta triggers. A partitioned
-    /// table maps row by row: transition tables of its statement triggers would
-    /// see only the rows of statements naming it, and its partitions get no copy
-    /// of a trigger with transition tables.
+    /// A query maps the statement's changed rows: delta triggers. On a
+    /// partitioned table every member of the tree carries them, since a
+    /// statement trigger fires only on the table the statement names (#341); a
+    /// tree with a foreign partition maps row by row instead, from the row
+    /// trigger `PostgreSQL` copies onto each partition (it collects no
+    /// transition rows from a foreign partition).
     Delta,
     /// Another TVIEW's table: its refreshes are mapped by the delta
     /// triggers alone. They fire inside the flush, which drains what they queue;
@@ -55,7 +57,7 @@ pub struct Reader {
 /// order, each with the triggers it needs there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableReaders {
-    /// The table is partitioned: a `Delta` reader maps row by row.
+    /// The table is partitioned: a `Delta` reader may map row by row.
     pub partitioned: bool,
     pub readers: Vec<Reader>,
 }
@@ -100,12 +102,18 @@ impl TableReaders {
         self.serving(move |set| set == TriggerSet::Row || (partitioned && set == TriggerSet::Delta))
     }
 
+    /// The readers the row trigger of a row in a partition serves: `by_statement`
+    /// when the partition carries the delta triggers, which map the `Delta`
+    /// readers' rows then.
+    pub fn row_of_partition(&self, by_statement: bool) -> impl Iterator<Item = &str> {
+        self.serving(move |set| {
+            set == TriggerSet::Row || (!by_statement && set == TriggerSet::Delta)
+        })
+    }
+
     /// The readers the delta triggers serve.
     pub fn delta(&self) -> impl Iterator<Item = &str> {
-        let partitioned = self.partitioned;
-        self.serving(move |set| {
-            set == TriggerSet::TviewDelta || (!partitioned && set == TriggerSet::Delta)
-        })
+        self.serving(|set| matches!(set, TriggerSet::TviewDelta | TriggerSet::Delta))
     }
 
     /// The readers the `TRUNCATE` trigger serves.
@@ -239,10 +247,20 @@ mod tests {
         assert_eq!(plain.row().collect::<Vec<_>>(), ["a"]);
         assert_eq!(plain.delta().collect::<Vec<_>>(), ["b", "c"]);
         assert_eq!(plain.truncate().collect::<Vec<_>>(), ["a", "b"]);
-        // A partitioned table maps its `Delta` readers row by row.
+        // A partitioned table's delta triggers map its `Delta` readers; the row
+        // trigger of a partition maps them only where the partition carries none
+        // (a tree with a foreign partition).
         let partitioned = TableReaders::from_plans(&plans, Oid::from(10), true);
         assert_eq!(partitioned.row().collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!(partitioned.delta().collect::<Vec<_>>(), ["c"]);
+        assert_eq!(partitioned.delta().collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(
+            partitioned.row_of_partition(true).collect::<Vec<_>>(),
+            ["a"]
+        );
+        assert_eq!(
+            partitioned.row_of_partition(false).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert_eq!(partitioned.truncate().collect::<Vec<_>>(), ["a", "b"]);
     }
 

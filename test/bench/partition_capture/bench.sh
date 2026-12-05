@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The cost of capturing writes to a partitioned base table (#331.4): a write to
-# a partition is mapped to TVIEW keys one row at a time, a write to a plain
-# table once per statement. A 20,000-row INSERT and UPDATE on each table, the
+# The cost of capturing writes to a partitioned base table (#331.4, #341): a
+# write to a partitioned table and one to a plain table, each mapped to TVIEW
+# keys once per statement. A 20,000-row INSERT and UPDATE on each table, the
 # two run alternately ROUNDS times in one session; prints the median of each
 # and the partitioned/plain ratio.
 #

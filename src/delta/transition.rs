@@ -27,7 +27,8 @@ pub(super) unsafe fn changed_no_row(td: &pg_sys::TriggerData, event: super::Even
 }
 
 /// Whether every row an UPDATE statement changed holds the same values in the
-/// columns `attnums` before and after: the transition tables are read pairwise,
+/// columns `attnums` (numbered as in `root`, the table the plans read) before and
+/// after: the transition tables are read pairwise,
 /// each row's old image next to its new one, and compared datum by datum.
 /// False when they can't be paired (different row counts) or `attnums` is empty
 /// (the columns read are unknown). Virtual generated columns are NULL in
@@ -35,10 +36,15 @@ pub(super) unsafe fn changed_no_row(td: &pg_sys::TriggerData, event: super::Even
 ///
 /// SAFETY: `td` is the `TriggerData` of an AFTER statement trigger, whose
 /// transition tables and relation are valid for the call.
-pub(super) unsafe fn reads_unchanged(td: &pg_sys::TriggerData, attnums: &[i16]) -> bool {
+pub(super) unsafe fn reads_unchanged(td: &pg_sys::TriggerData, root: Oid, attnums: &[i16]) -> bool {
     if attnums.is_empty() || td.tg_oldtable.is_null() || td.tg_newtable.is_null() {
         return false;
     }
+    // SAFETY: the trigger's relation, valid for the call.
+    let Some(local) = (unsafe { local_attnums((*td.tg_relation).rd_id, root, attnums) }) else {
+        return false;
+    };
+    let attnums: &[i16] = &local;
     // SAFETY: the trigger's relation and its tuple descriptor.
     let natts = unsafe { (*(*td.tg_relation).rd_att).natts };
     if attnums.iter().any(|&a| a < 1 || i32::from(a) > natts) {
@@ -96,6 +102,32 @@ pub(super) unsafe fn reads_unchanged(td: &pg_sys::TriggerData, attnums: &[i16]) 
         pg_sys::tuplestore_select_read_pointer(new, 0);
         unchanged
     }
+}
+
+/// `attnums` of `root` as `relation` (a member of its partition tree, laid out
+/// its own way) numbers the same columns, matched by name; `None` when one has
+/// no column of that name there.
+///
+/// SAFETY: syscache lookups by OID.
+unsafe fn local_attnums(relation: Oid, root: Oid, attnums: &[i16]) -> Option<Vec<i16>> {
+    if relation == root {
+        return Some(attnums.to_vec());
+    }
+    attnums
+        .iter()
+        .map(|&attnum| {
+            // SAFETY: per the contract; a missing attribute gives a null name.
+            unsafe {
+                let name = pg_sys::get_attname(root, attnum, true);
+                if name.is_null() {
+                    return None;
+                }
+                let local = pg_sys::get_attnum(relation, name);
+                pg_sys::pfree(name.cast());
+                (local > 0).then_some(local)
+            }
+        })
+        .collect()
 }
 
 /// Run `sql`, which reads the statement's transition tables, as `entity`'s owner

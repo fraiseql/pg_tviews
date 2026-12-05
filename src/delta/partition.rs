@@ -1,5 +1,5 @@
 //! Partitioned tables: a row mapped from the row trigger PostgreSQL copies onto
-//! each partition, the rows of a partition leaving the tree (`DROP TABLE`, plain
+//! each partition (a tree with a foreign partition), the rows of a partition leaving the tree (`DROP TABLE`, plain
 //! `DETACH`), and the TVIEWs refreshed in full when a partition comes or goes
 //! otherwise.
 
@@ -240,9 +240,11 @@ fn map_partition_rows(entity: &str, partition: Oid, root: Oid, entering: bool) -
     })
 }
 
-/// Map one changed row of a partitioned `mapped` / `all_keys` table, from the row
-/// trigger that `PostgreSQL` copied onto the partition the row is in (only row
-/// triggers are copied). Returns false when `entity`'s plan maps the table
+/// Map one changed row of a partitioned `mapped` / `all_keys` table whose tree
+/// has a foreign partition, from the row trigger that `PostgreSQL` copied onto
+/// the partition the row is in (only row triggers are copied; no transition rows
+/// are collected from a foreign partition). Any other tree maps statements from
+/// its delta triggers. Returns false when `entity`'s plan maps the table
 /// otherwise (a local path, through an embed).
 ///
 /// # Errors

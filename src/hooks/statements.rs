@@ -444,7 +444,8 @@ pub(super) unsafe fn partition_ddl_of(pstmt: *const pg_sys::PlannedStmt) -> Opti
         let mut attached = Vec::new();
         let mut changed_rows_of = None;
         match (*node).type_ {
-            pg_sys::NodeTag::T_CreateStmt => {
+            // A foreign table's statement starts with its CreateStmt.
+            pg_sys::NodeTag::T_CreateStmt | pg_sys::NodeTag::T_CreateForeignTableStmt => {
                 #[allow(clippy::cast_ptr_alignment)] // Reason: PostgreSQL Node* → CreateStmt* cast
                 let stmt = &*node.cast::<pg_sys::CreateStmt>();
                 if !stmt.partbound.is_null() && !stmt.relation.is_null() {

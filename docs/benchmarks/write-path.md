@@ -101,7 +101,10 @@ aggregate shapes, fresh and stale statistics: every step within 6 %, most within
 
 **Partitioned capture** (`test/bench/partition_capture/`, 20,000 rows reached through a
 join): `INSERT` 870 ms into a partitioned table against 257 ms into a plain one
-(×3.39), `UPDATE` 468 ms against 269 ms (×1.74).
+(×3.39), `UPDATE` 468 ms against 269 ms (×1.74). Since #341 a partitioned table maps
+each statement's rows once, as a plain table does: ×1.00 for both, against ×2.48 and
+×3.71 for the build before, measured in one session on the (loaded) dev box with
+release builds, 7 rounds.
 
 ## 0.1.0-beta.39 against 0.1.0-beta.38 (2026-11-08)
 

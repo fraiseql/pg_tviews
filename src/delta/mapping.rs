@@ -135,7 +135,7 @@ fn route(
         && mapped
         && !virtual_read
         // SAFETY: an AFTER statement trigger's TriggerData.
-        && unsafe { reads_unchanged(trigger.trigger_data(), &mapping.attnums) }
+        && unsafe { reads_unchanged(trigger.trigger_data(), table_oid, &mapping.attnums) }
     {
         crate::stats::count_refusal(meta, mapping.relid);
     }
@@ -151,6 +151,7 @@ fn route(
                 && unsafe {
                     reads_unchanged(
                         trigger.trigger_data(),
+                        table_oid,
                         crate::mutant::drop_last("S11", columns),
                     )
                 } =>
@@ -170,7 +171,7 @@ fn route(
         crate::concurrency::note_write(Some(mapping), event, |links| {
             (virtual_read && links.iter().any(|&attnum| is_virtual(table_oid, attnum)))
                 // SAFETY: an AFTER statement trigger's TriggerData.
-                || (!reads_same && !unsafe { reads_unchanged(trigger.trigger_data(), links) })
+                || (!reads_same && !unsafe { reads_unchanged(trigger.trigger_data(), table_oid, links) })
         });
     } else {
         crate::concurrency::note_link_change();

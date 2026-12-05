@@ -518,6 +518,9 @@ struct FollowUps {
     /// Partitions dropped, detached or truncated: their rows leave the TVIEWs over
     /// the tree.
     leaving_partitions: Vec<(pg_sys::Oid, bool)>,
+    /// The roots of the foreign partitions among them: a tree without one maps
+    /// statements, its triggers made again after the statement (#341).
+    foreign_leaving_roots: Vec<pg_sys::Oid>,
     /// A TVIEW's table renamed or moved: its backing view's name follows.
     table_move: Option<pg_sys::Oid>,
     /// GRANT / REVOKE or an owner change: the backing views follow.
@@ -572,6 +575,7 @@ impl FollowUps {
                 column_rename: None,
                 partition_ddl: None,
                 leaving_partitions: Vec::new(),
+                foreign_leaving_roots: Vec::new(),
                 table_move: None,
                 privileges_change: None,
                 extension_drop: None,
@@ -597,11 +601,25 @@ impl FollowUps {
             })
         });
         // SAFETY: as above.
+        let leaving_partitions = unsafe { leaving_partitions_of(pstmt) };
+        let foreign_leaving_roots = leaving_partitions
+            .iter()
+            // SAFETY: a syscache lookup by OID.
+            .filter(|&&(partition, _)| unsafe { pg_sys::get_rel_relkind(partition) }
+                == pg_sys::RELKIND_FOREIGN_TABLE.cast_signed())
+            .map(|&(partition, _)| {
+                crate::catalog::partition_root(partition).unwrap_or_else(|e| {
+                    e.raise_in("pg_tviews: could not resolve the partition root")
+                })
+            })
+            .collect();
+        // SAFETY: as above.
         unsafe {
             Self {
                 column_rename: column_rename_of(pstmt),
                 partition_ddl: partition_ddl_of(pstmt),
-                leaving_partitions: leaving_partitions_of(pstmt),
+                leaving_partitions,
+                foreign_leaving_roots,
                 table_move: table_move_of(pstmt),
                 privileges_change: privileges_change_of(pstmt),
                 extension_drop,
@@ -740,10 +758,7 @@ impl FollowUps {
                 "pg_tviews: could not refresh the TVIEWs over a dropped or detached partition",
             );
         }
-        if let Some(ddl) = self.partition_ddl
-            // SAFETY: the RangeVars come from the parse tree, which outlives the statement.
-            && let Err(e) = unsafe { ddl.apply() }
-        {
+        if let Err(e) = follow_partitions(self.partition_ddl, &self.foreign_leaving_roots) {
             e.raise_in("pg_tviews: could not update the triggers of a partition");
         }
         if let Some(table) = self.table_move
@@ -900,4 +915,21 @@ fn test_allow_tier_ddl() -> bool {
 #[cfg(not(feature = "test-hooks"))]
 const fn test_allow_tier_ddl() -> bool {
     false
+}
+
+/// Give each added partition the triggers its tree's TVIEWs need, take ours off
+/// each removed one, and make the triggers of each tree of `foreign_roots`
+/// again: a foreign partition left it, and without one the tree maps statements
+/// (#341).
+fn follow_partitions(
+    ddl: Option<PartitionDdl>,
+    foreign_roots: &[pg_sys::Oid],
+) -> crate::TViewResult<()> {
+    if !foreign_roots.is_empty() {
+        // Partition roots and table readers are cached per backend.
+        crate::cache::invalidate_all();
+        crate::dependency::sync_tables(foreign_roots)?;
+    }
+    // SAFETY: the RangeVars come from the parse tree, which outlives the statement.
+    ddl.map_or(Ok(()), |ddl| unsafe { ddl.apply() })
 }
