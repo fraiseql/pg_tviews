@@ -68,6 +68,21 @@ point read of a TVIEW costs ~2.5 % more: ~190,900 instructions per read against
 TVIEW (checked at each query that reads one) is the largest part pg_tviews adds.
 A write's instructions are unchanged (`untracked_insert` 175,500 against 175,300).
 
+**Point reads again** (2026-12-05, another CCX33, 15 interleaved rounds). The read check
+now settles "no TVIEW is invalid" from its cached state before it maps the query's
+relations (5a42633f). Three builds: beta.42, the branch before that change (6b2dd0e1)
+and after it (5a42633f), ratio of ms per read or write:
+
+| | after / beta.42, 1 client | 16 clients | after / before, 1 client | 16 clients |
+|---|---:|---:|---:|---:|
+| `post_point` | 0.993 (0.980–1.006) | 1.008 (0.994–1.023) | 0.999 (0.988–1.009) | 0.995 (0.985–1.006) |
+| `product_point` | 1.005 (0.989–1.021) | 1.017 (1.004–1.029) | 1.000 (0.989–1.012) | 0.994 (0.985–1.003) |
+| `title` | 1.003 (0.989–1.018) | 1.017 (1.002–1.031) | 0.993 (0.981–1.005) | 0.994 (0.984–1.003) |
+
+Against beta.42 every interval now includes or lies below 1.02. On this server the branch
+before the change measured 0.994 and 1.013 on `post_point`, so most of the earlier
+2.4–3.2 % did not reproduce; the change itself is within noise (at most ~0.5 %).
+
 **Fan-out** (`fanout.sh`, ms per write of one `tb_product` row embedded in N rows):
 
 | N | patch, beta.42 | patch, beta.43 | recompute, beta.42 | recompute, beta.43 |
