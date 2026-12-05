@@ -7,6 +7,158 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+Definitions and statements accepted until beta.42 that left a TVIEW stale are now refused
+(details under Fixed). Pre-1.0, nothing is deprecated first; each refusal names its way out:
+
+| Now refused | SQLSTATE | Way out |
+|---|---|---|
+| A definition reading a partition directly; attaching a table a TVIEW reads as a partition | `0A000` | read the root with a condition on the partition key |
+| A join by columns no unique key covers | `0A000` | a unique index on them, `jsonb_agg` in a subquery, or `DISTINCT ON … ORDER BY` |
+| Order-dependent frames and aggregates (`ROWS` frames not unbounded both ways, `any_value`, float statistics) without an `ORDER BY` determining every row | `0A000` | an `ORDER BY` that determines every row, or a `RANGE`/`GROUPS` frame |
+| `current_setting()` in a row-deciding key | `0A000` | keep every row, and filter where `tv_*` is read (a `WHERE`, or a row security policy on `tv_*`) |
+| A literal key repeated in `jsonb_build_object` | `0A000` | name each key once |
+| A LOGGED TVIEW reading an UNLOGGED relation, and `SET UNLOGGED` of a table one reads | `0A000` | make both LOGGED, or the TVIEW `"logged": false` |
+| Writes and maintenance under `session_replication_role = replica` | `55000` | `pg_tviews_suspend_triggers()` before the load and `pg_tviews_resume_triggers()` after; maintenance with `origin` |
+| `ENABLE REPLICA`/`ALWAYS` and `DROP TRIGGER` of pg_tviews' triggers | `0A000` | none: pg_tviews alone installs, switches and removes them (suspend refresh for a bulk load) |
+| Subscribing a table a TVIEW reads (`ALTER SUBSCRIPTION`) | `0A000` | take the table out of the publication, or drop the TVIEW first |
+| Reads of a TVIEW whose writes were missed (triggers disabled, subscription, data-only restore with `--disable-triggers`) | `55000` | `pg_tviews_refresh` or `pg_tviews_reregister`, as the error names |
+| `DROP INDEX CONCURRENTLY` of a unique index a TVIEW's table relies on | `0A000` | drop it without `CONCURRENTLY`: the TVIEWs are re-derived in the statement |
+| `DROP INDEX` or `DROP CONSTRAINT` of a unique key a definition needs (its join would repeat) | `0A000` | change the definition first (`pg_tviews_create_or_replace`) |
+| A write a stored mapping cannot follow | `55000` | `pg_tviews_reregister` |
+
+**Upgrading.** The catalog revision is 16. `ALTER EXTENSION pg_tviews UPDATE` updates from
+0.1.0-beta.42 only; from an older release, `DROP EXTENSION pg_tviews CASCADE`, `CREATE
+EXTENSION pg_tviews` and create the TVIEWs again ([upgrade](docs/operations/upgrade.md)).
+The update marks each TVIEW it cannot re-derive invalid (`refused`): its reads fail until
+`pg_tviews_reregister()` or `pg_tviews_create_or_replace()` repairs it, and the health
+check lists it. `pg_tviews_resync` is removed. `tviews.stats` gains five columns (read
+contract unchanged, version 3).
+
+### Added
+
+- **Storage tiers** ([ADR 0318](docs/adr/0318-storage-tiers.md), Decision 2; #318). Option
+  `tiers` (`{"cold_tablespace": …, "settled": [{"path": …, "in": […]}]}`) partitions a
+  TVIEW's table into `__hot` and `__cold` by a condition on each row's document: settled
+  rows on `cold_tablespace`, the others on `tablespace`. A write that reopens a cold row
+  moves it hot in the same transaction; `pg_tviews_move_settled(tview, max_rows)` moves
+  settled rows cold, never waiting on a writer, and changes no content (no reader
+  recomputes, nothing is published). Readers read `tv_x` as before. A tiered TVIEW is
+  LOGGED and may not read the current time; its partitions are pg_tviews' own (DDL on
+  them is refused). `tviews.stats` gains `promotions`, `demotions`, `rows_hot`,
+  `rows_cold` and `settled_hot`; the health check gains `tier_identity`,
+  `tier_placement`, `tier_partitions` and `tier_grants`. Tiers pay when active rows are
+  spread over the table ([SSD and HDD servers](docs/operations/ssd-hdd-servers.md)).
+- **Options `tablespace` and `index_tablespace`** ([ADR 0318](docs/adr/0318-storage-tiers.md),
+  Decision 1). A TVIEW's table goes in `tablespace`, its primary key and pg_tviews'
+  indexes in `index_tablespace` (default: `tablespace`); `tviews.registry.options` reports
+  both (`null`: the database's default, where every existing TVIEW stays). A replace with
+  other tablespaces moves them. `ALTER … SET TABLESPACE` of a TVIEW's relations, `ALL IN
+  TABLESPACE` moves that would reach one, and `CREATE TABLE tv_x … TABLESPACE … AS` are
+  refused, naming the option.
+- **`pg_tviews_verify(tview)` and the health check's `freshness`** (#331). The health
+  check compares each TVIEW's stored rows with what its definition yields: every row of a
+  TVIEW under 1,000 rows, a sample of keys of a larger one, both sides in one statement.
+  A difference is an `ERROR` naming the TVIEW and the keys. `pg_tviews_verify(tview)`
+  compares every row and lists each that differs with both images; the TVIEW owner's.
+  The `contents` component it replaces only found empty TVIEWs.
+
+### Fixed
+
+- **A CTE body's outer references resolve to the query defining the CTE** (#330). The
+  walker counted them from the level referencing the CTE: such a column could land on an
+  unrelated table the definition also read, and writes to the right one left the TVIEW
+  stale.
+- **A definition reading a partition directly is refused** (#331). A write routed through
+  the root, a row moving between partitions or a `TRUNCATE` of the partition reached the
+  TVIEW past the triggers installed for that read. The definition now fails with `0A000`,
+  naming the partition and its root: read the root with a condition on the partition
+  key. Attaching a table a TVIEW reads directly as a partition is refused too.
+- **A TVIEW whose writes pg_tviews missed refuses its reads** (#331). Disabling the
+  triggers of a table a TVIEW reads, a logical replication subscription writing one, or a
+  data-only restore with `--disable-triggers` left the TVIEW silently stale. Each now marks
+  the TVIEW invalid (`pg_tview_meta.invalid`, `tviews.registry.invalid`): every read of it,
+  and of the TVIEWs reading it, fails with `55000` naming the cause and the repair
+  (`pg_tviews_refresh` or `pg_tviews_reregister`), until the repair clears the mark. A
+  read of an UNLOGGED TVIEW emptied by a crash fails the same way (`reset`) until the
+  next write refills it. `COPY tv_x TO` (and so a plain `pg_dump`) still reads.
+  The check also runs under a parallel plan, on the query's snapshot in each worker.
+- **Writes and maintenance in replica mode are refused** (#331). With
+  `session_replication_role = replica`, pg_tviews' triggers do not fire: an `INSERT`,
+  `UPDATE`, `DELETE`, `MERGE`, `COPY FROM` or `TRUNCATE` of a table a TVIEW reads or of a
+  TVIEW's table, and a refresh, rebuild or create, now fail with `55000`.
+- **pg_tviews' triggers can no longer be switched off for good by hand.** `ENABLE REPLICA`
+  or `ENABLE ALWAYS` of one, and `DROP TRIGGER` of one on a table a TVIEW reads, fail with
+  `0A000`. `ALTER SUBSCRIPTION … REFRESH`/`ADD`/`SET PUBLICATION` that would subscribe a
+  table a TVIEW reads fails too; `CREATE SUBSCRIPTION` of one marks the TVIEW invalid.
+- **A LOGGED TVIEW may no longer read an UNLOGGED relation.** A crash emptied the
+  relation without a trigger, and the TVIEW kept rows whose sources were gone. Creating
+  one, `SET UNLOGGED` of a table it reads, and an UNLOGGED partition created or attached
+  under a root it reads fail with `0A000`. An UNLOGGED TVIEW may read UNLOGGED tables.
+- **Changes to what a definition reads are followed** (#328). `CREATE OR REPLACE VIEW`
+  of a view a TVIEW reads, `CREATE OR REPLACE FUNCTION` or `ALTER FUNCTION` of a function
+  its definition calls (directly, through a view or another function), `ALTER COLUMN …
+  TYPE` of a column read as part of a whole row, and `DROP INDEX` or `DROP CONSTRAINT` of
+  a unique key its plan relied on left the TVIEW stale or its plan wrong. Each now
+  re-derives the TVIEWs reaching the object in the statement and recomputes their rows,
+  then their readers'. A change that makes a definition refused fails the statement
+  (`0A000`) when its issuer has the TVIEW owner's privileges, and otherwise marks the
+  TVIEW invalid (`refused`). `DROP INDEX CONCURRENTLY` of a unique index a TVIEW's plan
+  relies on is refused.
+- **A join whose key may repeat is refused at create** (#331). A definition joining a
+  table by columns no unique key of it covers was accepted, and every write failed with
+  `21000` the day a duplicate arrived. It now fails at create with `0A000`, naming the
+  table and the columns; the hint names the ways out (a unique index, `jsonb_agg` in a
+  subquery, `DISTINCT ON … ORDER BY`). A partial unique index the definition's
+  conditions imply counts. With the DDL follow-up above, dropping the unique key such a
+  TVIEW relies on is refused, naming it.
+- **Order-dependent frames and aggregates are held to the order rule** (#330). A window
+  aggregate over a `ROWS` frame not unbounded at both ends, `any_value()`, and the
+  float statistics (`stddev`, `variance`, `covar_*`, `corr`, `regr_*`) change with the
+  order rows arrive in, which a `CLUSTER` changes with no write. They are refused at
+  create (`0A000`) unless an `ORDER BY` determines every row. `RANGE` and `GROUPS` frames
+  stay accepted.
+- **`VARIADIC` survives in the SQL the mapping writes** (#330). A child mapped to its
+  parent through `num_nulls(VARIADIC c.arr)` was looked up with the array as one
+  argument, and the right parent stayed stale.
+- **An operator named `=` is equality only if it is its type's** (#330). Equality is now
+  the equality member of the left type's default btree or hash operator family; a user
+  operator named `=` is an opaque condition. A unique index on a non-default operator
+  class no longer determines rows for the order rule.
+- **Functions reached without a call are tracked** (#330). The functions behind a
+  domain's `CHECK`, `GREATEST`/`LEAST`, subscripting, and the operators of `ORDER BY`,
+  `GROUP BY`, `DISTINCT` and window clauses now go through `function_reads` as a call does.
+- **A setting in a row-deciding key is refused** (#330). `current_setting()` in a
+  `GROUP BY` or `DISTINCT` key, or in an `ORDER BY` key under `LIMIT`, `OFFSET` or
+  `DISTINCT ON`, decides which rows the TVIEW holds and is refused as one in a `WHERE` is;
+  read for a value (a scalar subquery included), it stays accepted.
+- **A repeated key in `jsonb_build_object` is refused** (#331). An object naming one literal
+  key twice keeps one value while the lineage could follow the other; it now fails at
+  create (`0A000`), naming the key.
+- **A row write fails when its TVIEW's catalog row cannot be read** (#331). The row trigger
+  took a failed read for "no TVIEW", skipping the row-security refusal; with writes
+  suspended, the write went through.
+- **A write a stored mapping cannot follow is refused** (#331). When the plan's mapping of
+  a table named a relation that no longer exists, the write refreshed the TVIEW in full and
+  logged it once; it now fails with `55000`, naming the TVIEW and `pg_tviews_reregister`.
+  A current plan never does this: each relation a mapping reads is one the backing view
+  depends on.
+- **Two creators without `CREATE` on pg_tviews' schema can create at once** (#329). Each
+  is granted `CREATE` for its statement; the second grant failed with `XX000` ("tuple
+  concurrently updated"). The grants now take turns on an advisory lock.
+- **A TVIEW the update cannot re-derive refuses its reads.** `ALTER EXTENSION pg_tviews
+  UPDATE` marks each TVIEW it leaves to re-register invalid (`refused`), so its reads
+  fail (`55000`) instead of serving rows the release cannot vouch for; the health
+  check's `reregister` component is now an `ERROR`, and a new `invalid` component lists
+  every TVIEW marked invalid. `pg_tviews_create_or_replace()` repairs a marked TVIEW like
+  `pg_tviews_reregister()`.
+
+### Removed
+
+- **`pg_tviews_resync(source, keys)`.** It repaired rows written in replica mode, which is
+  now refused; `pg_tviews_refresh` repairs an invalid TVIEW.
+
 ## [0.1.0-beta.42] - 2026-12-02
 
 ### Security

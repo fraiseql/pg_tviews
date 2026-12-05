@@ -39,7 +39,7 @@ maintained = "row by row (`local`)"
 tests = ["refresh/regress_incremental_refresh.sql"]
 differential = ["tv_customer"]
 walker = ["src/lineage/analyze.rs"]
-gen = ["plain", "derived", "fence"]
+gen = ["plain", "derived", "fence", "via"]
 
 [[production]]
 id = "join"
@@ -111,10 +111,10 @@ axis = "A"
 shape = "CTE (`WITH`)"
 example = "`WITH ids AS (SELECT … FROM tb_node n) SELECT … FROM ids x JOIN …`"
 maintained = "row by row through the CTE: chains, multi-table bodies, set operations"
-tests = ["lineage/regress_cte_cascade.sql", "lineage/regress_complex_cte.sql", "lineage/regress_cte_levels.sql"]
+tests = ["lineage/regress_cte_cascade.sql", "lineage/regress_complex_cte.sql", "lineage/regress_cte_levels.sql", "lineage/regress_cte_outer_level.sql"]
 differential = ["tv_ncast"]
 walker = ["src/lineage/walk/level.rs"]
-gen = ["cte"]
+gen = ["cte", "cte_outer"]
 
 [[production]]
 id = "recursive-cte"
@@ -136,7 +136,7 @@ maintained = "row by row when a condition links the subquery to the key"
 tests = ["lineage/regress_key_mapping_queries.sql", "lineage/regress_statement_mapping.sql", "arrays/regress_array_path_joins.sql"]
 differential = ["tv_nlat"]
 walker = ["src/lineage/walk/level.rs"]
-gen = ["subagg", "array", "pick", "filter", "exists", "ordinality"]
+gen = ["subagg", "array", "pick", "filter", "exists", "ordinality", "cte_outer"]
 
 [[production]]
 id = "uncorrelated-subquery"
@@ -164,10 +164,32 @@ id = "computed-join"
 axis = "A"
 shape = "Join on a computed column"
 example = "`x.code = s.upper_name`, `upper(n.name) AS upper_name` in a subquery"
-maintained = "row by row when the expression is immutable; a stable one goes through the policy"
+maintained = "row by row when the expression is immutable; a stable one goes through the policy. The mapping writes the expression back as SQL, `VARIADIC` arguments included"
+tests = ["lineage/regress_variadic_deparse.sql"]
 differential = ["tv_nbadge"]
 walker = ["src/lineage/walk/links.rs", "src/delta/mapping.rs"]
 gen_exempt = "differential tv_nbadge"
+
+[[production]]
+id = "operator-equality"
+axis = "A"
+shape = "A condition with an operator named `=` that is not its type's equality"
+example = "`n.lvl OPERATOR(app.=) o.lvl`, `app.=` a user operator"
+maintained = "an opaque condition, as any other comparison: lookups evaluate the operator as written, and no key is determined by it. Equality is the equality member of the left type's default btree or hash operator family"
+tests = ["lineage/regress_operator_named_equals.sql"]
+walker = ["src/lineage/walk/nodes.rs"]
+gen_exempt = "a user operator: regress only"
+
+[[production]]
+id = "repeated-object-key"
+axis = "A"
+shape = "`jsonb_build_object` naming one literal key twice"
+example = "`jsonb_build_object('label', l.label, 'label', 'x')`"
+maintained = "refused: the object keeps one of the values, and a refresh may follow the other. Give each key once per object"
+sqlstate = "0A000"
+tests = ["lineage/regress_repeated_object_key.sql"]
+walker = ["src/lineage/walk/dialect.rs"]
+gen_exempt = "a refusal at create: regress only"
 
 [[production]]
 id = "window-partition"
@@ -305,8 +327,8 @@ id = "partitioned"
 axis = "B"
 shape = "Partitioned base table"
 example = "`tb_event` partitioned by range"
-maintained = "row by row through a row trigger on the root; every partition gets the flush and `TRUNCATE` triggers, so writes naming a partition refresh too. `DROP`, `DETACH` and `ATTACH` of a partition refresh the rows it carries"
-tests = ["refresh/regress_partition_direct_write.sql", "refresh/regress_partitioned_entity_table.sql", "ddl/regress_partition_truncate_attach.sql", "ddl/regress_issue_261_partition_drop.sql"]
+maintained = "row by row through a row trigger on the root; every partition gets the flush and `TRUNCATE` triggers, so writes naming a partition refresh too. `DROP`, `DETACH` and `ATTACH` of a partition refresh the rows it carries. A definition naming a partition is refused (`0A000`): read the root"
+tests = ["refresh/regress_partition_direct_write.sql", "refresh/regress_partitioned_entity_table.sql", "ddl/regress_partition_truncate_attach.sql", "ddl/regress_issue_261_partition_drop.sql", "ddl/regress_partition_read_refused.sql"]
 walker = ["src/dependency/triggers.rs"]
 gen_exempt = "the regression tests named"
 
@@ -392,8 +414,8 @@ id = "function-reads"
 axis = "D"
 shape = "Function that reads tables (not `IMMUTABLE`, outside `pg_catalog`)"
 example = "`name || label_suffix()`"
-maintained = "the tables declared in `function_reads` go through the policy. Undeclared, refused (`22023`) under `error` and `full_refresh`"
-tests = ["policy/regress_function_reads.sql", "freshness/regress_aggregate_function_reads.sql", "freshness/regress_operator_function_reads.sql"]
+maintained = "the tables declared in `function_reads` go through the policy. Undeclared, refused (`22023`) under `error` and `full_refresh`. A function called without being named counts too: behind an operator, a cast, a domain's `CHECK`, a row comparison, `GREATEST`/`LEAST`, subscripting, or the operators of an `ORDER BY`, `GROUP BY`, `DISTINCT` or window clause"
+tests = ["policy/regress_function_reads.sql", "freshness/regress_aggregate_function_reads.sql", "freshness/regress_operator_function_reads.sql", "lineage/regress_untracked_functions_paths.sql"]
 differential = ["tv_custbadge"]
 walker = ["src/lineage/analyze.rs", "src/ddl/uncascaded.rs"]
 gen_exempt = "differential tv_custbadge"
@@ -434,11 +456,11 @@ gen_refused = ["refused"]
 [[production]]
 id = "order-rule"
 axis = "D"
-shape = "Row order reaching the output: `jsonb_agg`, `array_agg`, `string_agg`… (any user aggregate, `sum`/`avg` of a float), `LIMIT`/`OFFSET`, `ARRAY(SELECT …)`, `DISTINCT ON`, `row_number()`, `first_value()`…"
+shape = "Row order reaching the output: `jsonb_agg`, `array_agg`, `string_agg`… (any user aggregate, `any_value`, `sum`/`avg` and the statistics — `stddev`, `variance`, `covar_*`, `corr`, `regr_*` — of a float), `LIMIT`/`OFFSET`, `ARRAY(SELECT …)`, `DISTINCT ON`, `row_number()`, `first_value()`…, an aggregate over a `ROWS` frame not unbounded at both ends"
 example = "`jsonb_agg(c.label ORDER BY c.pos, c.pk_c)`"
-maintained = "accepted when its `ORDER BY`, with the level's equalities and the tables' unique keys, determines every row (or every value the aggregate reads); when at most one row reaches it; when an aggregate is ordered by the values it aggregates and they render as they compare (not `numeric`, floats, `jsonb`); when a `UNION ALL` is ordered by a constant rank. Otherwise refused, the hint naming a key to append"
+maintained = "accepted when its `ORDER BY`, with the level's equalities and the tables' unique keys, determines every row (or every value the aggregate reads); when at most one row reaches it; when an aggregate is ordered by the values it aggregates and they render as they compare (not `numeric`, floats, `jsonb`); when a `UNION ALL` is ordered by a constant rank. A `RANGE` or `GROUPS` frame takes peers whole and needs no total order. A unique key counts only on its columns' default operator classes. Otherwise refused, the hint naming a key to append"
 sqlstate = "0A000"
-tests = ["lineage/regress_order_rule.sql", "freshness/regress_unordered_aggregate.sql"]
+tests = ["lineage/regress_order_rule.sql", "freshness/regress_unordered_aggregate.sql", "lineage/regress_order_rule_frames.sql"]
 walker = ["src/lineage/walk/order.rs"]
 gen = ["array", "last", "top", "pick", "filter", "ordinality", "firstrow"]
 gen_refused = ["unordered"]
@@ -456,11 +478,11 @@ gen = ["setting"]
 [[production]]
 id = "custom-setting-filter"
 axis = "D"
-shape = "A custom setting deciding which rows the TVIEW holds"
+shape = "A custom setting deciding which rows the TVIEW holds: in a `WHERE`, `ON`, `HAVING`, `LIMIT`, a `GROUP BY` or `DISTINCT` key, an `ORDER BY` key under `LIMIT` or `DISTINCT ON`, a `FROM` function's arguments"
 example = "`WHERE c.tenant_id = current_setting('app.tenant_id')::int`"
 maintained = "refused: its refreshes read the server's value, so the TVIEW would hold that value's rows only. Keep every row and filter where `tv_*` is read (a `WHERE`, or a row security policy on `tv_*`)"
 sqlstate = "0A000"
-tests = ["lineage/regress_setting_reads.sql"]
+tests = ["lineage/regress_setting_reads.sql", "lineage/regress_settings_order_keys.sql"]
 walker = ["src/lineage/walk/settings.rs"]
 gen_refused = ["setting"]
 

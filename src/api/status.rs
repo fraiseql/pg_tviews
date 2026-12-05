@@ -89,6 +89,11 @@ fn pg_tviews_stats_rows() -> Result<
             name!(refresh_ms, Option<f64>),
             name!(stats_reset, Option<pgrx::datum::TimestampWithTimeZone>),
             name!(untracked, bool),
+            name!(promotions, Option<i64>),
+            name!(demotions, Option<i64>),
+            name!(rows_hot, Option<i64>),
+            name!(rows_cold, Option<i64>),
+            name!(settled_hot, Option<i64>),
         ),
     >,
     ErrorReport,
@@ -117,6 +122,8 @@ fn pg_tviews_stats_rows() -> Result<
             #[allow(clippy::cast_precision_loss)]
             // Reason: milliseconds to show; 2^52 µs is 142 years
             let refresh_ms = value(Counter::RefreshMicros).map(|us| us as f64 / 1000.0);
+            let tiers = crate::refresh::tiers::sizes(&entity);
+            let tiered = |n: Option<i64>| if tiers.tiered { n } else { None };
             (
                 schema,
                 name,
@@ -137,6 +144,11 @@ fn pg_tviews_stats_rows() -> Result<
                     .or_else(|| (!overflowed).then(crate::stats::started))
                     .and_then(|since| pgrx::datum::TimestampWithTimeZone::try_from(since).ok()),
                 found.is_none() && overflowed,
+                tiered(value(Counter::Promotions)),
+                tiered(value(Counter::Demotions)),
+                tiers.rows_hot,
+                tiers.rows_cold,
+                tiers.settled_hot,
             )
         })
         .collect::<Vec<_>>();

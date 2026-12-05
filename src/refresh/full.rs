@@ -20,6 +20,7 @@ use crate::utils::ident;
 /// # Errors
 /// Returns error if the entity is not registered or the truncate/insert fails.
 pub fn rebuild_one(entity: &str) -> TViewResult<u64> {
+    crate::replica_role::refuse_maintenance(&format!("a rebuild of tv_{entity}"))?;
     crate::concurrency::require_read_committed();
     crate::stats::add(entity, crate::stats::Counter::FullRefreshes, 1);
     if let Some(meta) = crate::catalog::TviewMeta::load_by_entity(entity)? {
@@ -32,7 +33,7 @@ pub fn rebuild_one(entity: &str) -> TViewResult<u64> {
         crate::concurrency::reads::lock_whole_read_set(&meta)?;
     }
     let inserted = AsOwner::run(Owner::of_entity(entity)?, |frame| {
-        let (qi_tv, insert) = rebuild_statements(frame, entity)?;
+        let (qi_tv, insert) = rebuild_statements(frame, entity, Placed::ByDocument)?;
         crate::utils::spi::run_in(frame, &format!("TRUNCATE {qi_tv}"), &[])?;
         crate::utils::spi::run_counted_in(frame, &insert)
     })?;
@@ -61,9 +62,25 @@ pub fn refill(entity: &str) -> TViewResult<u64> {
         crate::concurrency::reads::lock_whole_read_set(&meta)?;
     }
     let inserted = AsOwner::run(Owner::of_entity(entity)?, |frame| {
-        let (qi_tv, insert) = rebuild_statements(frame, entity)?;
+        // Hot, as every write creates rows: a concurrent write creating a row
+        // of the same key meets this one in the hot partition's primary key,
+        // where ON CONFLICT sees it; the move demotes the settled ones later.
+        let (qi_tv, insert) = rebuild_statements(frame, entity, Placed::Hot)?;
         crate::utils::spi::run_in(frame, &format!("DELETE FROM {qi_tv}"), &[])?;
-        crate::utils::spi::run_counted_in(frame, &format!("{insert} ON CONFLICT DO NOTHING"))
+        // ON CONFLICT checks the partition a row is routed to: a tiered TVIEW's
+        // row kept in the other one is looked for (ADR 0318).
+        let kept = match crate::catalog::TviewMeta::load_by_entity(entity)? {
+            Some(meta) if meta.tiers.is_some() => {
+                let qi_key = ident::quoted(&meta.identity.column);
+                format!(
+                    " WHERE NOT EXISTS (SELECT FROM {qi_tv} k \
+                       WHERE k.{qi_key} OPERATOR(pg_catalog.=) {}.{qi_key})",
+                    crate::utils::qualified_relname_from_oid(meta.view_oid)?
+                )
+            }
+            _ => String::new(),
+        };
+        crate::utils::spi::run_counted_in(frame, &format!("{insert}{kept} ON CONFLICT DO NOTHING"))
     })?;
     crate::queue::log::record_rebuilt(entity)?;
     Ok(inserted)
@@ -81,7 +98,7 @@ pub fn refill(entity: &str) -> TViewResult<u64> {
 pub fn fill_empty_tview(entity: &str) -> TViewResult<()> {
     crate::concurrency::require_read_committed();
     AsOwner::run(Owner::of_entity(entity)?, |frame| {
-        let (_, insert) = rebuild_statements(frame, entity)?;
+        let (_, insert) = rebuild_statements(frame, entity, Placed::ByDocument)?;
         crate::utils::spi::run_in(frame, &insert, &[])
     })?;
     crate::queue::log::record_rebuilt(entity)
@@ -90,7 +107,11 @@ pub fn fill_empty_tview(entity: &str) -> TViewResult<()> {
 /// The schema-qualified TVIEW table and the `INSERT … SELECT` that fills it from
 /// its backing view, once the view is known to return one row per key, with the
 /// view's own columns listed.
-fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, String)> {
+fn rebuild_statements(
+    frame: &OwnerFrame,
+    entity: &str,
+    placement: Placed,
+) -> TViewResult<(String, String)> {
     let meta = TviewMeta::load_by_entity(entity)?.ok_or_else(|| TViewError::TviewNotFound {
         name: entity.to_string(),
     })?;
@@ -114,8 +135,35 @@ fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, 
     // A key names one row: a UNION view returning several for one is refused
     // before the fill, instead of failing on the table's primary key.
     crate::refresh::refuse_duplicate_keys(frame, &meta, "true", &[])?;
-    let insert = format!("INSERT INTO {qi_tv} ({col_list}) SELECT {col_list} FROM {qi_view}");
+    // A tiered TVIEW's rows are placed by their documents, or land hot.
+    let settled = match placement {
+        Placed::ByDocument => crate::refresh::tiers::Settled::of(&meta)?,
+        Placed::Hot => None,
+    };
+    let (tier_column, placed) = match settled {
+        Some(settled) => (
+            format!(", {}", crate::refresh::tiers::tier_column()),
+            format!(
+                ", {}",
+                settled.placed(&format!("{qi_view}.{}", ident::quoted("data")))
+            ),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let insert = format!(
+        "INSERT INTO {qi_tv} ({col_list}{tier_column}) SELECT {col_list}{placed} FROM {qi_view}"
+    );
     Ok((qi_tv, insert))
+}
+
+/// Where a fill puts a tiered TVIEW's rows (ADR 0318).
+#[derive(Clone, Copy)]
+enum Placed {
+    /// Each by its document, settled ones cold: the fill of a table no other
+    /// transaction can write meanwhile (new, or truncated under its lock).
+    ByDocument,
+    /// All hot, as any write creates rows.
+    Hot,
 }
 
 /// Bring `entity`'s rows to its view's as its owner, under the lock a write's
@@ -126,6 +174,7 @@ fn rebuild_statements(frame: &OwnerFrame, entity: &str) -> TViewResult<(String, 
 /// # Errors
 /// Returns an error if the reconcile fails.
 pub fn reconcile_as_owner(entity: &str, meta: &TviewMeta) -> TViewResult<Vec<i64>> {
+    crate::replica_role::refuse_maintenance(&format!("a rebuild of tv_{entity}"))?;
     let changed = AsOwner::run(Owner::of_tview(meta)?, |frame| {
         reconcile_locked(frame, entity, meta)
     })?;
@@ -163,8 +212,12 @@ impl Comparison {
             "SELECT a.attname::text FROM pg_catalog.pg_index i \
              JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
               AND a.attnum = ANY (i.indkey) \
-             WHERE i.indrelid = $1 AND i.indisprimary ORDER BY a.attnum",
-            &[crate::utils::spi::oid(meta.tview_oid)],
+             WHERE i.indrelid = $1 AND i.indisprimary \
+               AND NOT ($2 AND a.attname = 'tviews_tier') ORDER BY a.attnum",
+            &[
+                crate::utils::spi::oid(meta.tview_oid),
+                crate::utils::spi::boolean(meta.tiers.is_some()),
+            ],
         )?;
         let quoted = |columns: &[&String], prefix: &str| -> Vec<String> {
             columns
@@ -266,6 +319,256 @@ pub fn differing_keys(meta: &TviewMeta) -> TViewResult<Vec<crate::queue::key::Ke
     })
 }
 
+/// Below this many stored rows (and root rows), a TVIEW is compared whole.
+const COMPARED_WHOLE: i64 = 1000;
+/// Keys sampled from the stored rows, and as many from the root tables.
+const SAMPLED_KEYS: i64 = 32;
+
+/// What [`compare`] read of one TVIEW: how many keys, whether every row, and the
+/// keys whose stored row differs from its definition's.
+pub struct Compared {
+    pub whole: bool,
+    pub keys: i64,
+    pub differing: Vec<String>,
+}
+
+/// Compare `meta`'s stored rows with its definition's, as its owner, both sides
+/// in one statement (one snapshot), by binary image. Every row when the TVIEW
+/// and its root tables hold fewer than [`COMPARED_WHOLE`] rows; otherwise up to
+/// [`SAMPLED_KEYS`] stored keys and as many root keys, each drawn with
+/// `TABLESAMPLE SYSTEM` sized from the table's statistics (the first keys when a
+/// draw comes back empty). A row the sample does not draw is not compared.
+///
+/// # Errors
+/// Returns an error if the comparison cannot run.
+pub fn compare(meta: &TviewMeta) -> TViewResult<Compared> {
+    AsOwner::run(Owner::of_tview(meta)?, |frame| {
+        frame.require_owner_of(meta.tview_oid)?;
+        let Comparison {
+            qualified_tv,
+            qualified_view,
+            same_key,
+            pk,
+            stored_values,
+            fresh_values,
+            ..
+        } = Comparison::of(meta)?;
+        let differs = if stored_values.is_empty() {
+            "false".to_string()
+        } else {
+            crate::refresh::rows_differ(&stored_values, &fresh_values)
+        };
+        let key_type = crate::utils::column_types(meta.tview_oid)?
+            .into_iter()
+            .find(|(c, _)| ident::quoted(c) == pk)
+            .map(|(_, t)| t)
+            .ok_or_else(|| TViewError::CatalogError {
+                operation: format!("the key type of tv_{}", meta.entity_name),
+                pg_error: "no key column".to_string(),
+            })?;
+        let roots = roots(meta)?;
+        let small = |relation: &str| -> TViewResult<bool> {
+            Ok(crate::utils::spi::rows(
+                &format!(
+                    "SELECT pg_catalog.count(*) FROM (SELECT 1 FROM {relation} \
+                     LIMIT {COMPARED_WHOLE}) s"
+                ),
+                &[],
+                |row| Ok(row.get::<i64>(1)?.unwrap_or(0)),
+            )?
+            .first()
+            .is_none_or(|&n| n < COMPARED_WHOLE))
+        };
+        let mut whole = small(&qualified_tv)?;
+        for (_, table, _) in &roots {
+            whole = whole && small(table)?;
+        }
+        let (prefix, count, stored, defined) = if whole {
+            (
+                String::new(),
+                format!("(SELECT pg_catalog.count(*) FROM {qualified_tv})"),
+                qualified_tv,
+                qualified_view,
+            )
+        } else {
+            (
+                sample_keys((meta.tview_oid, &qualified_tv), &pk, &key_type, &roots)?,
+                "(SELECT pg_catalog.count(*) FROM keys)".to_string(),
+                format!("(SELECT * FROM {qualified_tv} WHERE {pk} IN (SELECT k FROM keys))"),
+                format!("(SELECT * FROM {qualified_view} WHERE {pk} IN (SELECT k FROM keys))"),
+            )
+        };
+        // A whole compare joins the whole table with the whole view; a sample
+        // reads its keys through the indexes.
+        let _joins = whole.then(crate::owner::WholeTableJoins::pin);
+        let rows = crate::utils::spi::rows(
+            &format!(
+                "{prefix}SELECT {count}::pg_catalog.int8, ARRAY( \
+                     SELECT COALESCE(t.{pk}, v.{pk})::pg_catalog.text \
+                     FROM {stored} t FULL JOIN {defined} v ON {same_key} \
+                     WHERE t.{pk} IS NULL OR v.{pk} IS NULL OR {differs} ORDER BY 1)"
+            ),
+            &[],
+            |row| {
+                Ok((
+                    row.get::<i64>(1)?.unwrap_or(0),
+                    row.get::<Vec<String>>(2)?.unwrap_or_default(),
+                ))
+            },
+        )?;
+        let (keys, differing) = rows.into_iter().next().unwrap_or_default();
+        Ok(Compared {
+            whole,
+            keys,
+            differing,
+        })
+    })
+}
+
+/// A key, its stored row and its defined row (`NULL` for a side without one).
+pub type DifferingRow = (String, Option<pgrx::JsonB>, Option<pgrx::JsonB>);
+
+/// Every row of `meta`'s TVIEW that differs from its definition's: the key, the
+/// stored row and the defined one (`NULL` for the side that has none), as
+/// `jsonb`. Read as its owner, both sides in one statement.
+///
+/// # Errors
+/// Returns an error if the comparison cannot run.
+pub fn differing_rows(meta: &TviewMeta) -> TViewResult<Vec<DifferingRow>> {
+    AsOwner::run(Owner::of_tview(meta)?, |frame| {
+        frame.require_owner_of(meta.tview_oid)?;
+        let Comparison {
+            qualified_tv,
+            qualified_view,
+            same_key,
+            pk,
+            stored_values,
+            fresh_values,
+            ..
+        } = Comparison::of(meta)?;
+        let differs = if stored_values.is_empty() {
+            "false".to_string()
+        } else {
+            crate::refresh::rows_differ(&stored_values, &fresh_values)
+        };
+        let _joins = crate::owner::WholeTableJoins::pin();
+        crate::utils::spi::rows(
+            &format!(
+                "SELECT COALESCE(t.{pk}, v.{pk})::pg_catalog.text, \
+                        CASE WHEN t.{pk} IS NULL THEN NULL ELSE pg_catalog.to_jsonb(t) END, \
+                        CASE WHEN v.{pk} IS NULL THEN NULL ELSE pg_catalog.to_jsonb(v) END \
+                 FROM {qualified_tv} t FULL JOIN {qualified_view} v ON {same_key} \
+                 WHERE t.{pk} IS NULL OR v.{pk} IS NULL OR {differs} ORDER BY 1"
+            ),
+            &[],
+            |row| {
+                Ok((
+                    row.get::<String>(1)?.unwrap_or_default(),
+                    row.get::<pgrx::JsonB>(2)?,
+                    row.get::<pgrx::JsonB>(3)?,
+                ))
+            },
+        )
+    })
+}
+
+/// The tables whose key is the TVIEW's (`local`), qualified, with that column
+/// quoted: where keys of rows the TVIEW should hold are drawn from.
+fn roots(meta: &TviewMeta) -> TViewResult<Vec<(pgrx::pg_sys::Oid, String, String)>> {
+    let mut out = Vec::new();
+    for mapping in &meta.plan.tables {
+        let Some(column) = &mapping.column else {
+            continue;
+        };
+        if mapping.kind != crate::lineage::plan::MappingKind::Local {
+            continue;
+        }
+        let relid = pgrx::pg_sys::Oid::from(mapping.relid);
+        // SAFETY: a syscache lookup by OID.
+        let kind = unsafe { pgrx::pg_sys::get_rel_relkind(relid) }.cast_unsigned();
+        if kind == pgrx::pg_sys::RELKIND_RELATION || kind == pgrx::pg_sys::RELKIND_PARTITIONED_TABLE
+        {
+            out.push((
+                relid,
+                crate::utils::qualified_relname_from_oid(relid)?,
+                ident::quoted(column),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The `TABLESAMPLE SYSTEM` percentage that draws about ten times
+/// [`SAMPLED_KEYS`] rows of table `relid`, from its statistics: 100 when it has
+/// none.
+fn percent(relid: pgrx::pg_sys::Oid) -> TViewResult<String> {
+    let tuples = crate::utils::spi::rows(
+        "SELECT c.reltuples::pg_catalog.float8 FROM pg_catalog.pg_class c WHERE c.oid = $1",
+        &[crate::utils::spi::oid(relid)],
+        |row| Ok(row.get::<f64>(1)?.unwrap_or(-1.0)),
+    )?
+    .first()
+    .copied()
+    .unwrap_or(-1.0);
+    #[allow(clippy::cast_precision_loss)] // Reason: a sampling size, not a count
+    let wanted = (SAMPLED_KEYS * 10) as f64;
+    let p = if tuples <= wanted {
+        100.0
+    } else {
+        (100.0 * wanted / tuples).clamp(0.001, 100.0)
+    };
+    Ok(format!("{p:.4}"))
+}
+
+/// The CTEs `drawn` and `keys` of a sampled [`compare`]: up to [`SAMPLED_KEYS`]
+/// keys drawn from the TVIEW's table, as many from its root tables, or, when
+/// both draws come back empty, the first of each.
+fn sample_keys(
+    tv: (pgrx::pg_sys::Oid, &str),
+    pk: &str,
+    key_type: &str,
+    roots: &[(pgrx::pg_sys::Oid, String, String)],
+) -> TViewResult<String> {
+    let seed = crate::utils::spi::rows(
+        "SELECT (pg_catalog.random() * 2147483646)::pg_catalog.int4",
+        &[],
+        |row| Ok(row.get::<i32>(1)?.unwrap_or(1)),
+    )?
+    .first()
+    .copied()
+    .unwrap_or(1);
+    let draw = |relid, relation: &str, column: &str| -> TViewResult<String> {
+        Ok(format!(
+            "(SELECT r.{column}::{key_type} AS k FROM {relation} r \
+             TABLESAMPLE SYSTEM ({}) REPEATABLE ({seed}) LIMIT {SAMPLED_KEYS})",
+            percent(relid)?
+        ))
+    };
+    let first = |relation: &str, column: &str| {
+        format!("(SELECT r.{column}::{key_type} AS k FROM {relation} r LIMIT {SAMPLED_KEYS})")
+    };
+    let mut drawn = vec![draw(tv.0, tv.1, pk)?];
+    let mut firsts = vec![first(tv.1, pk)];
+    let mut root_draws = Vec::new();
+    for (relid, table, column) in roots {
+        root_draws.push(draw(*relid, table, column)?);
+        firsts.push(first(table, column));
+    }
+    if !root_draws.is_empty() {
+        drawn.push(format!(
+            "(SELECT k FROM ({}) r LIMIT {SAMPLED_KEYS})",
+            root_draws.join(" UNION ALL ")
+        ));
+    }
+    Ok(format!(
+        "WITH drawn AS MATERIALIZED ({}), \
+         keys AS MATERIALIZED (SELECT k FROM drawn UNION \
+             SELECT k FROM ({}) f WHERE NOT EXISTS (SELECT FROM drawn)) ",
+        drawn.join(" UNION "),
+        firsts.join(" UNION ALL ")
+    ))
+}
+
 /// [`reconcile`], once every refresh of the TVIEW's rows waits for it, and it
 /// for them: every row may change.
 pub(crate) fn reconcile_locked(
@@ -322,7 +625,7 @@ pub(crate) fn reconcile(
         Change::Deleted,
     )?;
     if !value_set.is_empty() {
-        changed.extend(crate::refresh::run_journaled(
+        let updated = crate::refresh::run_journaled(
             frame,
             meta,
             &format!(
@@ -335,7 +638,10 @@ pub(crate) fn reconcile(
             ),
             &[],
             Change::Updated,
-        )?);
+        )?;
+        // Updated in place: a cold row no longer settled goes back to hot.
+        crate::refresh::tiers::promote(frame, meta, &updated)?;
+        changed.extend(updated);
     }
     changed.extend(crate::refresh::run_journaled(
         frame,

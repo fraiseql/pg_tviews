@@ -215,8 +215,8 @@ ALTER FUNCTION gen_view_image(regclass) OWNER TO :"gen_owner";
 -- reads column by column (`read_set`), and each column of it outside that set,
 -- an UPDATE of a few rows to another value, and one to the same value (which
 -- moves the rows and changes their system columns), each rolled back, must leave
--- the backing view's rows as they were. No pg_tviews trigger fires
--- (session_replication_role = replica): the claim tested is the read set's alone.
+-- the backing view's rows as they were. No pg_tviews trigger acts (a test
+-- build's pg_tviews.test_skip_capture): the claim tested is the read set's alone.
 -- Raises PERTURBED with the TVIEW, table and column otherwise.
 CREATE FUNCTION gen_perturb() RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
@@ -229,7 +229,7 @@ DECLARE
     change text;
     tested int := 0;
 BEGIN
-    PERFORM set_config('session_replication_role', 'replica', true);
+    PERFORM set_config('pg_tviews.test_skip_capture', 'on', true);
     FOR s IN SELECT g.tv, m.view_oid::oid::regclass AS view, m.plan
                FROM gen_shape g JOIN tviews.pg_tview_meta m ON m.table_oid::oid = g.tv::oid
               ORDER BY g.tv::text LOOP
@@ -278,6 +278,6 @@ BEGIN
             END LOOP;
         END LOOP;
     END LOOP;
-    PERFORM set_config('session_replication_role', 'origin', true);
+    PERFORM set_config('pg_tviews.test_skip_capture', 'off', true);
     RAISE NOTICE 'perturbed % column(s) outside the read sets', tested;
 END $$;

@@ -22,6 +22,10 @@ clients against it while a checker compares every TVIEW with its backing view.
   `docs/proofs/theorems.md`). `pg_tviews.test_mutant=G3` (in `EXTRA_PGOPTIONS`) stops the
   check from counting fan-out patches; the run must then fail (the `tv_fz_member` shape: a
   team's name copied into its members, written through a table with no TVIEW of its own).
+  A tiered TVIEW (`tv_fz_ticket`, ADR 0318) and a TVIEW reading it (`tv_fz_board`) take
+  reopens and closes, in-place writes, moves to another team and `pg_tviews_move_settled`
+  calls: rows are promoted and demoted while others write them, and the check also
+  requires one row per identity.
   Each deadlock is reported by its class among those ADR 0207 lists ("What can still
   deadlock", I4): `multi-statement` (a later statement of the transaction), `statement`
   (a single statement waiting on pg_tviews' locks: rows found by the second lookup only,

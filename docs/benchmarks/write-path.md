@@ -40,6 +40,54 @@ Per write, a `bio` UPDATE cost ~1.26 ms more than the plain one before and ~0.15
 after. `bio_bulk100` rewrites 1,100 TVIEW rows for 100 base rows: what remains is
 that work; at 16 clients every write of it waits on the same rows, plain ones too.
 
+## 0.1.0-beta.43 against 0.1.0-beta.42 (2026-12-04)
+
+A dedicated Hetzner CCX33 (8 vCPU AMD EPYC-Milan, nothing else running), PostgreSQL 18.7
+(PGDG), jsonb_delta 0.3.2, release builds of 0.1.0-beta.42 (e27fbc48) and of the
+release branch (fc162d88), one cluster each, the postmaster pinned to two cores.
+`compare.sh` with `synchronous_commit = off`: rounds of 15 s, interleaved, paired ratio
+of ms per write (beta.43 over beta.42) with its 95 % interval. `post_point` and
+`product_point` are point reads of `tv_post` and `tv_product`.
+
+| write | ratio, 1 client | ratio, 16 clients |
+|---|---:|---:|
+| `bio` | 1.028 (0.977–1.079) | 1.006 (0.986–1.027) |
+| `title` | 0.993 (0.961–1.025) | 0.989 (0.976–1.001) |
+| `username` | 1.007 (0.994–1.021) | 0.994 (0.975–1.014) |
+| `price` | 0.998 (0.980–1.015) | 1.014 (1.006–1.022) |
+| `untracked_insert` | 1.010 (1.001–1.019) | 1.007 (0.998–1.015) |
+| `bio_bulk100` | 1.006 (0.990–1.022) | 0.988 (0.953–1.023) |
+| `post_point` | 1.024 (1.016–1.032) | 1.032 (1.022–1.042) |
+| `product_point` | 1.018 (1.007–1.030) | 1.009 (0.996–1.021) |
+
+7 rounds for `bio`, `title`, `username`, `bio_bulk100` and `product_point`; 15 for
+`price`, `untracked_insert` and `post_point`, whose 7-round intervals lay above 1.02 (15
+rounds of `title`, the control, read 0.992 and 1.004). Writes cost what they did. A
+point read of a TVIEW costs ~2.5 % more: ~190,900 instructions per read against
+~188,300 (`perf stat`, one client), of which the refusal of a read of an invalid
+TVIEW (checked at each query that reads one) is the largest part pg_tviews adds.
+A write's instructions are unchanged (`untracked_insert` 175,500 against 175,300).
+
+**Fan-out** (`fanout.sh`, ms per write of one `tb_product` row embedded in N rows):
+
+| N | patch, beta.42 | patch, beta.43 | recompute, beta.42 | recompute, beta.43 |
+|---:|---:|---:|---:|---:|
+| 1 | 0.508 | 0.533 | 0.623 | 0.657 |
+| 100 | 1.052 | 1.103 | 1.749 | 1.846 |
+| 1,000 | 7.247 | 7.547 | 14.858 | 14.409 |
+
+One run each: within run-to-run spread, as the full refresh is (200,000 rows, plain and
+aggregate shapes, fresh and stale statistics: every step within 6 %, most within 2 %).
+
+**Storage tiers** (`test/bench/tiers_write/`, 100,000 orders, 90 % settled): one
+`UPDATE` of 10,000 rows (hot and cold, no tier change) 287 ms tiered against 258 ms plain
+(×1.11); a burst of 1,000 one-row `UPDATE`s reopening settled rows (each a promotion)
+503 ms against 350 ms (×1.44).
+
+**Partitioned capture** (`test/bench/partition_capture/`, 20,000 rows reached through a
+join): `INSERT` 870 ms into a partitioned table against 257 ms into a plain one
+(×3.39), `UPDATE` 468 ms against 269 ms (×1.74).
+
 ## 0.1.0-beta.39 against 0.1.0-beta.38 (2026-11-08)
 
 A dedicated Hetzner CCX33 (8 vCPU, nothing else running), stock PostgreSQL 18 (PGDG),

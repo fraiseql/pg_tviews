@@ -65,11 +65,33 @@ SELECT harness_create('tv_fz_member', 'pk_fz_member', $$
          jsonb_build_object('name', m.name, 'team', t.name) AS data
   FROM tb_fz_member m JOIN tb_fz_team t ON t.pk_fz_team = m.fk_fz_team $$);
 
+-- A tiered TVIEW (ADR 0318): tickets of the teams, settled when closed, the
+-- team's name copied in (a rename fans out into cold rows), and a TVIEW reading
+-- it. Reopens promote rows, the move demotes them, both while others write.
+CREATE TABLE tb_fz_ticket (pk_fz_ticket int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(),
+                           fk_fz_team int NOT NULL REFERENCES tb_fz_team, status text NOT NULL,
+                           points int NOT NULL);
+INSERT INTO tb_fz_ticket (pk_fz_ticket, fk_fz_team, status, points)
+SELECT g, 1 + g % 4, CASE WHEN g % 3 = 0 THEN 'open' ELSE 'closed' END, g FROM generate_series(1, 24) g;
+CREATE INDEX ON tb_fz_ticket (fk_fz_team);
+SELECT harness_create('tv_fz_ticket', 'pk_fz_ticket', $$
+  SELECT k.pk_fz_ticket, k.id, k.fk_fz_team,
+         jsonb_build_object('status', k.status, 'points', k.points, 'team', t.name) AS data
+  FROM tb_fz_ticket k JOIN tb_fz_team t ON t.pk_fz_team = k.fk_fz_team $$,
+  options => '{"tiers": {"cold_tablespace": "pg_default",
+                         "settled": [{"path": "status", "in": ["closed"]}]}}');
+SELECT harness_create('tv_fz_board', 'pk_fz_board', $$
+  SELECT t.pk_fz_team AS pk_fz_board, t.id,
+         jsonb_build_object('team', t.name, 'tickets',
+           COALESCE((SELECT jsonb_agg(k.data ORDER BY k.pk_fz_ticket) FROM tv_fz_ticket k
+                     WHERE k.fk_fz_team = t.pk_fz_team), '[]')) AS data
+  FROM tb_fz_team t $$);
+
 -- ── generator ───────────────────────────────────────────────────────────────
 -- One statement of the #263 schema and of the team members: single-row
 -- value-only writes (`links` false) or any.
 CREATE FUNCTION fuzz_crossed(links boolean) RETURNS text LANGUAGE plpgsql AS $$
-DECLARE r int := floor(random() * CASE WHEN links THEN 9 ELSE 3 END)::int;
+DECLARE r int := floor(random() * CASE WHEN links THEN 13 ELSE 3 END)::int;
 BEGIN
     RETURN CASE r
     WHEN 0 THEN format('UPDATE tb_user SET bio = %L WHERE pk_user = %s', md5(random()::text), harness_i(8))
@@ -84,6 +106,14 @@ BEGIN
     WHEN 5 THEN format('DELETE FROM tb_comment WHERE pk_comment IN %s', harness_pick('tb_comment', 'pk_comment', 1))
     WHEN 6 THEN format('UPDATE tb_post SET fk_author = %s WHERE pk_post = %s', harness_i(8), harness_i(16))
     WHEN 7 THEN format('UPDATE tb_fz_team SET name = %L WHERE pk_fz_team = %s', md5(random()::text), harness_i(4))
+    -- the tiered TVIEW: reopens and closes (one in ten statements reopens),
+    -- in-place writes, a ticket moved to another team, and the move
+    WHEN 9 THEN format('UPDATE tb_fz_ticket SET status = %L WHERE pk_fz_ticket = %s',
+                       CASE WHEN random() < 0.5 THEN 'open' ELSE 'closed' END, harness_i(24))
+    WHEN 10 THEN format('UPDATE tb_fz_ticket SET points = points + 1 WHERE pk_fz_ticket = %s', harness_i(24))
+    WHEN 11 THEN format('UPDATE tb_fz_ticket SET fk_fz_team = %s, status = ''open'' WHERE pk_fz_ticket = %s',
+                        harness_i(4), harness_i(24))
+    WHEN 12 THEN 'SELECT tviews.pg_tviews_move_settled(''tv_fz_ticket'', 8)'
     ELSE format('UPDATE tb_user SET name = name || ''.'' WHERE pk_user = %s', harness_i(8))
     END;
 END $$;
@@ -231,5 +261,9 @@ BEGIN
             failures := failures || E'\n  ' || diff || fuzz_rows(s.tv, s.key);
         END IF;
     END LOOP;
+    -- A tiered TVIEW holds one row per identity (ADR 0318).
+    IF EXISTS (SELECT FROM tv_fz_ticket GROUP BY pk_fz_ticket HAVING count(*) > 1) THEN
+        failures := failures || E'\n  tv_fz_ticket: an identity with a row in both tiers';
+    END IF;
     RETURN nullif(failures, '');
 END $$;

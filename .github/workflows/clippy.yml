@@ -34,14 +34,36 @@ jobs:
         run: scripts/check-plpgsql-handlers.sh
       - name: Check plans are read through the typed plan and the SQL decoders only
         run: scripts/check-plan-readers.sh
-      - name: Check the lower modules form layers (no dependency cycle)
+      - name: Check no UPDATE changes a tiered TVIEW row's tier
+        run: scripts/check-tier-update.sh
+      - name: Check every content write to a tiered TVIEW names its table
+        run: scripts/check-tier-writes-name-parent.sh
+      - name: Check the tier write checks flag every form they should
+        run: test/scripts/check-tier-writes-test.sh
+      - name: Check the modules form layers (no new dependency cycle)
         run: scripts/check-module-layers.sh
-      - name: Check every fallback of the lineage walker is tagged
+      - name: Check the module layers check flags every defect it should
+        run: test/scripts/check-module-layers-test.sh
+      - name: Tag lint of the lineage walker (every fallback site says what it does)
         run: scripts/check-walk-arms.sh
+      - name: Check the walker tag lint flags every kind of untagged site
+        run: test/scripts/check-walk-arms-test.sh
+      - name: Check the lineage walker resolves levels in one place (CTE bodies)
+        run: scripts/check-level-arith.sh
+      - name: Check the level check flags every form it should
+        run: test/scripts/check-level-arith-test.sh
+      - name: Check the lineage walker decides equality by operator family, not by name
+        run: scripts/check-equality-by-name.sh
       - name: Check the theorems and the decisions name each other, and every check exists
         run: scripts/check-theorems.sh
       - name: Check the theorems check flags every defect it should
         run: test/scripts/check-theorems-test.sh
+      - name: Check every isolation spec is scheduled and has its expected output
+        run: scripts/check-isolation-schedule.sh
+      - name: Check the isolation schedule check flags every defect it should
+        run: test/scripts/check-isolation-schedule-test.sh
+      - name: Check the disclosure check accepts none and refuses empty, truncated or mixed files
+        run: test/scripts/check-disclosure-test.sh
       - name: Check shapes.md is generated from dialect.toml, and its evidence exists
         run: python3 -I scripts/gen-shapes.py --check
       - name: Check the generator names a rule for every production of dialect.toml

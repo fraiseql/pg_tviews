@@ -1,8 +1,9 @@
 -- A definition that can return its key twice is refused on every path with the
 -- same error, DuplicateKey (21000, the key named), never stored as one of the
--- rows (#327). Its identity does not determine its row: tb_tag is joined by
--- fk_post, which is not a key of it. Such a TVIEW is recomputed, never patched,
--- as a set operation is (ADR 0216).
+-- rows (#327). Its identity does not determine its row: tb_tag, read through a
+-- view, is joined by fk_post, which is not a key of it (joined directly, the
+-- definition is refused at create: regress_repeating_key_refused.sql). Such a
+-- TVIEW is recomputed, never patched, as a set operation is (ADR 0216).
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/refresh/regress_duplicate_key_paths.sql
 -- expect-output: duplicate key paths: PASS
@@ -23,11 +24,12 @@ CREATE TABLE tb_post (pk_post int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_rand
 CREATE TABLE tb_tag (pk_tag int PRIMARY KEY, fk_post int NOT NULL REFERENCES tb_post,
                      name text);
 CREATE INDEX ON tb_tag (fk_post);
+CREATE VIEW v_tag AS SELECT pk_tag, fk_post, name FROM tb_tag;
 INSERT INTO tb_post (pk_post, title) VALUES (1, 'a'), (2, 'b');
 INSERT INTO tb_tag VALUES (1, 1, 'x');
 SELECT tviews.pg_tviews_create('tv_post', $$
     SELECT p.pk_post, p.id, jsonb_build_object('title', p.title, 'tag', t.name) AS data
-    FROM tb_post p LEFT JOIN tb_tag t ON t.fk_post = p.pk_post $$);
+    FROM tb_post p LEFT JOIN v_tag t ON t.fk_post = p.pk_post $$);
 
 -- Each write is its own statement; the refresh runs at its end, so its SQLSTATE
 -- and message are read from psql.
@@ -52,11 +54,12 @@ SELECT must(:'state' = '21000' AND :'message' LIKE '%returned multiple rows for 
             'the catch-up at COMMIT: ' || :'state' || ' ' || :'message');
 
 -- A copied column of the identity's own table is not patched past the duplicate:
--- with the duplicate committed underneath (no trigger fires under the replica
--- role), the write is refused, not patched into one of the rows.
-SET session_replication_role = replica;
+-- with the duplicate committed underneath (no trigger saw it: a test build's
+-- pg_tviews.test_skip_capture), the write is refused, not patched into one of
+-- the rows.
+SET pg_tviews.test_skip_capture = on;
 INSERT INTO tb_tag VALUES (3, 1, 'z');
-RESET session_replication_role;
+RESET pg_tviews.test_skip_capture;
 \set LAST_ERROR_SQLSTATE 00000
 UPDATE tb_post SET title = 'a2' WHERE pk_post = 1;
 SELECT :'LAST_ERROR_SQLSTATE' AS state, :'LAST_ERROR_MESSAGE' AS message \gset
@@ -76,7 +79,7 @@ SELECT must(:'state' = '21000' AND :'message' LIKE '%returned multiple rows for 
 \set LAST_ERROR_SQLSTATE 00000
 SELECT tviews.pg_tviews_create('tv_post_copy', $$
     SELECT p.pk_post AS pk_post_copy, p.id, jsonb_build_object('tag', t.name) AS data
-    FROM tb_post p LEFT JOIN tb_tag t ON t.fk_post = p.pk_post $$);
+    FROM tb_post p LEFT JOIN v_tag t ON t.fk_post = p.pk_post $$);
 SELECT :'LAST_ERROR_SQLSTATE' AS state, :'LAST_ERROR_MESSAGE' AS message \gset
 SELECT must(:'state' = '21000' AND :'message' LIKE '%returned multiple rows for pk_post_copy=1%',
             'a fill over a repeated key: ' || :'state' || ' ' || :'message');

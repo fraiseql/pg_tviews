@@ -205,6 +205,8 @@ BEGIN
                                          tviews.pg_tviews_plan_tables(m.plan) e
                                   WHERE m.entity IN ('post', 'user_orders'))
     LOOP
+        -- pg_tviews refuses this by hand; a test build lets it through.
+        SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
         EXECUTE format('DROP TRIGGER %I ON %s', t.tgname, t.rel);
     END LOOP;
 END $$;
@@ -217,7 +219,7 @@ CREATE TRIGGER trg_tview_stray AFTER INSERT ON unrelated
 
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM tviews.pg_tviews_check_health()
-                   WHERE component = 'reregister' AND status = 'WARNING'
+                   WHERE component = 'reregister' AND status = 'ERROR'
                      AND message LIKE '2 TVIEWs%pg_tviews_reregister_all()%') THEN
         RAISE EXCEPTION '#137 FAIL: health check does not report needs_reregister: %',
             (SELECT string_agg(component || '=' || message, '; ')

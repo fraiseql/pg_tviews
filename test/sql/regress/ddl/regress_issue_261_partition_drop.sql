@@ -215,7 +215,9 @@ DROP OWNED BY regress_261_owner, regress_261_tview CASCADE;
 DROP ROLE regress_261_owner;
 DROP ROLE regress_261_tview;
 
--- ── a TVIEW over a partitioned table below the root ────────────────────────
+-- ── a TVIEW over one branch of a tree, a sub-partition dropped ─────────────
+-- A middle level is not read directly (refused, regress_partition_read_refused):
+-- the root, with a condition on the partition key.
 CREATE TABLE tb_m (pk_m bigint NOT NULL, grp int NOT NULL, PRIMARY KEY (pk_m, grp))
     PARTITION BY LIST (grp);
 CREATE TABLE tb_m_1 PARTITION OF tb_m FOR VALUES IN (1) PARTITION BY RANGE (pk_m);
@@ -223,7 +225,7 @@ CREATE TABLE tb_m_1a PARTITION OF tb_m_1 FOR VALUES FROM (0) TO (100);
 CREATE TABLE tb_m_1b PARTITION OF tb_m_1 FOR VALUES FROM (100) TO (200);
 INSERT INTO tb_m VALUES (1, 1), (150, 1);
 SELECT pg_tviews_create('tv_m', $$
-    SELECT pk_m, md5(pk_m::text)::uuid AS id, jsonb_build_object('grp', grp) AS data FROM tb_m_1 $$);
+    SELECT pk_m, md5(pk_m::text)::uuid AS id, jsonb_build_object('grp', grp) AS data FROM tb_m WHERE grp = 1 $$);
 DROP TABLE tb_m_1a;
 DO $$ BEGIN
     IF (SELECT array_agg(pk_m) FROM tv_m) IS DISTINCT FROM ARRAY[150::bigint] THEN

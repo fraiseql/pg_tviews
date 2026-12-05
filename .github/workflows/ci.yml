@@ -84,10 +84,11 @@ jobs:
           cargo pgrx init "--pg${PG_MAJOR}" "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config"
 
       - name: Build and install pg_tviews
-        # test-hooks: the hidden switch regress_missed_interception needs; release
-        # packages are built without it.
+        # test-hooks: the hidden switch regress_missed_interception needs, and the
+        # tier oracles; test-mutants: the mutants regress_tiers_oracles switches on
+        # to prove them. Release packages are built without either.
         run: |
-          cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR} test-hooks" \
+          cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR} test-hooks test-mutants" \
             --pg-config "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config" --sudo
 
       - name: Build and install jsonb_delta (real extension, 0.3.2)
@@ -153,6 +154,12 @@ jobs:
           source test/lib/modes.sh
           MODES="$MODES_ALL" ./test/sql/differential/gen/run.sh 5 "1" 40
 
+      # The read-set checks, each shown to catch a wrong read set: the planner
+      # check in both directions (mutants W01, W03) and the perturbation (W02).
+      - name: Read-set checks (test/sql/differential/readset-checks.sh)
+        if: ${{ !cancelled() && matrix.preload == '' }}
+        run: ./test/sql/differential/readset-checks.sh 10 "1"
+
       # What the oracle cannot see: each shape's stored plan and triggers, and the
       # feed of a fixed script, against test/sql/differential/expected/.
       - name: Golden files (test/sql/differential/golden.sh)
@@ -195,7 +202,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           ./test/docs/run_doc_sql.sh docs/getting-started/quickstart.md docs/concurrency.md \
-            docs/reference/*.md docs/user-guides/*.md docs/operations/security.md
+            docs/reference/*.md docs/user-guides/*.md docs/operations/*.md
 
       # A throwaway cluster restarted without shared_preload_libraries: CREATE
       # EXTENSION and every use of an installed catalog are refused (55000).

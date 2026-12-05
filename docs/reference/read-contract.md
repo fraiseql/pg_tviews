@@ -48,6 +48,7 @@ Every role can read all three.
 | `references` | `jsonb` | each output column that holds another TVIEW's key, proven by a `FOREIGN KEY` → that TVIEW and how to read by it (below); `{}` for none. `references` is a reserved word: qualify it (`r.references`) or quote it |
 | `typename` | `text` | the GraphQL type name of the rows, as `pg_tviews_flush_and_report()` and the change feed name them: the `typename` option, else the PascalCase of the entity; unique among TVIEWs. A collection key is `<child typename>.<reference column>` |
 | `time_boundary` | `timestamptz` | the instant the time refresh last brought the rows to (its transaction's `now()`); NULL for a TVIEW that reads no time, or that it never refreshed (below) |
+| `invalid` | `jsonb` | why `pg_tviews` cannot vouch for the TVIEW's rows: `cause:source` → `{sqlstate, since}`, causes `refused`, `unbound`, `triggers_disabled` and `subscribed`; `{}` for a valid TVIEW. A read of a TVIEW marked here, or of one reading it, raises 55000 until it is repaired ([the invalid state](api.md#the-invalid-state)) |
 
 Columns removed in contract version 2, now `options` keys:
 
@@ -239,11 +240,15 @@ One row per registered TVIEW of the current database: what its refreshes did
 | `refresh_ms` | `double precision` | time spent refreshing this TVIEW |
 | `stats_reset` | `timestamptz` | when its counters started; NULL since the server started |
 | `untracked` | `boolean` | the shared table (4096 TVIEWs per cluster) was full when it first refreshed: its counters are NULL |
+| `promotions`, `demotions` | `bigint` | a tiered TVIEW's rows moved to its hot tier by a write, and to its cold tier by `pg_tviews_move_settled` ([ADR 0318](../adr/0318-storage-tiers.md)); NULL for a TVIEW that is not tiered |
+| `rows_hot`, `rows_cold` | `bigint` | a tiered TVIEW's rows in each tier, the planner's estimate (NULL before the partition's first `ANALYZE` or `VACUUM`) |
+| `settled_hot` | `bigint` | a tiered TVIEW's settled rows still hot: what the move has left to do, counted; NULL but for a role with its owner's privileges |
 
 The counters are cumulative since the server started or the last reset
 (`tviews.pg_tviews_reset_stats(tview)` by the TVIEW's owner, or
 `tviews.pg_tviews_reset_stats_all()`, an operator function), not kept across restarts,
-and counted when each transaction ends, committed or aborted. A `rebuilt` replace
+and counted when each transaction ends, committed or aborted; `promotions` and
+`demotions` only when it commits (a prepared transaction's are not counted). A `rebuilt` replace
 creates a new table, whose counters start over. On a standby every counter is zero.
 
 Unlike `tviews.registry`, the view calls the library: it fails, with a hint, without

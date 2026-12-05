@@ -1,4 +1,4 @@
--- The read contract for tools (ADR 0136 Decision 4; version 2, ADR 0211). Plain SQL over
+-- The read contract for tools (ADR 0136 Decision 4; version 3, ADR 0211). Plain SQL over
 -- the internal tables and the system catalogs, calling no function of the library,
 -- so it can be read without the library, with a mismatched one, and on a standby.
 -- contract_version() covers the view's columns, the `options` keys and the
@@ -78,7 +78,12 @@ SELECT
         'logged', c.relpersistence = 'p',
         'fillfactor', COALESCE(
             (SELECT o.option_value::integer
-             FROM pg_catalog.pg_options_to_table(c.reloptions) o
+             FROM pg_catalog.pg_options_to_table(CASE WHEN c.relkind = 'p' THEN (
+                 SELECT p.reloptions FROM pg_catalog.pg_inherits h
+                 JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                 WHERE h.inhparent = c.oid
+                   AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''h'')')
+               ELSE c.reloptions END) o
              WHERE o.option_name = 'fillfactor'),
             100),
         'data_gin_index', EXISTS (
@@ -100,8 +105,30 @@ SELECT
             FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'data'),
         'toast_tuple_target',
             (SELECT o.option_value::integer
-             FROM pg_catalog.pg_options_to_table(c.reloptions) o
+             FROM pg_catalog.pg_options_to_table(CASE WHEN c.relkind = 'p' THEN (
+                 SELECT p.reloptions FROM pg_catalog.pg_inherits h
+                 JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                 WHERE h.inhparent = c.oid
+                   AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''h'')')
+               ELSE c.reloptions END) o
              WHERE o.option_name = 'toast_tuple_target'),
+        'tablespace', (SELECT t.spcname::text FROM pg_catalog.pg_tablespace t
+                       WHERE t.oid = c.reltablespace),
+        'index_tablespace', (
+            SELECT t.spcname::text
+            FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_catalog.pg_tablespace t ON t.oid = ic.reltablespace
+            WHERE i.indrelid = c.oid AND i.indisprimary),
+        'tiers', CASE WHEN m.tiers IS NOT NULL THEN pg_catalog.jsonb_build_object(
+            'cold_tablespace', (
+                SELECT t.spcname::text
+                FROM pg_catalog.pg_inherits h
+                JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid
+                JOIN pg_catalog.pg_tablespace t ON t.oid = p.reltablespace
+                WHERE h.inhparent = c.oid
+                  AND pg_catalog.pg_get_expr(p.relpartbound, p.oid) = 'FOR VALUES IN (''c'')'),
+            'settled', m.tiers->'settled') END,
         'indexes', m.declared_indexes,
         'group_keys', m.group_keys,
         'uncascaded_policy', m.uncascaded_policy,
@@ -160,7 +187,8 @@ SELECT
         '{}') AS references,
     m.typename,
     (SELECT b.boundary FROM @extschema@.pg_tview_time_boundary b
-     WHERE b.entity = m.entity) AS time_boundary
+     WHERE b.entity = m.entity) AS time_boundary,
+    m.invalid
 FROM @extschema@.pg_tview_meta m
 LEFT JOIN pg_catalog.pg_class c ON c.oid = m.table_oid
 LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace

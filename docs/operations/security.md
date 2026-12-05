@@ -45,8 +45,8 @@ ALTER TABLE app.tb_user OWNER TO docs_sec_owner;
 | Extension owner | everything a TVIEW owner may, on every TVIEW; run the `_all` functions; read and prune the audit log |
 | A TVIEW's owner (or a member of the owning role) | `pg_tviews_create_or_replace`, `pg_tviews_drop`, `pg_tviews_refresh`, `pg_tviews_refresh_time_dependent`, `pg_tviews_reregister`, `pg_tviews_ensure_propagation_indexes`, `pg_tviews_reset_stats`, `pg_tviews_show_cascade_path`, `pg_tviews_show_mapping_query`, `pg_tviews_show_read_sets` on that TVIEW |
 | A role with `CREATE` on a schema | create a TVIEW there (`pg_tviews_create`, `CREATE TABLE tv_x AS …`); it becomes the owner. It needs `TRIGGER` on every table the definition reads, another TVIEW's `tv_*` table included (its own TVIEWs' tables pass): their writes refresh the new TVIEW. A replace keeps reading a table it already read |
-| An operator role | the `_all` functions it was granted |
-| Everyone | the read-only functions (`pg_tviews_check_health`, `pg_tviews_profile`, `pg_tviews_resolve`, `pg_tviews_show_replication`, …), its own session's functions (`pg_tviews_suspend_triggers`, `pg_tviews_resume_triggers`, `pg_tviews_show_suspended`, `pg_tviews_show_queue`, `pg_tviews_flush_and_report`), and the views `tviews.registry` and `tviews.stats`; the read-only functions show row data (`is_empty`, queued keys, reported rows) only from the `tv_*` tables the caller may read |
+| An operator role | the `_all` functions it was granted; suspending refresh for a bulk load (`pg_tviews_suspend_triggers`, `pg_tviews_resume_triggers`, in its own session); `pg_tviews_move_settled` on the tiered TVIEWs whose owner's privileges it has |
+| Everyone | the read-only functions (`pg_tviews_check_health`, `pg_tviews_profile`, `pg_tviews_resolve`, `pg_tviews_show_replication`, …), its own session's functions (`pg_tviews_show_suspended`, `pg_tviews_show_queue`, `pg_tviews_flush_and_report`), and the views `tviews.registry` and `tviews.stats`; the read-only functions show row data (`is_empty`, queued keys, reported rows) only from the `tv_*` tables the caller may read |
 
 Every function acting on or showing one TVIEW checks ownership first, before taking
 any lock: the caller must have the privileges of the `tv_*` table's owner or of the
@@ -108,7 +108,10 @@ The definition is stored as a backing view in pg_tviews' schema,
 alone: it reads the base tables as the owner and recomputes every row, so no grant on
 the table is copied to it, and a privilege granted on it directly is revoked by the
 next `GRANT`, `REVOKE`, `ALTER TABLE … OWNER TO`, `REASSIGN OWNED`, create or rebuild.
-`ALTER TABLE tv_* OWNER TO` gives the view the new owner. Readers read `tv_*`, where
+`ALTER TABLE tv_* OWNER TO` gives the view the new owner. A creator without `CREATE`
+on that schema is granted it for the one statement that creates the view; creators
+take turns on an advisory lock while they hold it ([Privileges](../reference/api.md#privileges)).
+Readers read `tv_*`, where
 row-level security applies as on any table: a policy on `tv_user` hides the same rows
 from every reader, since no other relation hands them back.
 
@@ -285,9 +288,10 @@ at commit.
   subscription writes is refused (`0A000`): the apply worker fires no statement
   trigger, so the TVIEW would go stale. Create the TVIEW on the publisher and
   publish its table instead ([Replication](replication.md)).
-- **Triggers off means stale.** `session_replication_role = replica` (superuser) or
-  `ALTER TABLE … DISABLE TRIGGER` (table owner) skips the refresh;
-  `pg_tviews_check_health()` reports disabled triggers.
+- **Triggers off means invalid, not stale.** A write under
+  `session_replication_role = replica` to a table a TVIEW reads is refused;
+  `ALTER TABLE … DISABLE TRIGGER` by a table owner marks the TVIEWs reading the table
+  invalid, and their reads fail until the TVIEW's owner repairs them.
 - **Open transactions hold their locks.** A write holds the value locks of what it
   linked until its transaction ends, as row locks are held: set
   `idle_in_transaction_session_timeout` (or `transaction_timeout`) for writer roles.

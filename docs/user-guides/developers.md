@@ -364,9 +364,9 @@ FROM pg_trigger WHERE tgname LIKE 'trg_tview_%' ORDER BY 1, 2;
 ```
 
 A TVIEW with `needs_reregister` set, or one whose stored plan no longer matches the tables,
-is fixed with `tviews.pg_tviews_reregister('post')`. Changes made while triggers were
-disabled (`session_replication_role = replica`) are repaired with
-`tviews.pg_tviews_refresh('post')`.
+is fixed with `tviews.pg_tviews_reregister('post')`. A TVIEW marked invalid (its reads fail
+with `55000`, after its triggers were disabled) is repaired with
+`tviews.pg_tviews_refresh('post')` once they fire again.
 
 ### Slow reads or writes
 

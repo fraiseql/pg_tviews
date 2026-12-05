@@ -3,7 +3,7 @@
 //! `DETACH`), and the TVIEWs refreshed in full when a partition comes or goes
 //! otherwise.
 
-use super::mapping::{refresh_all, rendered};
+use super::mapping::{rendered, stale_mapping, unmapped};
 use super::render::{computed_columns, key_of, key_sql_type};
 use super::transition::{changed_values, texts};
 use super::trigger::{suspended, truncate_mapped};
@@ -157,8 +157,7 @@ fn map_partition_rows(entity: &str, partition: Oid, root: Oid, entering: bool) -
         return Ok(());
     };
     let Some(mapping) = meta.key_mapping(partition, Some(root)) else {
-        refresh_all(entity, "its mapping of a written table is unknown");
-        return Ok(());
+        return Err(unmapped(entity));
     };
     let full_refresh = meta.policy_for(Oid::from(mapping.relid)) == UncascadedPolicy::FullRefresh;
     let keys_sql = match mapping.kind {
@@ -171,8 +170,7 @@ fn map_partition_rows(entity: &str, partition: Oid, root: Oid, entering: bool) -
         }),
         MappingKind::Mapped | MappingKind::AllKeys if mapping.sql.is_some() => {
             let Some(sql) = rendered(entity, mapping)? else {
-                refresh_all(entity, "a relation its mapping reads is gone");
-                return Ok(());
+                return Err(stale_mapping(entity));
             };
             Some(sql)
         }
@@ -252,16 +250,15 @@ fn map_partition_rows(entity: &str, partition: Oid, root: Oid, entering: bool) -
 pub fn map_row(trigger: &PgTrigger<'_>, entity: &str, table_oid: Oid) -> TViewResult<bool> {
     // The table's readers name the entity: a plan that does not map the table
     // contradicts them, and mapping nothing would leave its rows stale (S21).
-    let unknown = |what: &str| crate::TViewError::CatalogError {
-        operation: format!("Map a written row to tv_{entity} keys"),
-        pg_error: format!("{what} does not map the table its triggers serve it for"),
-    };
     let Some(meta) = TviewMeta::load_by_entity(entity)? else {
-        return Err(unknown("no catalog row"));
+        return Err(crate::TViewError::CatalogError {
+            operation: format!("Map a written row to tv_{entity} keys"),
+            pg_error: "no catalog row names the TVIEW its triggers serve".to_string(),
+        });
     };
     let root = crate::catalog::partition_root(table_oid)?;
     let Some(mapping) = meta.key_mapping(table_oid, Some(root)) else {
-        return Err(unknown("its plan"));
+        return Err(unmapped(entity));
     };
     let full_refresh = meta.policy_for(Oid::from(mapping.relid)) == UncascadedPolicy::FullRefresh;
     match mapping.kind {
@@ -273,8 +270,7 @@ pub fn map_row(trigger: &PgTrigger<'_>, entity: &str, table_oid: Oid) -> TViewRe
         // that can be traced.
         MappingKind::Mapped | MappingKind::AllKeys if mapping.sql.is_some() => {
             let Some(keys_sql) = rendered(entity, mapping)? else {
-                refresh_all(entity, "a relation its mapping reads is gone");
-                return Ok(true);
+                return Err(stale_mapping(entity));
             };
             // SAFETY: inside a row trigger the TriggerData, its relation and the
             // OLD/NEW tuples are valid; each is copied into a composite datum of the

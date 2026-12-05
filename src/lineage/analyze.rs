@@ -13,9 +13,10 @@ pub struct Lineage {
     pub identity: Identity,
     /// The backing view may return one key twice: its SELECT is a set operation
     /// (UNION, INTERSECT, EXCEPT), its key comes from the branches of one, or its
-    /// key does not determine its row (a table joined by a column that is not a
-    /// key of it). Its rows are recomputed, never patched, and a key returned
-    /// twice is refused (ADR 0216).
+    /// key does not determine its row where the analysis cannot tell why (a
+    /// computed key, a view or subquery, a cross join). A table joined by columns
+    /// no unique key covers is refused instead, at create. Its rows are
+    /// recomputed, never patched, and a key returned twice is refused (ADR 0216).
     pub keys_may_repeat: bool,
     /// The aggregate TVIEWs the view reads, each with the output column
     /// equal to its key, if any: no `fk_<aggregate>` column propagates a
@@ -309,6 +310,55 @@ fn refuse_inheritance(tables: &std::collections::BTreeSet<u32>) -> crate::TViewR
     }
 }
 
+/// Refuse a read of a table whose writes can bypass the triggers `pg_tviews`
+/// installs on it: an inheritance parent read with its children, a partition.
+fn refuse_hidden_table_writes(graph: &super::QueryGraph) -> crate::TViewResult<()> {
+    refuse_inheritance(&graph.inherited_reads)?;
+    refuse_partition_read(graph)
+}
+
+/// A partition read directly is refused (#331): a write routed through the
+/// root, a row moving between partitions, or a `TRUNCATE` of the partition
+/// reaches it past the triggers `pg_tviews` installs for that read, which would
+/// leave the TVIEW stale. The definition reads the root, with a condition on the
+/// partition key. Checked by `relispartition`, so a sub-partition at any depth,
+/// a partition read through a view, and a tiered TVIEW's own partitions are
+/// covered alike.
+fn refuse_partition_read(graph: &super::QueryGraph) -> crate::TViewResult<()> {
+    let oids: std::collections::BTreeSet<u32> = graph
+        .occurrences
+        .iter()
+        .map(|o| o.relid)
+        .chain(graph.unread_tables.iter().copied())
+        .collect();
+    if oids.is_empty() {
+        return Ok(());
+    }
+    let oids: Vec<pgrx::pg_sys::Oid> = oids.into_iter().map(Into::into).collect();
+    let found = crate::utils::spi::two::<String, String>(
+        "SELECT c.oid::pg_catalog.regclass::pg_catalog.text, \
+                pg_catalog.pg_partition_root(c.oid)::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text \
+         FROM pg_catalog.pg_class c \
+         WHERE c.oid = ANY ($1) AND c.relispartition ORDER BY 1 LIMIT 1",
+        &[crate::utils::spi::oid_array(oids)],
+    );
+    match found {
+        Ok((Some(partition), Some(root))) => Err(crate::TViewError::DefinitionRefused {
+            reason: format!(
+                "the definition reads {partition}, a partition of {root}: a write routed \
+                 through {root}, a row moving between partitions or a TRUNCATE reaches it \
+                 past the triggers pg_tviews installs for that read, and the TVIEW would go \
+                 stale; read {root} with a condition on its partition key instead"
+            ),
+        }),
+        Ok(_) => Ok(()),
+        Err(e) => Err(crate::TViewError::CatalogError {
+            operation: "Read which tables a TVIEW reads are partitions".to_string(),
+            pg_error: e.to_string(),
+        }),
+    }
+}
+
 /// `pg_depend` and the query tree must agree on the base tables `entity` reads.
 fn check_tables_agree(
     entity: &str,
@@ -402,10 +452,31 @@ fn keys_may_repeat(
     graph: &super::QueryGraph,
     view_oid: pgrx::pg_sys::Oid,
     identity: &Identity,
+    tview_tables: &std::collections::HashMap<pgrx::pg_sys::Oid, String>,
 ) -> crate::TViewResult<bool> {
-    Ok(graph.set_operation
-        || graph.roots.len() > 1
-        || !walk::order::determines_rows(view_oid, &identity.name)?)
+    if graph.set_operation || graph.roots.len() > 1 {
+        return Ok(true);
+    }
+    if walk::order::determines_rows(view_oid, &identity.name)? {
+        return Ok(false);
+    }
+    // A join whose rows per key no unique key determines: refused, named.
+    // A TVIEW's table holds one row per key: pg_tviews refuses a second.
+    if let Some(relation) = walk::order::repeating_relation(view_oid, &identity.name)?
+        && !tview_tables.contains_key(&relation.relid)
+    {
+        let relation = relation.label;
+        return Err(crate::TViewError::DefinitionRefused {
+            reason: format!(
+                "{} does not name one row: no unique key determines the rows of {relation} \
+                 joined to it, so one key may stand for several rows. Add a unique index on \
+                 the columns it is joined by, aggregate its rows (jsonb_agg in a subquery), \
+                 or keep one row per key with DISTINCT ON … ORDER BY",
+                identity.name
+            ),
+        });
+    }
+    Ok(true)
 }
 
 /// Analyze the backing view `view_oid` of `entity`.
@@ -465,7 +536,7 @@ pub fn analyze(
 
     crate::utils::log_debug!("lineage of tv_{entity}: {graph:?}");
     let settings = walk::dialect::check(view_oid).and_then(|()| walk::settings::check(view_oid))?;
-    refuse_inheritance(&graph.inherited_reads)?;
+    refuse_hidden_table_writes(&graph)?;
     let identity = identity_of(entity, view_oid, &graph)?;
     check_tables_agree(entity, &graph, base_tables)?;
     // After the shape's own refusals, which name what to change more precisely.
@@ -553,7 +624,7 @@ pub fn analyze(
     };
     Ok(Lineage {
         tables,
-        keys_may_repeat: keys_may_repeat(&graph, view_oid, &identity)?,
+        keys_may_repeat: keys_may_repeat(&graph, view_oid, &identity, &tview_tables)?,
         identity,
         aggregate_embeds,
         functions,

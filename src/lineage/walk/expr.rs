@@ -10,9 +10,17 @@ impl Walker<'_> {
     ///
     /// SAFETY: `var` is a valid Var.
     pub(super) unsafe fn resolve_var(&self, var: *mut pg_sys::Var, levelsup: usize) -> Resolved {
+        // SAFETY: forwarded.
+        unsafe { self.resolve_var_at(var, self.level_of(levelsup)) }
+    }
+
+    /// What `var`, a Var of level `index`, stands for.
+    ///
+    /// SAFETY: `var` is a valid Var.
+    unsafe fn resolve_var_at(&self, var: *mut pg_sys::Var, index: Option<usize>) -> Resolved {
         // SAFETY: fields of a valid Var; RTE lists of valid levels.
         unsafe {
-            let Some(index) = self.levels.len().checked_sub(1 + levelsup) else {
+            let Some(index) = index else {
                 // walk: U a Var of a level the walk is not in: opaque
                 return Resolved::Opaque;
             };
@@ -65,8 +73,7 @@ impl Walker<'_> {
                 return Resolved::Opaque;
             }
             let var = node.cast::<pg_sys::Var>();
-            let levelsup = self.levels.len() - 1 - index + (*var).varlevelsup as usize;
-            self.resolve_var(var, levelsup)
+            self.resolve_var_at(var, self.level_up(index, (*var).varlevelsup as usize))
         }
     }
 
@@ -95,6 +102,7 @@ impl Walker<'_> {
                         // opaque
                         _ => Resolved::Opaque,
                     },
+                    // walk: U an input that resolves to nothing: opaque
                     None => Resolved::Opaque,
                 };
             }
@@ -155,6 +163,7 @@ impl Walker<'_> {
                     strict,
                     type_oid: pg_sys::exprType(expr),
                 }),
+                // walk: U not written: opaque
                 None => Resolved::Opaque,
             }
         }
@@ -239,13 +248,16 @@ impl Walker<'_> {
     ) -> Option<(Sql, Vec<Lookup>)> {
         // SAFETY: each node is checked by tag before it is cast.
         unsafe {
+            // walk: U maps nothing: found otherwise or recomputed
             match tag(expr)? {
                 pg_sys::NodeTag::T_OpExpr => {
                     let op = expr.cast::<pg_sys::OpExpr>();
                     if let [l, r] = elements::<pg_sys::Node>((*op).args)[..]
-                        && cstr(pg_sys::get_opname((*op).opno)) == "="
+                        && super::is_equality((*op).opno)
                     {
+                        // walk: U maps nothing: found otherwise or recomputed
                         let l = self.operand(l, term_of, next_var)?;
+                        // walk: U maps nothing: found otherwise or recomputed
                         let r = self.operand(r, term_of, next_var)?;
                         return match (l.element, r.element) {
                             (false, false) => Some(self.comparison((*op).opno, &l, &r)),
@@ -264,7 +276,9 @@ impl Walker<'_> {
                     if let [l, r] = elements::<pg_sys::Node>((*op).args)[..]
                         && (*op).useOr
                     {
+                        // walk: U maps nothing: found otherwise or recomputed
                         let l = self.operand(l, term_of, next_var)?;
+                        // walk: U maps nothing: found otherwise or recomputed
                         let r = self.operand(r, term_of, next_var)?;
                         if l.element || r.element {
                             return None;
@@ -275,6 +289,7 @@ impl Walker<'_> {
                 // walk: n/a(any other condition is written whole just below)
                 _ => {}
             }
+            // walk: U maps nothing: found otherwise or recomputed
             Some((self.deparse(expr, term_of, next_var)?, Vec::new()))
         }
     }
@@ -326,6 +341,7 @@ impl Walker<'_> {
                 Some(Resolved::Col(_) | Resolved::Inbound(_))
             );
             Some(Operand {
+                // walk: U maps nothing: found otherwise or recomputed
                 sql: self.deparse(arg, term_of, next_var)?,
                 type_oid: pg_sys::exprType(arg),
                 column,

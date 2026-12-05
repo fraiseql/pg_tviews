@@ -136,8 +136,9 @@ SELECT count(*) FROM (
 COMMIT;
 ```
 
-Rows differ when a table was written with its triggers disabled
-(`session_replication_role = replica`), under the `warn` policy, or by a path no trigger sees.
+Rows differ when a table was written under the `warn` policy, or by a path no trigger
+sees. (A write with pg_tviews' triggers disabled marks the TVIEW invalid instead: its
+reads fail until it is repaired, see `docs/reference/api.md#the-invalid-state`.)
 Recompute the TVIEW in full (it takes `ACCESS EXCLUSIVE` on the table):
 
 ```sql

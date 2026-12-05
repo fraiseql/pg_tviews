@@ -2,7 +2,9 @@
 
 use crate::config::UncascadedPolicy;
 use crate::ddl::aggregate::GroupKeys;
-use crate::ddl::create::{Compression, DataStorage, JsonIndex, Storage, TOAST_TUPLE_TARGET};
+use crate::ddl::create::{
+    Compression, DataStorage, JsonIndex, Storage, TOAST_TUPLE_TARGET, Tiers, TiersDeclared,
+};
 use crate::ddl::uncascaded::{Declarations, TimeRefresh};
 use crate::error::{TViewError, TViewResult};
 use pgrx::prelude::*;
@@ -17,6 +19,12 @@ pub(crate) struct Options {
     pub(super) data_compression: Option<Compression>,
     pub(super) data_storage: Option<DataStorage>,
     pub(super) toast_tuple_target: Option<i32>,
+    /// The heap's tablespace, as named; `None`: the database's default.
+    pub(super) tablespace: Option<String>,
+    /// The indexes' tablespace, as named; `None`: `tablespace`.
+    pub(super) index_tablespace: Option<String>,
+    /// Hot and cold tiers; `None`: one plain table.
+    pub(super) tiers: Option<TiersDeclared>,
     /// An aggregate TVIEW's group keys.
     pub(super) group_keys: Option<GroupKeys>,
     /// What a write to a table no cascade reaches does.
@@ -46,6 +54,15 @@ pub(crate) struct Declared {
     /// `None`: `PascalCase(entity)`.
     pub typename: Option<String>,
     pub indexes: Vec<JsonIndex>,
+    pub tiers: Option<Tiers>,
+}
+
+impl Declared {
+    /// Whether going from `current` to these options rewrites the table: tiers
+    /// change its shape, and a tiered table's storage is its partitions'.
+    pub(crate) fn rewrites(&self, current: &Self) -> bool {
+        self.tiers != current.tiers || (current.tiers.is_some() && self.storage != current.storage)
+    }
 }
 
 impl Options {
@@ -70,6 +87,23 @@ impl Options {
     /// Returns an error naming a table or function that does not resolve.
     pub(crate) fn resolve(self) -> TViewResult<Declared> {
         let defaults = Storage::DEFAULT;
+        let tablespace = match &self.tablespace {
+            Some(name) => crate::ddl::create::tablespace_oid(name),
+            None => defaults.tablespace,
+        };
+        let index_tablespace = match &self.index_tablespace {
+            Some(name) => crate::ddl::create::tablespace_oid(name),
+            None => tablespace,
+        };
+        // A crash empties an UNLOGGED table: one partition reset and the other
+        // kept would be a half-refilled TVIEW.
+        if self.tiers.is_some() && self.logged == Some(false) {
+            return Err(invalid(
+                "tiers",
+                "a tiered TVIEW is LOGGED: \"logged\": false is refused with \"tiers\"",
+            ));
+        }
+        let tiers = self.tiers.as_ref().map(TiersDeclared::resolve);
         Ok(Declared {
             storage: Storage {
                 logged: self.logged.unwrap_or(defaults.logged),
@@ -81,6 +115,8 @@ impl Options {
                 },
                 data_storage: self.data_storage.unwrap_or(defaults.data_storage),
                 toast_tuple_target: self.toast_tuple_target.or(defaults.toast_tuple_target),
+                tablespace,
+                index_tablespace,
             },
             group_keys: self.group_keys,
             declarations: Declarations::new(
@@ -98,6 +134,7 @@ impl Options {
             .with_settings(self.settings.unwrap_or_default()),
             typename: self.typename,
             indexes: self.indexes.unwrap_or_default(),
+            tiers,
         })
     }
 }
@@ -139,6 +176,10 @@ pub(crate) fn parse_options(value: &serde_json::Value) -> TViewResult<Options> {
             "toast_tuple_target" => {
                 options.toast_tuple_target = nullable(value, || toast_tuple_target(key, value))?;
             }
+            // `null`, as tviews.registry publishes the database's default.
+            "tablespace" => options.tablespace = nullable(value, || name(key, value))?,
+            "index_tablespace" => options.index_tablespace = nullable(value, || name(key, value))?,
+            "tiers" => options.tiers = nullable(value, || TiersDeclared::parse(value))?,
             "uncascaded_policy" => options.uncascaded_policy = Some(policy(key, value, "")?),
             "uncascaded_tables" => options.uncascaded_tables = Some(uncascaded_tables(key, value)?),
             "function_reads" => options.function_reads = Some(function_reads(key, value)?),
@@ -155,7 +196,7 @@ pub(crate) fn parse_options(value: &serde_json::Value) -> TViewResult<Options> {
                     format!(
                         "unknown option \"{other}\" (known: logged, fillfactor, \
                          data_gin_index, data_compression, data_storage, toast_tuple_target, \
-                         group_keys, uncascaded_policy, uncascaded_tables, \
+                         tablespace, index_tablespace, tiers, group_keys, uncascaded_policy, uncascaded_tables, \
                          function_reads, time_refresh, typename, indexes, settings)"
                     ),
                 ));
@@ -207,6 +248,14 @@ fn is_custom_setting(name: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         })
+}
+
+/// A name: a non-empty string.
+fn name(key: &str, value: &serde_json::Value) -> TViewResult<String> {
+    match value.as_str() {
+        Some(name) if !name.is_empty() => Ok(name.to_string()),
+        _ => Err(invalid(key, "must be a tablespace name (a string) or null")),
+    }
 }
 
 fn boolean(key: &str, value: &serde_json::Value) -> TViewResult<bool> {

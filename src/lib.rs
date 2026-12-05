@@ -54,6 +54,7 @@ mod publish;
 mod queue;
 mod rebuild_worker;
 mod refresh;
+mod replica_role;
 mod replication;
 mod report;
 mod revision;
@@ -65,6 +66,7 @@ mod visibility;
 // Feature modules
 mod admin;
 mod health;
+mod invalid;
 mod lifecycle;
 mod suspend;
 mod time_drain;

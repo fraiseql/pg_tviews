@@ -2,6 +2,45 @@
 
 This guide covers tools and techniques for analyzing and optimizing pg_tviews performance.
 
+The examples run in order in a fresh database, on two TVIEWs: `tv_user`, and `tv_post`,
+which embeds it. The examples call the functions unqualified, with `tviews` on the
+`search_path`:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+SET search_path = "$user", public, tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL,
+    status  text NOT NULL DEFAULT 'draft'
+);
+CREATE INDEX ON tb_post (fk_user);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title, status)
+SELECT 1 + i % 2, 'Post ' || i, CASE WHEN i % 3 = 0 THEN 'published' ELSE 'draft' END
+FROM generate_series(1, 1000) AS i;
+
+SELECT pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+SELECT pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'status', p.status,
+                              'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+```
+
 ---
 
 ## Quick Performance Check
@@ -54,26 +93,27 @@ SELECT * FROM pg_tviews_show_cascade_path('user');
 ### Analyze Cascade Impact
 
 ```sql
--- Count total cascade impact when updating an entity
+-- Count total cascade impact when updating an entity: the TVIEWs reading
+-- tv_user, then those reading them, by depth
 WITH RECURSIVE cascade AS (
     SELECT entity, 0 as depth
-    FROM pg_tview_meta
+    FROM tviews.registry
     WHERE entity = 'user'
 
     UNION ALL
 
-    SELECT m.entity, c.depth + 1
+    SELECT r.entity, c.depth + 1
     FROM cascade c
-    JOIN pg_tview_meta m ON ('tv_' || c.entity)::regclass::oid = ANY(m.dependencies)
+    JOIN tviews.registry r ON ('tv_' || c.entity)::regclass = ANY(r.base_tables)
     WHERE c.depth < 10
 )
 SELECT
-    CASCADE.depth,
+    cascade.depth,
     COUNT(*) as entities_at_depth,
-    array_agg(CASCADE.entity) as entities
-FROM CASCADE
-GROUP BY CASCADE.depth
-ORDER BY CASCADE.depth;
+    array_agg(cascade.entity) as entities
+FROM cascade
+GROUP BY cascade.depth
+ORDER BY cascade.depth;
 
 -- Trinity pattern: All entities use singular names
 ```
@@ -142,17 +182,12 @@ LIMIT 10;
 ```sql
 -- Find TVIEWs with large JSONB documents
 -- Trinity pattern: All TVIEWs have 'data' column (JSONB)
-SELECT
-    'tv_' || pg_tview_meta.entity as tview,
-    pg_size_pretty(AVG(pg_column_size(tv.data))) as avg_jsonb_size,
-    pg_size_pretty(MAX(pg_column_size(tv.data))) as max_jsonb_size,
-    COUNT(*) as row_count
-FROM pg_tview_meta
-CROSS JOIN LATERAL (
-    SELECT data FROM ('tv_' || pg_tview_meta.entity)::regclass LIMIT 1000
-) tv(data)
-GROUP BY pg_tview_meta.entity
-ORDER BY AVG(pg_column_size(tv.data)) DESC;
+SELECT entity,
+       data_avg_width AS avg_jsonb_bytes,       -- average width of data, from statistics
+       pg_size_pretty(toast_bytes) AS toast,    -- large documents are stored out of line
+       rows_estimate
+FROM pg_tviews_profile()
+ORDER BY data_avg_width DESC NULLS LAST;
 ```
 
 ### Identify Cascade Hotspots
@@ -160,14 +195,15 @@ ORDER BY AVG(pg_column_size(tv.data)) DESC;
 ```sql
 -- Find entities that trigger the most cascades
 SELECT
-    pg_tview_meta.entity,
-    array_length(pg_tview_meta.dependencies, 1) as direct_dependencies,
+    r.entity,
+    cardinality(r.base_tables) as direct_dependencies,
     (
         SELECT COUNT(*)
-        FROM pg_tview_meta m2
-        WHERE ('tv_' || pg_tview_meta.entity)::regclass::oid = ANY(m2.dependencies)
+        FROM tviews.registry r2
+        WHERE (quote_ident(r.schema) || '.' || quote_ident(r.name))::regclass
+              = ANY(r2.base_tables)
     ) as dependent_tviews
-FROM pg_tview_meta
+FROM tviews.registry r
 ORDER BY dependent_tviews DESC, direct_dependencies DESC;
 ```
 
@@ -318,7 +354,7 @@ COMMIT;
 **Diagnosis**:
 ```sql
 -- Check for missing indexes
-SELECT * FROM pg_tviews_show_cascade_path('your_entity');
+SELECT * FROM pg_tviews_show_cascade_path('post');
 
 -- Verify fk_* indexes exist
 SELECT

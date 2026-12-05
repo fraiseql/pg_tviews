@@ -1,0 +1,68 @@
+Parsed test spec with 2 sessions
+
+starting permutation: a_rr r_repair a_read a_commit a_read
+step a_rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS snapshot;
+snapshot
+--------
+       1
+(1 row)
+
+step r_repair: SELECT tviews.pg_tviews_refresh('tv_x') IS NOT NULL AS repaired;
+repaired
+--------
+t       
+(1 row)
+
+step a_read: SELECT data->>'v' AS v FROM tv_x;
+ERROR:  tv_x is invalid: triggers_disabled (public.tb_x); its rows are not served until it is repaired
+step a_commit: COMMIT;
+step a_read: SELECT data->>'v' AS v FROM tv_x;
+v
+-
+2
+(1 row)
+
+
+starting permutation: a_ser r_repair a_read a_commit a_read
+step a_ser: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS snapshot;
+snapshot
+--------
+       1
+(1 row)
+
+step r_repair: SELECT tviews.pg_tviews_refresh('tv_x') IS NOT NULL AS repaired;
+repaired
+--------
+t       
+(1 row)
+
+step a_read: SELECT data->>'v' AS v FROM tv_x;
+ERROR:  tv_x is invalid: triggers_disabled (public.tb_x); its rows are not served until it is repaired
+step a_commit: COMMIT;
+step a_read: SELECT data->>'v' AS v FROM tv_x;
+v
+-
+2
+(1 row)
+
+
+starting permutation: r_repair a_rr a_read a_commit
+step r_repair: SELECT tviews.pg_tviews_refresh('tv_x') IS NOT NULL AS repaired;
+repaired
+--------
+t       
+(1 row)
+
+step a_rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS snapshot;
+snapshot
+--------
+       1
+(1 row)
+
+step a_read: SELECT data->>'v' AS v FROM tv_x;
+v
+-
+2
+(1 row)
+
+step a_commit: COMMIT;

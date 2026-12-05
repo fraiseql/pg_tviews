@@ -73,7 +73,6 @@ INSERT INTO public.calls (n, call) VALUES
     (7, $c$SELECT tviews.pg_tviews_create_or_replace('public.tv_b', 'SELECT b.pk_b, b.id, jsonb_build_object(''label'', b.label, ''x'', 1) AS data FROM public.tb_b b')$c$),
     (8, $c$SELECT tviews.pg_tviews_refresh('public.tv_b')$c$),
     (9, $c$SELECT tviews.pg_tviews_refresh_all()$c$),
-    (10, $c$SELECT * FROM tviews.pg_tviews_resync('public.tb_b', ARRAY[1::bigint])$c$),
     (11, $c$SELECT tviews.pg_tviews_create('public.tv_c', 'SELECT b.pk_b AS pk_c, b.id, b.data FROM public.tv_b b')$c$),
     (12, $c$SELECT tviews.pg_tviews_drop('public.tv_b')$c$);
 

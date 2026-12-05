@@ -139,6 +139,7 @@ pub(super) unsafe fn collect_time(node: *mut pg_sys::Node, out: &mut Vec<TimeNod
         unsafe {
             let out = &mut *ctx.cast::<Vec<TimeNode>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_SQLValueFunction) => {
                     out.push(TimeNode::Value(

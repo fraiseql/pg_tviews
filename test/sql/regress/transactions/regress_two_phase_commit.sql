@@ -53,6 +53,8 @@ FROM tb_post p JOIN tb_author a ON a.pk_author = p.fk_author;
 -- queued until PREPARE.
 CREATE FUNCTION flush_trigger(enabled boolean) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+    -- A test build's setting: no invalid mark for the disabled trigger.
+    PERFORM set_config('pg_tviews.test_allow_trigger_ddl', 'on', true);
     EXECUTE format('ALTER TABLE tb_author %s TRIGGER %I',
                    CASE WHEN enabled THEN 'ENABLE' ELSE 'DISABLE' END,
                    (SELECT tgname FROM pg_trigger

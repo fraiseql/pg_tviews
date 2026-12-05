@@ -158,6 +158,44 @@ pub fn set_typename(entity: &str, declared: Option<&str>) -> TViewResult<()> {
     })
 }
 
+/// Store `entity`'s settled conditions (`tiers`); `None`: the TVIEW is not
+/// tiered. The cold partition's tablespace is read from the catalog.
+///
+/// # Errors
+/// The catalog cannot be written.
+pub fn set_tiers(entity: &str, settled: Option<serde_json::Value>) -> TViewResult<()> {
+    crate::owner::as_extension_owner(|| {
+        crate::utils::spi::run(
+            &format!(
+                "UPDATE {} SET tiers = $2 WHERE entity = $1",
+                super::meta_table()
+            ),
+            &[
+                crate::utils::spi::text(entity),
+                crate::utils::spi::jsonb(
+                    settled.map(|s| pgrx::JsonB(serde_json::json!({"settled": s}))),
+                ),
+            ],
+        )
+        .map_err(|e| crate::utils::spi::catalog_error("Store the tiers", &e))
+    })
+}
+
+/// `entity`'s stored settled conditions; `None` for a plain TVIEW.
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn tiers_settled(entity: &str) -> TViewResult<Option<serde_json::Value>> {
+    Ok(crate::utils::spi::one::<pgrx::JsonB>(
+        &format!(
+            "SELECT tiers->'settled' FROM {} WHERE entity = $1",
+            super::meta_table()
+        ),
+        &[crate::utils::spi::text(entity)],
+    )?
+    .map(|j| j.0))
+}
+
 /// Whether `entity`'s definition reads the current time.
 ///
 /// # Errors

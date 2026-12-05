@@ -5,6 +5,54 @@
 > - id = UUID - External API identifier
 > - fk_{parent} = INTEGER - Foreign key references (always to pk_ columns)
 
+The examples on this page run in order in a fresh database, on two TVIEWs:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL,
+    status  text NOT NULL DEFAULT 'draft'
+);
+CREATE TABLE tb_customer (
+    pk_customer bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id          uuid NOT NULL DEFAULT gen_random_uuid(),
+    name        text NOT NULL
+);
+CREATE TABLE tb_order (
+    pk_order    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id          uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_customer bigint NOT NULL REFERENCES tb_customer,
+    status      text NOT NULL DEFAULT 'open',
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO tb_user (name) VALUES ('Alice');
+INSERT INTO tb_post (fk_user, title, status) VALUES (1, 'Hello', 'published');
+INSERT INTO tb_customer (name) VALUES ('Acme');
+INSERT INTO tb_order (fk_customer) VALUES (1);
+
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'status', p.status) AS data
+    FROM tb_post p
+$$);
+SELECT tviews.pg_tviews_create('tv_order', $$
+    SELECT o.pk_order, o.id, o.fk_customer,
+           jsonb_build_object('id', o.id, 'status', o.status,
+                              'created_at', o.created_at) AS data
+    FROM tb_order o
+$$);
+```
+
 ---
 
 ## Automatic Indexes
@@ -35,7 +83,7 @@ TVIEW, and never drops it.
 Created automatically (see above). Nothing to do unless the TVIEW predates them:
 
 ```sql
-SELECT * FROM pg_tviews_ensure_propagation_indexes_all();
+SELECT * FROM tviews.pg_tviews_ensure_propagation_indexes_all();
 ```
 
 ### 2. JSONB GIN Indexes
@@ -183,12 +231,12 @@ ON tv_order((data->>'created_at'));
 -- Find indexes ordered by usage (least used first)
 SELECT
     pg_stat_user_indexes.schemaname,
-    pg_stat_user_indexes.tablename,
-    pg_stat_user_indexes.indexname,
+    pg_stat_user_indexes.relname,
+    pg_stat_user_indexes.indexrelname,
     pg_stat_user_indexes.idx_scan as scans,
     pg_size_pretty(pg_relation_size(pg_stat_user_indexes.indexrelid)) as size
 FROM pg_stat_user_indexes
-WHERE pg_stat_user_indexes.tablename LIKE 'tv_%'
+WHERE pg_stat_user_indexes.relname LIKE 'tv_%'
 ORDER BY pg_stat_user_indexes.idx_scan ASC;
 ```
 
@@ -199,13 +247,13 @@ ORDER BY pg_stat_user_indexes.idx_scan ASC;
 -- After significant runtime, these can be dropped
 SELECT
     pg_stat_user_indexes.schemaname,
-    pg_stat_user_indexes.tablename,
-    pg_stat_user_indexes.indexname,
+    pg_stat_user_indexes.relname,
+    pg_stat_user_indexes.indexrelname,
     pg_size_pretty(pg_relation_size(pg_stat_user_indexes.indexrelid)) as size
 FROM pg_stat_user_indexes
-WHERE pg_stat_user_indexes.tablename LIKE 'tv_%'
+WHERE pg_stat_user_indexes.relname LIKE 'tv_%'
   AND pg_stat_user_indexes.idx_scan = 0
-  AND pg_stat_user_indexes.indexname NOT LIKE '%_pkey';
+  AND pg_stat_user_indexes.indexrelname NOT LIKE '%_pkey';
 ```
 
 ### Check Index Bloat
@@ -227,22 +275,14 @@ WHERE pg_class.relname LIKE 'idx_tv_%';
 
 ```sql
 -- Reindex a specific table (if bloated or corrupted)
-REINDEX TABLE tv_your_entity;
+REINDEX TABLE tv_post;
 
--- Reindex all TVIEWs concurrently (PostgreSQL 12+)
-DO $$
-DECLARE
-    tv_table TEXT;
-BEGIN
-    FOR tv_table IN
-        SELECT pg_class.relname
-        FROM pg_class
-        WHERE pg_class.relname LIKE 'tv_%'
-          AND pg_class.relkind = 'r'
-    LOOP
-        EXECUTE format('REINDEX TABLE CONCURRENTLY %I', tv_table);
-    END LOOP;
-END $$;
+-- Reindex all TVIEWs concurrently (PostgreSQL 12+). REINDEX CONCURRENTLY cannot
+-- run inside a transaction block (a DO block is one): psql's \gexec runs each
+-- statement on its own
+SELECT format('REINDEX TABLE CONCURRENTLY %I.%I', schema, name)
+FROM tviews.registry
+\gexec
 ```
 
 ---
@@ -336,10 +376,10 @@ SELECT * FROM suggest_tview_indexes('post');
 
 -- Get suggestions for all TVIEWs
 SELECT
-    pg_tview_meta.entity,
+    registry.entity,
     suggestions.*
-FROM pg_tview_meta
-CROSS JOIN LATERAL suggest_tview_indexes(pg_tview_meta.entity) as suggestions;
+FROM tviews.registry
+CROSS JOIN LATERAL suggest_tview_indexes(registry.entity) as suggestions;
 ```
 
 ---
@@ -358,7 +398,7 @@ CREATE INDEX CONCURRENTLY idx_tv_post_fk_user ON tv_post(fk_user);
 
 ### 2. Create Indexes After Bulk Loading
 
-```sql
+```sql fragment
 -- 1. Bulk insert data
 INSERT INTO tb_post SELECT * FROM external_data;
 
@@ -387,7 +427,7 @@ FROM pg_stat_progress_create_index;
 
 ```sql
 -- Leave space for updates to avoid page splits
-CREATE INDEX idx_tv_post_fk_user ON tv_post(fk_user) WITH (FILLFACTOR = 80);
+CREATE INDEX idx_tv_order_fk_customer ON tv_order(fk_customer) WITH (FILLFACTOR = 80);
 ```
 
 **When to Use**: TVIEWs with frequent cascade updates (>1000 updates/sec)
@@ -401,7 +441,7 @@ CREATE INDEX idx_tv_post_fk_user ON tv_post(fk_user) WITH (FILLFACTOR = 80);
 **Cause**: Large table, low memory, or high concurrency
 
 **Solutions**:
-```sql
+```sql fragment
 -- Increase maintenance_work_mem (session-level)
 SET maintenance_work_mem = '2GB';
 CREATE INDEX ...;

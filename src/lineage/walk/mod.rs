@@ -82,6 +82,40 @@ pub fn analyze(view_oid: Oid, ctx: &Context<'_>) -> TViewResult<QueryGraph> {
     Ok(walker.graph)
 }
 
+/// The tables view `view_oid` reads in a query level's own `FROM`: its top
+/// level's and those of the subquery expressions of such a level, recursively.
+/// Not those read only inside a subquery, CTE or view in `FROM`, whose outputs
+/// an enclosing level may leave unread (and the planner then drops): the
+/// planner check of test builds (`plan_reads`) holds only these to reading
+/// every column of their read sets.
+///
+/// # Errors
+/// The error opening the view.
+#[cfg(feature = "test-hooks")]
+pub fn direct_relations(view_oid: Oid) -> TViewResult<HashSet<u32>> {
+    /// SAFETY: `query` is a valid Query.
+    unsafe fn level(query: *mut pg_sys::Query, out: &mut HashSet<u32>) {
+        crate::utils::guard_depth();
+        // SAFETY: the range table of a valid Query; catalog lookups by OID.
+        unsafe {
+            for rte in elements::<pg_sys::RangeTblEntry>((*query).rtable) {
+                if (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION
+                    && pg_sys::get_rel_relkind((*rte).relid) != pg_sys::RELKIND_VIEW.cast_signed()
+                {
+                    out.insert((*rte).relid.to_u32());
+                }
+            }
+            for (sub, _) in order::sublinks(query) {
+                level(sub, out);
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    // SAFETY: a fresh copy of the view's query, read only.
+    unsafe { level(view_query(view_oid)?, &mut out) };
+    Ok(out)
+}
+
 /// The analyzed query of view `view_oid`, copied out of the relcache.
 ///
 /// SAFETY: must run inside a transaction; the copy lives in the current memory context.
@@ -213,8 +247,10 @@ struct Level {
     query: *mut pg_sys::Query,
     rtes: Vec<RteInfo>,
     link: Link,
-    /// The level a `ctelevelsup` of 1 names: the enclosing level, except for a
-    /// CTE body, whose references count from the level that defines the CTE.
+    /// The level one step up from this one: the enclosing level, except for a
+    /// CTE body, whose outer references count from the level that defines the
+    /// CTE. Every `varlevelsup` and `ctelevelsup` resolves along it, through
+    /// [`Walker::level_of`].
     cte_parent: Option<usize>,
 }
 
@@ -317,6 +353,7 @@ unsafe fn conjuncts(node: *mut pg_sys::Node) -> Vec<*mut pg_sys::Node> {
     // SAFETY: each pointer is checked by `tag` before it is cast.
     unsafe {
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => Vec::new(),
             Some(pg_sys::NodeTag::T_List) => elements::<pg_sys::Node>(node.cast())
                 .into_iter()
@@ -378,9 +415,9 @@ use collect::{
     column_read_counts, const_text, has_sublink, referenced_columns, relation_entry,
 };
 use nodes::{
-    Cast, WINDOW_REASON, equality, in_clause, is_required_sublink, opaque_reason, output_position,
-    quote_literal, setop_leaves, strip_casts, strip_relabel, term_sql, top_opaque_reason,
-    unnest_array, windows_partitioned,
+    Cast, WINDOW_REASON, equality, in_clause, is_equality, is_required_sublink, opaque_reason,
+    output_position, quote_literal, setop_leaves, strip_casts, strip_relabel, term_sql,
+    top_opaque_reason, unnest_array, windows_partitioned,
 };
 pub use wholerow::{WholeRead, WholeReads, whole_reads};
 

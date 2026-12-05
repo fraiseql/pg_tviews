@@ -15,7 +15,11 @@ use std::cell::Cell;
 /// Revision of the catalog this library works with. Bumped by a change to the
 /// extension SQL, together with the upgrade script that redefines
 /// `pg_tviews_catalog_revision()`.
-pub const CATALOG_REVISION: i32 = 15;
+///
+/// Revision 16 carries, in its own block of the update script, the tiers
+/// (ADR 0318): `pg_tview_meta.tiers` and `registry.options.tiers`. Reverting the
+/// tiers removes that block and keeps 16.
+pub const CATALOG_REVISION: i32 = 16;
 
 /// Whether the library was loaded from `shared_preload_libraries`, the only
 /// supported mode: set by `_PG_init` in the postmaster, inherited by its backends.

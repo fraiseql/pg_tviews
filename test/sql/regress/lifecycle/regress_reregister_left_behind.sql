@@ -74,7 +74,7 @@ UPDATE tviews.pg_tview_meta SET needs_reregister = true;
 REVOKE SELECT ON public.tb_lost FROM regress_rlb_owner_a;
 UPDATE pg_catalog.pg_class SET relrowsecurity = true WHERE oid = 'public.tb_rls'::regclass;
 
-SELECT must(reregister_health() LIKE 'WARNING 3 TVIEWs left to re-register:%',
+SELECT must(reregister_health() LIKE 'ERROR 3 TVIEWs left to re-register:%',
             'health does not count the TVIEWs left: ' || reregister_health());
 SELECT must(reregister_health() LIKE '%tv_lost: regress_rlb_owner_a lacks SELECT on public.tb_lost%',
             'health does not say why tv_lost is left: ' || reregister_health());

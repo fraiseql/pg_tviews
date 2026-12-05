@@ -4,11 +4,22 @@
 //! TVIEW's read set of that table, or the table must read as unknown (a
 //! whole-row reference `t.*`, a system column). A column the plan reads and the
 //! walk missed fails the registration with `XX000`.
+//!
+//! And the other way, with `pg_tviews.test_plan_reads_both` (the differential
+//! and the generator): each column of a read set is read by the plan, at a scan
+//! of its table that prints what it reads. A column the walk resolved that the
+//! plan never reads (credited to the wrong table, or the wrong column) fails it
+//! too, for a table some query level reads in its own FROM. Not checked: a
+//! table read only inside a subquery, CTE or view in FROM (the walk counts
+//! every output of those, the planner drops the ones nothing reads), one the
+//! planner removed (a join to a unique key nothing reads) or scans whole (its
+//! physical target list); a virtual generated column is read through its
+//! inputs.
 
 use super::Lineage;
 use crate::error::{TViewError, TViewResult};
 use pgrx::pg_sys::Oid;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A scan of a table in the plan: the table and the name the plan gives it.
 struct Scan {
@@ -18,6 +29,9 @@ struct Scan {
     /// Its output is every column of the table, in order (of its index, for an
     /// index-only scan).
     physical: bool,
+    /// The expressions of the scan node itself, which name only its table's
+    /// columns: its conditions, and its output unless physical.
+    own: Vec<String>,
 }
 
 /// Check `lineage`'s read sets against the plan of the backing view `view_oid`.
@@ -54,19 +68,7 @@ pub fn check(
         .unwrap_or_default();
     let mut scans = Vec::new();
     collect_scans(&plan, &mut scans)?;
-    // Row security on a table (for the frame's role, or for the owner of a view
-    // of the chain) adds its policies' reads to the plan, and such a TVIEW is
-    // refused by the row-security rule once registered: the check leaves it.
-    let row_security = crate::utils::spi::one::<bool>(
-        "SELECT pg_catalog.bool_or(relrowsecurity) FROM pg_catalog.pg_class \
-         WHERE oid OPERATOR(pg_catalog.=) ANY ($1)",
-        &[crate::utils::spi::oid_array(
-            scans.iter().map(|s| s.relid).collect(),
-        )],
-    )
-    .map_err(|e| crate::utils::spi::catalog_error("Read the row security of scanned tables", &e))?
-    .unwrap_or(false);
-    if row_security {
+    if row_security_applies(&scans, view_oid)? {
         return Ok(());
     }
     // A scan returning its table's whole tuple (the planner's physical target
@@ -83,6 +85,18 @@ pub fn check(
         operation: format!("Check the read sets of tv_{entity} against its plan"),
         pg_error: what,
     };
+    // Per table of the walk (its root): what its scans read, None once one of
+    // them prints no reads (a physical target list).
+    let mut plan_reads: BTreeMap<u32, Option<BTreeSet<i16>>> = BTreeMap::new();
+    // A plan of one range-table entry prints its columns bare, with no prefix:
+    // then a bare name in the scan node's own expressions, of a column of its
+    // table, is a read of it. Any other scan (a function, VALUES, a CTE) makes
+    // the names ambiguous, and names above the scan may be output aliases.
+    let lone = scans.len() == 1 && scan_nodes(&plan) == 1;
+    let mut above = Vec::new();
+    if lone {
+        strings_above_scans(&plan, &mut above);
+    }
     for scan in scans {
         let ancestors = ancestors(scan.relid)?;
         let Some(table) = ancestors
@@ -95,10 +109,31 @@ pub fn check(
             )));
         };
         let root = Oid::from(table.relid);
-        let (whole, columns) = reads_of(&scan.alias, &texts);
+        let (whole, mut columns) = reads_of(&scan.alias, &texts);
+        if lone {
+            // A physical scan's output lists every column: what is read shows
+            // in its conditions and in the nodes above it, which name only its
+            // table's columns too when it is the plan's one scan.
+            let names = column_names(scan.relid)?;
+            let mut named: Vec<&str> = scan.own.iter().map(String::as_str).collect();
+            if scan.physical {
+                named.extend(above.iter().map(String::as_str));
+            }
+            columns.extend(bare_names(&named).into_iter().filter(|n| names.contains(n)));
+        }
         let Some(read_set) = &table.read_set else {
             continue;
         };
+        let read_by_plan = plan_reads
+            .entry(table.relid)
+            .or_insert_with(|| Some(BTreeSet::new()));
+        if scan.physical || whole {
+            *read_by_plan = None;
+        } else if let Some(read_by_plan) = read_by_plan {
+            for column in &columns {
+                read_by_plan.insert(attnum_of(root, column)?);
+            }
+        }
         if whole {
             return Err(failure(format!(
                 "the plan reads {} whole, which the walk read column by column",
@@ -120,7 +155,201 @@ pub fn check(
             }
         }
     }
+    // The other direction, where the generated shapes turn it on: the planner
+    // drops reads it proves useless (a condition folded to a constant), which a
+    // hand-written definition may hold. A column read only through a subquery,
+    // CTE or view in FROM may be one of its outputs no enclosing level reads:
+    // the walk counts it, the planner drops it. Only the tables a level reads
+    // in its own FROM are held to it.
+    if !crate::config::test_plan_reads_both() {
+        return Ok(());
+    }
+    let direct = super::walk::direct_relations(view_oid)?;
+    for table in lineage.tables.iter().filter(|t| direct.contains(&t.relid)) {
+        let (Some(read_set), Some(Some(read_by_plan))) =
+            (&table.read_set, plan_reads.get(&table.relid))
+        else {
+            continue;
+        };
+        let virtual_columns = virtual_columns(Oid::from(table.relid))?;
+        let unread: Vec<i16> = read_set
+            .iter()
+            .copied()
+            .filter(|a| *a > 0 && !read_by_plan.contains(a) && !virtual_columns.contains(a))
+            .collect();
+        if !unread.is_empty() {
+            return Err(failure(format!(
+                "the walk derived columns {unread:?} of {} that the plan does not read ({:?})",
+                table.qualified, read_by_plan
+            )));
+        }
+    }
     Ok(())
+}
+
+/// Whether row security may add its policies' reads to the plan of `scans`:
+/// such a TVIEW is refused by the row-security rule once registered, and the
+/// check leaves it. Row security the frame's role bypasses as the table's owner
+/// (`row_security_active` asks for the frame's role: owner, `BYPASSRLS`,
+/// `FORCE`) adds nothing, unless read through a view, whose owner's policies
+/// apply: a table with row security that the definition may read through a
+/// view is left too.
+fn row_security_applies(scans: &[Scan], view_oid: Oid) -> TViewResult<bool> {
+    Ok(crate::utils::spi::one::<bool>(
+        "SELECT pg_catalog.bool_or(pg_catalog.row_security_active(c.oid) \
+                OR (c.relrowsecurity AND (\
+                    EXISTS (SELECT FROM pg_catalog.pg_rewrite w \
+                        JOIN pg_catalog.pg_depend d \
+                          ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass \
+                         AND d.objid OPERATOR(pg_catalog.=) w.oid \
+                        JOIN pg_catalog.pg_class v ON v.oid OPERATOR(pg_catalog.=) d.refobjid \
+                        WHERE w.ev_class OPERATOR(pg_catalog.=) $2 \
+                          AND v.oid OPERATOR(pg_catalog.<>) $2 \
+                          AND v.relkind OPERATOR(pg_catalog.=) 'v')))) \
+         FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) ANY ($1)",
+        &[
+            crate::utils::spi::oid_array(scans.iter().map(|s| s.relid).collect()),
+            crate::utils::spi::oid(view_oid),
+        ],
+    )
+    .map_err(|e| crate::utils::spi::catalog_error("Read the row security of scanned tables", &e))?
+    .unwrap_or(false))
+}
+
+/// The string values under `value`, depth first.
+fn strings_of(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => out.push(text.clone()),
+        serde_json::Value::Array(items) => items.iter().for_each(|v| strings_of(v, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|v| strings_of(v, out)),
+        _ => {}
+    }
+}
+
+/// Whether a plan node's `key` holds expressions (and not a node type, a name
+/// or a strategy).
+fn expression_key(key: &str) -> bool {
+    key == "Output"
+        || key.ends_with("Filter")
+        || key.ends_with("Cond")
+        || key.ends_with("Key")
+        || key == "Run Condition"
+}
+
+/// The strings of the plan's nodes that scan nothing (those above the scans).
+fn strings_above_scans(node: &serde_json::Value, out: &mut Vec<String>) {
+    match node {
+        serde_json::Value::Array(items) => items.iter().for_each(|v| strings_above_scans(v, out)),
+        serde_json::Value::Object(map) if !map.contains_key("Alias") => {
+            for (key, value) in map {
+                if key == "Plans" || key == "Plan" {
+                    strings_above_scans(value, out);
+                } else if expression_key(key) {
+                    strings_of(value, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The scan nodes of a plan, of any kind: the nodes that name a range-table
+/// entry (an `Alias`).
+fn scan_nodes(node: &serde_json::Value) -> usize {
+    match node {
+        serde_json::Value::Array(items) => items.iter().map(scan_nodes).sum(),
+        serde_json::Value::Object(map) => {
+            usize::from(map.contains_key("Alias")) + map.values().map(scan_nodes).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+/// The names of the live columns of table `relid`.
+fn column_names(relid: Oid) -> TViewResult<BTreeSet<String>> {
+    crate::utils::spi::strings(
+        "SELECT attname::pg_catalog.text FROM pg_catalog.pg_attribute \
+         WHERE attrelid OPERATOR(pg_catalog.=) $1 AND attnum OPERATOR(pg_catalog.>) 0 \
+           AND NOT attisdropped",
+        &[crate::utils::spi::oid(relid)],
+    )
+    .map(|names| names.into_iter().collect())
+}
+
+/// The identifiers the plan's expressions name bare: not in a string literal,
+/// not a function's name (followed by `(`), not a type (after `::`), not part
+/// of a qualified name (next to a `.`).
+fn bare_names(texts: &[&str]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for text in texts {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\'' {
+                // A literal; '' is a quote inside it.
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\'' {
+                        if chars.get(i + 1) == Some(&'\'') {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let name = if c == '"' {
+                let at = text.char_indices().nth(i).map_or(text.len(), |(b, _)| b);
+                if let Some(Ident::Name(n)) = identifier(&text[at..]) {
+                    // Past the closing quote: each quote inside was doubled.
+                    i += n.chars().count() + n.chars().filter(|&q| q == '"').count() + 2;
+                    Some(n)
+                } else {
+                    i += 1;
+                    None
+                }
+            } else if c.is_ascii_lowercase() || c == '_' {
+                while i < chars.len()
+                    && (chars[i].is_ascii_lowercase()
+                        || chars[i].is_ascii_digit()
+                        || chars[i] == '_'
+                        || chars[i] == '$')
+                {
+                    i += 1;
+                }
+                Some(chars[start..i].iter().collect())
+            } else {
+                i += 1;
+                None
+            };
+            let Some(name) = name else { continue };
+            let before = start.checked_sub(1).map(|b| chars[b]);
+            let typed = start >= 2 && chars[start - 2] == ':' && chars[start - 1] == ':';
+            let after = chars[i..].iter().find(|c| !c.is_whitespace());
+            let part_of_word = before.is_some_and(|b| b.is_alphanumeric() || b == '_' || b == '.');
+            if !typed && !part_of_word && !matches!(after, Some('(' | '.')) {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
+/// The virtual generated columns of table `relid`.
+fn virtual_columns(relid: Oid) -> TViewResult<BTreeSet<i16>> {
+    crate::utils::spi::one::<Vec<i16>>(
+        "SELECT pg_catalog.array_agg(attnum) FROM pg_catalog.pg_attribute \
+         WHERE attrelid OPERATOR(pg_catalog.=) $1 AND attgenerated OPERATOR(pg_catalog.=) 'v' \
+           AND NOT attisdropped",
+        &[crate::utils::spi::oid(relid)],
+    )
+    .map_err(|e| crate::utils::spi::catalog_error("Read the virtual columns of a table", &e))
+    .map(|a| a.unwrap_or_default().into_iter().collect())
 }
 
 /// Every scan of a table in an EXPLAIN JSON plan.
@@ -160,12 +389,25 @@ fn collect_scans(node: &serde_json::Value, out: &mut Vec<Scan>) -> TViewResult<(
                         }
                         _ => every_column(relid, alias)?,
                     };
-                    let physical = !output.is_empty() && output == whole;
+                    // Qualified, or bare in a plan of one range-table entry.
+                    let prefix = format!("{}.", quote(alias));
+                    let bare: Vec<&str> = whole
+                        .iter()
+                        .map(|c| c.strip_prefix(prefix.as_str()).unwrap_or(c))
+                        .collect();
+                    let physical = !output.is_empty() && (output == whole || output == bare);
+                    let mut own = Vec::new();
+                    for (key, value) in map {
+                        if expression_key(key) && !(physical && key == "Output") {
+                            strings_of(value, &mut own);
+                        }
+                    }
                     out.push(Scan {
                         relid,
                         relation: format!("{schema}.{relation}"),
                         alias: alias.to_string(),
                         physical,
+                        own,
                     });
                 }
             }
@@ -349,5 +591,21 @@ fn quote(name: &str) -> String {
         name.to_string()
     } else {
         format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bare_names;
+
+    #[test]
+    fn bare_names_skip_literals_functions_types_and_qualified_names() {
+        let names = bare_names(&[
+            "jsonb_build_object('id', id, 'it''s name', name)",
+            "(status)::text = 'open'::text",
+            "pg_catalog.upper(\"Odd\"\"Name\") AND c.fk_x = total",
+        ]);
+        let got: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(got, ["Odd\"Name", "id", "name", "status", "total"]);
     }
 }

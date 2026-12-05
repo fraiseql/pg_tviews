@@ -3,6 +3,8 @@
 - Status: **Accepted** (2026-12-02). Decision 1 (tablespace options) stands on its own.
   Decision 2 (hot and cold tiers) passed its [Gate](#gate) for scattered activity only
   ([Results](#results-2026-11-30-and-2026-12-01)) and is built after Decision 1.
+  Measured again on the Rust build against Decision 1 (2026-12-05,
+  [Results on the Rust build](#results-on-the-rust-build-2026-12-04-and-2026-12-05)): it ships.
   Proposed 2026-11-15, gated on measurement.
 - Issue: #318
 - Related: [ADR 0207](0207-concurrent-maintenance.md) (value and key locks),
@@ -159,19 +161,32 @@ a write that keeps them settled.
 
 - **No statement of pg_tviews ever changes `tviews_tier` in an `UPDATE`** (T1). A row changes
   partition by `DELETE` + `INSERT`, in one transaction, under its row lock and its key lock. A
-  concurrent writer then sees the T2 case, which the missing-key re-read of `lock_rows`
-  already handles.
+  concurrent writer then sees the T2 case: the row it waited for is gone, and its copy is not
+  in the writer's snapshot. The recompute finds the copy by the missing-key re-read of
+  `lock_rows`. An in-place `UPDATE` has no such re-read, and READ COMMITTED skips a row
+  deleted under it: the entity patch sends a tiered TVIEW's rows it found but did not change
+  to the recompute, and the fan-out patch runs again, in a new statement, until it writes
+  nothing (its guard leaves alone every row it already wrote).
+- **Every content write names the parent** `tv_x`, with `tviews_tier` in its predicate or its
+  values; only the move (below) names the partitions. A TVIEW reading this one has its
+  statement triggers on the parent, and a statement naming a partition fires none of them.
 - The recompute upsert writes into the tier the table above gives it: its conflict target
   becomes `(<identity>, tviews_tier)`, and the rows `lock_rows` found cold and no longer
-  settled are deleted from `__cold` before it (Q4: the upsert cannot move them).
+  settled are deleted through the parent (`WHERE tviews_tier = 'c'`) in the same statement
+  (Q4: the upsert cannot move them). Its key locks cover the cold rows it finds.
 - The in-place patches (direct, fan-out) update the row where it is, then promote the rows
-  their `RETURNING` shows as cold and no longer settled.
-- `full` reconciles over both partitions and inserts the rows it creates into `__hot`.
+  they wrote that are cold and no longer settled.
+- `full` reconciles over the parent, both partitions at once: rows it updates in place are
+  promoted as a patch's are, rows it creates take the column's default, hot.
+- A fill of a table no other transaction can write meanwhile (the create fill, a rebuild
+  under `TRUNCATE`'s lock) places each row by its document: settled rows cold. The refill
+  of a TVIEW restored empty runs while writers create rows, so its rows land hot, as a
+  write's do, and meet a concurrent write's in `__hot`'s primary key; the move demotes them.
 - Deletes, `TRUNCATE` and the change feed act on the parent and do not care about tiers.
 
 #### Demotion
 
-`tviews.pg_tviews_move_settled(tview regclass DEFAULT NULL, max_rows int DEFAULT 10000)`
+`tviews.pg_tviews_move_settled(tview text DEFAULT NULL, max_rows int DEFAULT 10000)`
 moves up to `max_rows` settled rows of each tiered TVIEW (or of one) from hot to cold and
 returns how many it moved. One transaction per batch:
 
@@ -179,8 +194,12 @@ returns how many it moved. One transaction per batch:
    holds is skipped, never waited for.
 2. Try-lock their keys (`lock_new_keys` with a try variant). Keys it can't lock are skipped
    too, so the move never waits and never deadlocks with a writer.
-3. `DELETE` from `__hot` and `INSERT` into `__cold`, in identity order, so the cold
-   partition's pages and index fill nearly sequentially.
+3. `DELETE` from `__hot` and `INSERT` into `__cold`, naming the partitions, in identity
+   order, so the cold partition's pages and index fill nearly sequentially.
+
+The move takes a refresh's intent lock on the TVIEW's relation, without waiting: a full
+refresh (which holds it whole) makes the move skip the TVIEW, and one starting during a move
+waits for it, so the reconcile never updates a row the move takes from under it.
 
 A move does not change a row's content, so it is not a refresh. It fires no pg_tviews
 trigger on the TVIEW's table (a TVIEW that reads this one as a base table would otherwise
@@ -192,8 +211,10 @@ that calls it can come later, alongside the rebuild launcher, if a deployment ne
 
 #### Observability
 
-`tviews.stats` gains, per tiered TVIEW: rows per tier, settled rows still hot (the backlog),
-promotions and demotions. A high promotion count means `settled` is wrong for the domain.
+`tviews.stats` gains, per tiered TVIEW: rows per tier (`rows_hot`, `rows_cold`, the
+partitions' planner estimates), settled rows still hot (`settled_hot`, the backlog, counted
+for the owner only), `promotions` and `demotions` (counted when the transaction commits). A
+high promotion count means `settled` is wrong for the domain.
 `pg_tviews_check_health()` reports duplicate identities across tiers, partitions or indexes
 outside their declared tablespace, and a missing partition.
 
@@ -357,6 +378,52 @@ transactions/s, against 49 / 194, 51 / 192 and 205 in its first run.
 B and D are stable. C's advantage holds but is smaller than the first run showed: on
 `read_active` p99, 2.8× against B and 2.2× against D (repeat against repeat). On writes C
 is level with B and D. **The gate passes**, on reads, in the scattered scenario only.
+
+### Results on the Rust build (2026-12-04 and 2026-12-05)
+
+The scattered scenario again, same machine and kit, PostgreSQL 18.7, with the tiers as
+pg_tviews builds them. The documents come from base tables the way FraiseQL's do: `tb_order`
+on the SSD (status, revision, the bulk flag) and a 1:1 `tb_order_body` on the HDD (customer,
+lines). Setups, each run interleaved with its comparison, two runs per cell, 15 minutes each:
+
+| Setup | What it is |
+|---|---|
+| C | the SQL prototype above: one partitioned table, writes go straight to it |
+| C′ | a tiered TVIEW over the base tables (`tiers` option, hot on SSD, cold on HDD) |
+| B′ | the same TVIEW untiered: heap on HDD, indexes on SSD (Decision 1) |
+
+C against C′ (2026-12-04), median of two runs:
+
+| | C, 10 clients | C′, 10 clients | C, 50 clients | C′, 50 clients |
+|---|---|---|---|---|
+| transactions/s | 865 | 427 | 1,159 | 727 |
+| `read_active` p99 (ms) | 1.7–69 | 32–66 | 236–313 | 262–286 |
+| `write_active` p50 (ms) | 3.2–3.7 | 10.5–13.9 | 6.4–11.8 | 12.4–44.4 |
+
+C′ against B′ (2026-12-05), median of two runs:
+
+| | C′, 10 clients | B′, 10 clients | C′, 50 clients | B′, 50 clients |
+|---|---|---|---|---|
+| transactions/s | 460 | 248 | 647 | 468 |
+| `read_active` p50 / p99 (ms) | 0.22 / 106–155 | 13 / 213–215 | 0.26 / 424–566 | 0.48 / 675–718 |
+| `write_active` p50 (ms) | 7.3–7.9 | 28–37 | 7.2–13 | 78–106 |
+
+No transaction failed in any run.
+
+- C′ is about half of C's throughput, outside the 10 % the rerun allowed. C has no base
+  tables: each of its writes is one row of one table. C′ writes the base row, and pg_tviews
+  then patches the TVIEW row: about three times the work per write, tiered or not.
+- Against B′, which pays the same maintenance, the tiers give **1.85× the transactions at
+  10 clients and 1.4× at 50**, active reads served from memory (p50 0.22 against 13 ms) and
+  writes 4 to 10 times faster at p50. The prototype's gain carries over to the Rust build.
+- One 10,000-row bulk write, alone and from a cold cache: C 2.2 s, C′ 7.3 s, B′ 6.4 s. In
+  C′ and B′, 4.7 to 4.8 s of it is the base `UPDATE` itself: most rows cannot be updated in
+  place (HOT), so each one adds an entry to the random `id` index, 9,081 HDD-cold reads.
+  pg_tviews' set-based patch of the TVIEW takes 1.6 to 2.6 s. Under load the bulk write
+  takes 55 to 155 s in C′ and B′ alike.
+
+Decision 2 ships: the tiers keep their advantage over Decision 1 on the real write path.
+The cost against the prototype is the cost of a TVIEW, which every pg_tviews table pays.
 
 ## Consequences
 

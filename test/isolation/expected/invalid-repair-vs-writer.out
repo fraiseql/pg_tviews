@@ -1,0 +1,51 @@
+Parsed test spec with 3 sessions
+
+starting permutation: r_begin r_rereg w_begin w_write r_commit w_commit c_check
+step r_begin: BEGIN;
+step r_rereg: SELECT tviews.pg_tviews_reregister('tv_x');
+pg_tviews_reregister
+--------------------
+reregistered        
+(1 row)
+
+step w_begin: BEGIN;
+step w_write: UPDATE tb_x SET v = v + 10 WHERE pk_x = 1; INSERT INTO tb_x (pk_x, v) VALUES (3, 3); <waiting ...>
+step r_commit: COMMIT;
+step w_write: <... completed>
+step w_commit: COMMIT;
+step c_check: 
+  SELECT t.pk_x, t.data = v.data AS fresh, (SELECT invalid::text FROM tviews.pg_tview_meta WHERE entity = 'x') AS marks
+  FROM tviews.public__tv_x v FULL JOIN tv_x t USING (pk_x) ORDER BY 1;
+
+pk_x|fresh|marks
+----+-----+-----
+   1|t    |{}   
+   2|t    |{}   
+   3|t    |{}   
+(3 rows)
+
+
+starting permutation: w_begin w_write r_begin r_rereg w_commit r_commit c_check
+step w_begin: BEGIN;
+step w_write: UPDATE tb_x SET v = v + 10 WHERE pk_x = 1; INSERT INTO tb_x (pk_x, v) VALUES (3, 3);
+step r_begin: BEGIN;
+step r_rereg: SELECT tviews.pg_tviews_reregister('tv_x'); <waiting ...>
+step w_commit: COMMIT;
+step r_rereg: <... completed>
+pg_tviews_reregister
+--------------------
+reregistered        
+(1 row)
+
+step r_commit: COMMIT;
+step c_check: 
+  SELECT t.pk_x, t.data = v.data AS fresh, (SELECT invalid::text FROM tviews.pg_tview_meta WHERE entity = 'x') AS marks
+  FROM tviews.public__tv_x v FULL JOIN tv_x t USING (pk_x) ORDER BY 1;
+
+pk_x|fresh|marks
+----+-----+-----
+   1|t    |{}   
+   2|t    |{}   
+   3|t    |{}   
+(3 rows)
+

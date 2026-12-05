@@ -46,17 +46,22 @@ pub(crate) fn health_check() -> Vec<(String, String, String, String)> {
             plan_check(),
             columns_check(),
             seq_scan_check(),
-            contents_check(),
+            freshness_check(),
             function_paths_check(),
             owner_reads_check(),
             tv_policies_check(),
             frame_settings_check(),
             full_refresh_routes_check(),
             tv_writers_check(),
+            tier_grants_check(),
+            tier_partitions_check(),
+            tier_placement_check(),
+            tier_identity_check(),
             tv_triggers_check(),
             change_feed_check(),
             time_handoff_check(),
             reregister_check(),
+            invalid_check(),
             trigger_check(),
             count_check(),
         ]);
@@ -261,108 +266,158 @@ fn seq_scan_check() -> Check {
 /// that left the data out, a table emptied by hand). Each is read as its owner,
 /// who alone may read its backing view; a populated table is not read further.
 ///
-/// `OK` means every registered TVIEW was checked and holds rows: a TVIEW the
-/// caller may not be told about, or an UNLOGGED one whose refill is pending, is
-/// listed as not checked, with the reason, under `WARNING`. A caller is told
-/// about a TVIEW when it has the owner's privileges or may read the whole TVIEW
-/// table ([`may_be_told`]). Nothing is read on a standby in recovery.
-fn contents_check() -> Check {
+/// Component `freshness`: each TVIEW's stored rows against its definition's
+/// ([`crate::refresh::full::compare`]): every row of a small TVIEW, a sample of
+/// keys of a large one. `ERROR` names the TVIEWs and up to five keys that
+/// differ. Not compared, and said so: a TVIEW the caller may not be told about
+/// ([`may_be_told`]), an UNLOGGED one whose refill is pending, a time-dependent
+/// one (its rows change at each boundary), one pending re-registration or marked
+/// invalid (components `reregister`, `invalid`), and one with work suspended in
+/// this transaction. Work queued by this transaction is flushed first, as a read
+/// of a TVIEW does. Nothing is read on a standby in recovery.
+fn freshness_check() -> Check {
+    const NAME: &str = "freshness";
     // SAFETY: reads shared memory state.
     if unsafe { pgrx::pg_sys::RecoveryInProgress() } {
-        return ok("contents", "Not checked during recovery");
+        return ok(NAME, "Not checked during recovery");
     }
+    let suspended = if crate::suspend::is_suspended() {
+        crate::suspend::get_changed_entities()
+    } else {
+        if crate::queue::has_pending() {
+            crate::trigger::flush_after_statement();
+        }
+        Vec::new()
+    };
     let metas = match crate::catalog::TviewMeta::load_all() {
         Ok(metas) => metas,
-        Err(e) => return error("contents", format!("could not be checked: {e}")),
+        Err(e) => return error(NAME, format!("could not be checked: {e}")),
     };
-    let mut empty = Vec::new();
+    let derived = match crate::owner::as_extension_owner(crate::invalid::derived) {
+        Ok(derived) => derived,
+        Err(e) => return error(NAME, format!("could not be checked: {e}")),
+    };
+    let (mut whole, mut rows, mut sampled, mut keys) = (0, 0, 0, 0);
+    let mut stale = Vec::new();
     let mut unchecked = Vec::new();
+    let mut incomplete = false;
     for meta in &metas {
-        match contents_of(meta) {
-            Ok(Contents::Filled) => {}
-            Ok(Contents::Empty(name)) => empty.push(name),
-            Ok(Contents::Unchecked(name, why)) => unchecked.push(format!("{name} ({why})")),
-            Err(e) => {
-                return error(
-                    "contents",
-                    format!("tv_{} could not be checked: {e}", meta.entity_name),
-                );
+        let name = crate::utils::qualified_relname_from_oid(meta.tview_oid)
+            .unwrap_or_else(|_| format!("tv_{}", meta.entity_name));
+        match exempt(meta, &suspended, &derived) {
+            Ok(Some(Exempt::Hidden)) => {
+                incomplete = true;
+                unchecked.push(format!("{name} (owner's privileges required)"));
             }
+            Ok(Some(Exempt::Because(why))) => unchecked.push(format!("{name} ({why})")),
+            Ok(None) => match crate::refresh::full::compare(meta) {
+                Ok(found) => {
+                    if found.whole {
+                        whole += 1;
+                        rows += found.keys;
+                    } else {
+                        sampled += 1;
+                        keys += found.keys;
+                    }
+                    if !found.differing.is_empty() {
+                        let n = found.differing.len();
+                        let shown: Vec<&str> =
+                            found.differing.iter().take(5).map(String::as_str).collect();
+                        let more = if n > 5 {
+                            format!(" and {} more", n - 5)
+                        } else {
+                            String::new()
+                        };
+                        stale.push(format!("{name} (keys {}{more})", shown.join(", ")));
+                    }
+                }
+                Err(e) => return error(NAME, format!("{name} could not be checked: {e}")),
+            },
+            Err(e) => return error(NAME, format!("{name} could not be checked: {e}")),
         }
     }
     let mut parts = Vec::new();
-    if !empty.is_empty() {
+    if whole > 0 {
         parts.push(format!(
-            "empty while their definition yields rows: {}; refill each with \
-             SELECT tviews.pg_tviews_refresh(tview)",
-            sample(&empty)
+            "all {} of {} compared",
+            count(usize::try_from(rows).unwrap_or(0), "row"),
+            count(whole, "TVIEW")
+        ));
+    }
+    if sampled > 0 {
+        parts.push(format!(
+            "{} of {} sampled",
+            count(usize::try_from(keys).unwrap_or(0), "key"),
+            count(sampled, "TVIEW")
         ));
     }
     if !unchecked.is_empty() {
-        parts.push(format!("not checked: {}", sample(&unchecked)));
+        parts.push(format!("not compared: {}", sample(&unchecked)));
     }
     if parts.is_empty() {
-        ok(
-            "contents",
-            "Every TVIEW holds the rows its definition yields",
-        )
+        parts.push("No TVIEW to compare".to_string());
+    }
+    if stale.is_empty() && !incomplete {
+        ok(NAME, parts.join("; "))
+    } else if stale.is_empty() {
+        warning(NAME, parts.join("; "))
     } else {
-        warning("contents", parts.join("; "))
+        error(
+            NAME,
+            format!(
+                "stored rows differ from their definition: {}; refresh each with \
+                 SELECT tviews.pg_tviews_refresh(tview), and list the differences with \
+                 tviews.pg_tviews_verify(tview). {}",
+                stale.join("; "),
+                parts.join("; ")
+            ),
+        )
     }
 }
 
-/// What [`contents_check`] found of one TVIEW, by its qualified name.
-enum Contents {
-    Filled,
-    Empty(String),
-    Unchecked(String, Unchecked),
+/// Why [`freshness_check`] does not compare a TVIEW.
+enum Exempt {
+    /// The caller may not be told about it: the check is not complete (`WARNING`).
+    Hidden,
+    /// Its rows are not expected to match now, for this reason (`OK`).
+    Because(&'static str),
 }
 
-/// Why [`contents_check`] did not check a TVIEW.
-#[derive(Clone, Copy)]
-enum Unchecked {
-    /// The caller has neither the owner's privileges nor a read of the whole table.
-    OwnerPrivileges,
-    /// An UNLOGGED TVIEW reset by PostgreSQL: its next write refills it.
-    RefillPending,
-}
-
-impl std::fmt::Display for Unchecked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::OwnerPrivileges => "owner's privileges required",
-            Self::RefillPending => "unlogged, refill pending",
-        })
-    }
-}
-
-/// Whether `meta`'s TVIEW is filled, empty while its view yields rows, or not
-/// checked. The view is read as the owner.
-fn contents_of(meta: &crate::catalog::TviewMeta) -> crate::TViewResult<Contents> {
-    let table = crate::utils::qualified_relname_from_oid(meta.tview_oid)?;
+/// Why [`freshness_check`] does not compare `meta`'s TVIEW, `None` when it does.
+fn exempt(
+    meta: &crate::catalog::TviewMeta,
+    suspended: &[String],
+    derived: &std::collections::BTreeMap<String, String>,
+) -> crate::TViewResult<Option<Exempt>> {
     if !may_be_told(meta)? {
-        return Ok(Contents::Unchecked(table, Unchecked::OwnerPrivileges));
+        return Ok(Some(Exempt::Hidden));
     }
-    if crate::lifecycle::validity::needs_fill(&meta.entity_name, meta.tview_oid)? {
-        return Ok(Contents::Unchecked(table, Unchecked::RefillPending));
-    }
-    crate::owner::AsOwner::run(crate::owner::Owner::of_tview(meta)?, |frame| {
-        frame.require_owner_of(meta.tview_oid)?;
-        let view = crate::utils::qualified_relname_from_oid(meta.view_oid)?;
-        let has_rows = |relation: &str| {
-            crate::utils::spi::one_in::<bool>(
-                frame,
-                &format!("SELECT EXISTS (SELECT 1 FROM {relation})"),
-                &[],
-            )
-            .map(|exists| exists.unwrap_or(false))
-        };
-        Ok(if !has_rows(&table)? && has_rows(&view)? {
-            Contents::Empty(table.clone())
+    Ok(
+        if crate::lifecycle::validity::needs_fill(&meta.entity_name, meta.tview_oid)? {
+            Some(Exempt::Because("unlogged, refill pending"))
+        } else if meta.time_dependent {
+            Some(Exempt::Because(
+                "time-dependent: its rows change at each boundary",
+            ))
+        } else if matches!(meta.plan_release, crate::catalog::PlanRelease::Earlier) {
+            Some(Exempt::Because("re-registration pending, see reregister"))
+        } else if !crate::catalog::owner_reads::lacking(meta)?.is_empty() {
+            Some(Exempt::Because(
+                "its owner may not read what it reads, see owner_reads",
+            ))
+        } else if !crate::owner::as_extension_owner(|| crate::invalid::marks_of(&meta.entity_name))?
+            .is_empty()
+            || derived.contains_key(&meta.entity_name)
+        {
+            Some(Exempt::Because("invalid, see invalid"))
+        } else if suspended.contains(&meta.entity_name) {
+            Some(Exempt::Because(
+                "pending in this transaction: refresh is suspended",
+            ))
         } else {
-            Contents::Filled
-        })
-    })
+            None
+        },
+    )
 }
 
 /// Whether the caller may learn whether `meta`'s TVIEW is empty while its view
@@ -631,12 +686,42 @@ fn reregister_check() -> Check {
     if found.is_empty() {
         ok("reregister", "No TVIEW needs re-registration")
     } else {
-        warning(
+        error(
             "reregister",
             format!(
                 "{} left to re-register: {}; fix each and run \
                  SELECT tviews.pg_tviews_reregister('<TVIEW>'), or \
                  SELECT * FROM tviews.pg_tviews_reregister_all()",
+                count(found.len(), "TVIEW"),
+                found.join("; ")
+            ),
+        )
+    }
+}
+
+/// TVIEWs marked invalid ([`crate::invalid`]): their reads fail until they are
+/// repaired. Each is named with its marks; a TVIEW reading one is not listed.
+fn invalid_check() -> Check {
+    let mut found = match crate::catalog::invalid::marked_summaries() {
+        Ok(found) => found,
+        Err(e) => return error("invalid", format!("could not be checked: {e}")),
+    };
+    match crate::owner::as_extension_owner(crate::invalid::derived) {
+        Ok(derived) => found.extend(
+            derived
+                .into_iter()
+                .map(|(entity, upstream)| format!("tv_{entity}: reads tv_{upstream}, invalid")),
+        ),
+        Err(e) => return error("invalid", format!("could not be checked: {e}")),
+    }
+    if found.is_empty() {
+        ok("invalid", "No TVIEW is marked invalid")
+    } else {
+        error(
+            "invalid",
+            format!(
+                "{} refusing reads until repaired: {}; the read error's hint names each repair \
+                 (pg_tviews_refresh, or pg_tviews_reregister for refused and unbound)",
                 count(found.len(), "TVIEW"),
                 found.join("; ")
             ),
@@ -869,6 +954,190 @@ fn tv_writers_check() -> Check {
             ),
         ),
         Err(e) => error("tv_writers", format!("could not be checked: {e}")),
+    }
+}
+
+/// Roles other than its owner granted anything on a tiered TVIEW's partition
+/// (ADR 0318). A TVIEW is read through its table, where its grants and row
+/// security apply; a grant on `__hot` or `__cold` reads past them. `pg_tviews`
+/// takes back the grants a statement leaves on them: one found here was made
+/// with its hook off.
+fn tier_grants_check() -> Check {
+    let found = tview_tables().and_then(|tables| {
+        crate::utils::spi::strings(
+            "SELECT pg_catalog.format('%s: %s', p.oid::pg_catalog.regclass, \
+                    pg_catalog.string_agg(DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' \
+                         ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, ', ')) \
+             FROM pg_catalog.pg_inherits h \
+             JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid \
+             CROSS JOIN LATERAL pg_catalog.aclexplode(p.relacl) a \
+             WHERE h.inhparent OPERATOR(pg_catalog.=) ANY ($1) \
+               AND a.grantee OPERATOR(pg_catalog.<>) p.relowner \
+             GROUP BY p.oid ORDER BY 1",
+            &[crate::utils::spi::oid_array(tables)],
+        )
+    });
+    match found {
+        Ok(found) if found.is_empty() => ok(
+            "tier_grants",
+            "No role but its owner holds a privilege on a tier partition",
+        ),
+        Ok(found) => warning(
+            "tier_grants",
+            format!(
+                "privileges granted on tier partitions, which read past their TVIEW's grants \
+                 and row security: {}; REVOKE ALL on them from these roles",
+                sample(&found)
+            ),
+        ),
+        Err(e) => error("tier_grants", format!("could not be checked: {e}")),
+    }
+}
+
+/// The tiered TVIEWs (ADR 0318): each one's metadata and its table's name.
+fn tiered_tviews() -> crate::TViewResult<Vec<(crate::catalog::TviewMeta, String)>> {
+    crate::catalog::TviewMeta::load_all()?
+        .into_iter()
+        .filter(|meta| meta.tiers.is_some())
+        .map(|meta| {
+            let name = crate::utils::qualified_relname_from_oid(meta.tview_oid)?;
+            Ok((meta, name))
+        })
+        .collect()
+}
+
+/// A tiered TVIEW's table missing a tier partition: a row of that tier has no
+/// partition to be written to, and its writes fail. An ERROR naming them.
+fn tier_partitions_check() -> Check {
+    const NAME: &str = "tier_partitions";
+    let found = tiered_tviews().and_then(|tiered| {
+        let mut missing = Vec::new();
+        for (meta, name) in tiered {
+            for (tier, which) in [('h', "hot"), ('c', "cold")] {
+                if crate::catalog::queries::partition_of(meta.tview_oid, tier)?.is_none() {
+                    missing.push(format!("{name} ({which})"));
+                }
+            }
+        }
+        Ok(missing)
+    });
+    match found {
+        Ok(found) if found.is_empty() => ok(NAME, "Every tiered TVIEW has both tier partitions"),
+        Ok(found) => error(
+            NAME,
+            format!(
+                "tier partitions missing or detached: {}; drop the TVIEW and create it \
+                 again",
+                sample(&found)
+            ),
+        ),
+        Err(e) => error(NAME, format!("could not be checked: {e}")),
+    }
+}
+
+/// A tier partition or one of its indexes outside its declared tablespace: the
+/// hot partition in the table's (`tablespace`), every index in its primary key's
+/// (`index_tablespace`). A WARNING naming them; the cold partition's place is
+/// the option `cold_tablespace` itself (the registry reads it there).
+fn tier_placement_check() -> Check {
+    const NAME: &str = "tier_placement";
+    let found = tview_tables().and_then(|tables| {
+        crate::utils::spi::strings(
+            "SELECT pg_catalog.format('%s in %s', r.oid::pg_catalog.regclass, \
+                    COALESCE(s.spcname::pg_catalog.text, 'the default tablespace')) \
+             FROM pg_catalog.pg_class t \
+             JOIN pg_catalog.pg_inherits h ON h.inhparent OPERATOR(pg_catalog.=) t.oid \
+             JOIN pg_catalog.pg_class p ON p.oid OPERATOR(pg_catalog.=) h.inhrelid \
+             CROSS JOIN LATERAL ( \
+               SELECT p.oid, p.reltablespace, t.reltablespace AS declared \
+               WHERE pg_catalog.pg_get_expr(p.relpartbound, p.oid) \
+                     OPERATOR(pg_catalog.=) 'FOR VALUES IN (''h'')' \
+               UNION ALL \
+               SELECT ic.oid, ic.reltablespace, \
+                      (SELECT pc.reltablespace FROM pg_catalog.pg_index pi \
+                       JOIN pg_catalog.pg_class pc ON pc.oid OPERATOR(pg_catalog.=) pi.indexrelid \
+                       WHERE pi.indrelid OPERATOR(pg_catalog.=) t.oid AND pi.indisprimary) \
+               FROM pg_catalog.pg_index i \
+               JOIN pg_catalog.pg_class ic ON ic.oid OPERATOR(pg_catalog.=) i.indexrelid \
+               WHERE i.indrelid OPERATOR(pg_catalog.=) p.oid) r \
+             LEFT JOIN pg_catalog.pg_tablespace s ON s.oid OPERATOR(pg_catalog.=) r.reltablespace \
+             WHERE t.oid OPERATOR(pg_catalog.=) ANY ($1) AND t.relkind OPERATOR(pg_catalog.=) 'p' \
+               AND r.reltablespace OPERATOR(pg_catalog.<>) COALESCE(r.declared, 0::pg_catalog.oid) \
+             ORDER BY 1",
+            &[crate::utils::spi::oid_array(tables)],
+        )
+    });
+    match found {
+        Ok(found) if found.is_empty() => ok(
+            NAME,
+            "Every tier partition and index is in its declared tablespace",
+        ),
+        Ok(found) => warning(
+            NAME,
+            format!(
+                "tier relations moved off their declared tablespace: {}; move them back with \
+                 ALTER ... SET TABLESPACE, or declare the new place with CREATE OR REPLACE",
+                sample(&found)
+            ),
+        ),
+        Err(e) => error(NAME, format!("could not be checked: {e}")),
+    }
+}
+
+/// An identity with a row in both tiers of a tiered TVIEW: the key-lock protocol
+/// keeps one row per identity, and a reader of the table would see two. An
+/// anti-join from the hot partition probing the cold one's primary key: the cost
+/// follows the hot tier, never a scan of the cold one. An ERROR naming the
+/// TVIEWs; a TVIEW the caller may not read whole is reported not checked.
+fn tier_identity_check() -> Check {
+    const NAME: &str = "tier_identity";
+    let tiered = match tiered_tviews() {
+        Ok(tiered) => tiered,
+        Err(e) => return error(NAME, format!("could not be checked: {e}")),
+    };
+    if tiered.is_empty() {
+        return ok(NAME, "No tiered TVIEW");
+    }
+    let (mut doubled, mut unchecked) = (Vec::new(), Vec::new());
+    for (meta, name) in &tiered {
+        match may_be_told(meta) {
+            Ok(true) => {}
+            Ok(false) => {
+                unchecked.push(format!("{name} (owner's privileges required)"));
+                continue;
+            }
+            Err(e) => return error(NAME, format!("{name} could not be checked: {e}")),
+        }
+        match crate::refresh::tiers::identities_in_both(meta) {
+            Ok(0) => {}
+            Ok(n) => doubled.push(format!(
+                "{name} ({})",
+                count(usize::try_from(n).unwrap_or(0), "identity")
+            )),
+            Err(e) => return error(NAME, format!("{name} could not be checked: {e}")),
+        }
+    }
+    if !doubled.is_empty() {
+        return error(
+            NAME,
+            format!(
+                "identities with a row in both tiers: {}; rebuild the TVIEW with \
+                 pg_tviews_refresh()",
+                sample(&doubled)
+            ),
+        );
+    }
+    let checked = format!(
+        "one row per identity in {}",
+        count(tiered.len() - unchecked.len(), "tiered TVIEW")
+    );
+    if unchecked.is_empty() {
+        ok(NAME, checked)
+    } else {
+        warning(
+            NAME,
+            format!("{checked}; not checked: {}", sample(&unchecked)),
+        )
     }
 }
 

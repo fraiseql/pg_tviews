@@ -28,12 +28,21 @@ pub(super) fn flush_pending() -> TViewResult<()> {
     crate::queue::log::begin_flush();
     let timer = crate::metrics::metrics_api::record_refresh_start();
 
+    // TVIEWs whose plan cannot be trusted (`crate::invalid`): their keys are
+    // dropped, once the lock a repair waits for is held and the mark read again.
+    let mut unmaintained = crate::invalid::unmaintained()?;
     let mut flush = Flush::new(crate::catalog::graph()?, queue, patches);
     // Write each parent change into all its children at once; the
     // parents of every changed child join the queue.
     flush.apply_fanouts(fanout)?;
 
     while let Some((entity, keys)) = flush.next_entity() {
+        if unmaintained.contains(&entity) {
+            if crate::invalid::still_unmaintained(&entity)? {
+                continue;
+            }
+            unmaintained.remove(&entity);
+        }
         let started = std::time::Instant::now();
         flush.apply_entity(&entity, keys)?;
         crate::stats::add(

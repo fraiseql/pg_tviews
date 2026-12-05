@@ -3,7 +3,7 @@
 use super::{
     Conjunct, Flags, Link, Maps, Origin, Resolved, RteInfo, Site, TViewResult, Walker,
     collect_params, collect_sublinks, collect_vars, conjuncts, cstr, elements, equality,
-    has_sublink, pg_sys, strip_relabel, tag,
+    has_sublink, is_equality, pg_sys, strip_relabel, tag,
 };
 
 impl Walker<'_> {
@@ -95,7 +95,7 @@ impl Walker<'_> {
         // SAFETY: checked by tag before each cast; RTE lists of valid levels.
         unsafe {
             if tag(qual) != Some(pg_sys::NodeTag::T_OpExpr)
-                || cstr(pg_sys::get_opname((*qual.cast::<pg_sys::OpExpr>()).opno)) != "="
+                || !is_equality((*qual.cast::<pg_sys::OpExpr>()).opno)
             {
                 return;
             }
@@ -125,10 +125,9 @@ impl Walker<'_> {
     pub(super) unsafe fn tview_key_of(&self, var: *mut pg_sys::Var) -> Option<String> {
         // SAFETY: fields of a valid Var; RTE lists of valid levels.
         unsafe {
-            let index = self
-                .levels
-                .len()
-                .checked_sub(1 + (*var).varlevelsup as usize)?;
+            // walk: n/a(a Var, level or entry out of range: never built)
+            let index = self.level_of((*var).varlevelsup as usize)?;
+            // walk: n/a(a Var, level or entry out of range: never built)
             let rtindex = usize::try_from((*var).varno).ok()?;
             let Some(RteInfo::Tview { entity, relid, .. }) =
                 self.levels[index].rtes.get(rtindex.wrapping_sub(1))
@@ -191,6 +190,7 @@ impl Walker<'_> {
                 if p.paramkind != pg_sys::ParamKind::PARAM_SUBLINK {
                     return None;
                 }
+                // walk: n/a(a Var, level or entry out of range: never built)
                 match outputs.get(usize::try_from(p.paramid).ok()?.checked_sub(1)?)? {
                     Resolved::Alt(terms, _) => Some(terms.clone()),
                     Resolved::Opaque => None,
@@ -363,6 +363,7 @@ impl Walker<'_> {
                 .map(|(s, _)| s.levelsup)
                 .min()
         };
+        // walk: U maps nothing: found otherwise or recomputed
         let (la, lb) = (level_of(a)?, level_of(b)?);
         let depth = |l: usize| {
             if l == usize::MAX {
@@ -411,15 +412,21 @@ impl Walker<'_> {
 
     /// Whether a row of the level `outer` levels above the innermost one exists
     /// only if every level below it, down to the innermost, returns a row: each is
-    /// a required subquery expression of the level above.
+    /// a required subquery expression of the level above. Levels are counted along
+    /// CTE parents ([`Walker::level_up`]); a CTE body is never required.
     pub(super) fn levels_required(&self, outer: i64) -> bool {
-        // walk: n/a(an index fits in i64)
-        let top = i64::try_from(self.levels.len()).unwrap_or(i64::MAX) - 1;
-        (0..outer).all(|up| {
-            usize::try_from(top - up).is_ok_and(|index| {
-                matches!(self.levels[index].link, Link::Sublink { required: true })
-            })
-        })
+        let mut index = self.levels.len().checked_sub(1);
+        for _ in 0..outer {
+            let Some(at) = index else {
+                // walk: n/a(the walk's own level arithmetic: above the top, nothing is required)
+                return false;
+            };
+            if !matches!(self.levels[at].link, Link::Sublink { required: true }) {
+                return false;
+            }
+            index = self.levels[at].cte_parent;
+        }
+        true
     }
 
     // ── Var resolution ──────────────────────────────────────────────────────

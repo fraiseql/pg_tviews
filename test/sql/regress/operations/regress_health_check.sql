@@ -99,13 +99,20 @@ DROP TRIGGER trg_tview_planted ON public.audit_me;
 
 -- A dropped pg_tviews trigger is reported missing, with the TVIEWs it serves; one
 -- naming a TVIEW (older releases installed one set per TVIEW) is reported for
--- re-registration.
+-- re-registration. pg_tviews refuses to drop one (0A000); the test plants the
+-- loss with a test build's setting.
 DO $$
 DECLARE t record;
 BEGIN
     SELECT tr.tgname, tr.tgrelid::regclass AS rel INTO t
     FROM pg_trigger tr JOIN pg_proc p ON p.oid = tr.tgfoid
     WHERE p.proname = 'pg_tview_flush_trigger' AND tr.tgrelid = 'app.tb_order'::regclass;
+    BEGIN
+        EXECUTE format('DROP TRIGGER %I ON %s', t.tgname, t.rel);
+        RAISE EXCEPTION '#331 FAIL: a pg_tviews trigger was dropped by hand';
+    EXCEPTION WHEN feature_not_supported THEN NULL;
+    END;
+    SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
     EXECUTE format('DROP TRIGGER %I ON %s', t.tgname, t.rel);
 END $$;
 DO $$ BEGIN

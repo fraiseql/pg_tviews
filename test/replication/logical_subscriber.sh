@@ -5,8 +5,9 @@
 # triggers: with pg_tviews' triggers enabled ALWAYS its commits fail on the
 # unflushed queue and the subscription retries forever; enabled for the origin,
 # the TVIEW goes silently stale. Neither may happen: creating a TVIEW over a
-# subscribed table fails (0A000, naming the table), and the health check reports
-# a table subscribed after its TVIEW was created. A TVIEW on the publisher, its
+# subscribed table fails (0A000, naming the table), so does a subscription
+# refresh that would subscribe a table a TVIEW reads, and CREATE SUBSCRIPTION of
+# one marks the TVIEW invalid until it is repaired. A TVIEW on the publisher, its
 # table published, replicates like any table.
 #
 # Runs a throwaway cluster (wal_level = logical, pg_tviews preloaded) with a
@@ -70,17 +71,38 @@ fi
 grep -q 'logical replication subscription writes' <<<"$out" \
     || fail "the refusal does not say why: $out"
 
-# A TVIEW created before its tables were subscribed: the health check reports it.
+# A TVIEW created before its table is subscribed: ALTER SUBSCRIPTION … REFRESH
+# PUBLICATION that would subscribe it is refused, naming the TVIEW.
 sql -d sub -c "CREATE TABLE tb_note (pk_note int PRIMARY KEY, id uuid NOT NULL, body text)" \
     -c "SELECT tviews.pg_tviews_create('tv_note', 'SELECT pk_note, id, jsonb_build_object(''body'', body) AS data FROM tb_note')" >/dev/null
 sql -d pub -c "CREATE TABLE tb_note (pk_note int PRIMARY KEY, id uuid NOT NULL, body text)" \
     -c "ALTER PUBLICATION tviews_pub ADD TABLE tb_note"
-sql -d sub -c "ALTER SUBSCRIPTION tviews_sub REFRESH PUBLICATION" >/dev/null
-health="$(sql -d sub -c "SELECT status || ' ' || message FROM tviews.pg_tviews_check_health()
-                         WHERE component = 'triggers'")"
-grep -q '^ERROR' <<<"$health" && grep -q 'tb_note' <<<"$health" \
-    && grep -q 'subscription' <<<"$health" \
-    || fail "the health check does not report a TVIEW over a subscribed table: $health"
+if out="$(sql -d sub -c "ALTER SUBSCRIPTION tviews_sub REFRESH PUBLICATION" 2>&1)"; then
+    fail "a refresh subscribing a table a TVIEW reads went through"
+fi
+grep -q 'tv_note' <<<"$out" || fail "the refusal does not name the TVIEW: $out"
+[[ "$(sql -d sub -c "SELECT count(*) FROM pg_subscription_rel WHERE srrelid = 'tb_note'::regclass")" == 0 ]] \
+    || fail "the refused refresh subscribed tb_note"
+
+# CREATE SUBSCRIPTION is not rolled back (its remote slot would be left): the
+# TVIEW reading the table is marked invalid, its reads raise until the table
+# leaves the subscription and pg_tviews_refresh repairs it.
+sql -d pub -c "CREATE PUBLICATION notes_pub FOR TABLE tb_note" \
+    -c "SELECT pg_create_logical_replication_slot('notes_sub', 'pgoutput')" >/dev/null
+sql -d sub -c "CREATE SUBSCRIPTION notes_sub CONNECTION 'host=$dir port=$PORT dbname=pub user=postgres'
+        PUBLICATION notes_pub WITH (create_slot = false, slot_name = 'notes_sub', enabled = false)" >/dev/null
+marks="$(sql -d sub -c "SELECT invalid::text FROM tviews.registry WHERE entity = 'note'")"
+grep -q 'subscribed:public.tb_note' <<<"$marks" || fail "CREATE SUBSCRIPTION did not mark tv_note: $marks"
+if out="$(sql -d sub -c "SELECT count(*) FROM tv_note" 2>&1)"; then
+    fail "a TVIEW over a subscribed table was read"
+fi
+grep -q 'subscribed' <<<"$out" || fail "the read refusal does not say why: $out"
+if sql -d sub -c "SELECT tviews.pg_tviews_refresh('tv_note')" >/dev/null 2>&1; then
+    fail "a refresh repaired a TVIEW whose table is still subscribed"
+fi
+sql -d sub -c "DROP SUBSCRIPTION notes_sub" >/dev/null
+sql -d sub -c "SELECT tviews.pg_tviews_refresh('tv_note')" >/dev/null
+[[ "$(sql -d sub -c "SELECT count(*) FROM tv_note")" == 0 ]] || fail "tv_note after its repair"
 
 sql -d sub -c "DROP SUBSCRIPTION tviews_sub" >/dev/null
 echo "logical subscriber: PASS"

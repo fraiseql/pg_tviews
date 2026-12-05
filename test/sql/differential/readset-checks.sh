@@ -9,6 +9,9 @@
 #     test-hooks build) refuses it;
 #   - with mutant W02 (the same, the planner check skipped), the generator's
 #     perturbation (gen_perturb in gen/lib.sql) catches it.
+#   - with mutant W03 (a read set holding every column of its table, read or
+#     not), the planner check's other direction refuses it: the plan does not
+#     read them all.
 #
 # Needs a build with the test-hooks and test-mutants features.
 #
@@ -47,5 +50,11 @@ if grep -q "PERTURBED" <<<"$out"; then
   echo "PASS  W02: the perturbation caught it"
 else
   echo "FAIL  W02: the perturbation did not catch it"; fail=1
+fi
+out="$(run W03)"
+if grep -q "that the plan does not read" <<<"$out"; then
+  echo "PASS  W03: the planner check refused a read set with columns the plan does not read"
+else
+  echo "FAIL  W03: the planner check did not refuse"; fail=1
 fi
 exit $fail

@@ -66,7 +66,16 @@
         -- The GraphQL type name of the TVIEW's rows: graphql_typename when set,
         -- else PascalCase(entity), as crate::catalog::typename derives it. One
         -- TVIEW per name: the report and the change feed key entries by it.
-        typename TEXT NOT NULL CONSTRAINT pg_tview_meta_typename_key UNIQUE
+        typename TEXT NOT NULL CONSTRAINT pg_tview_meta_typename_key UNIQUE,
+        -- Why rows of this TVIEW cannot be vouched for, keyed by cause:source
+        -- (refused, unbound, triggers_disabled, subscribed), each
+        -- {sqlstate, since}: a read raises until a repair clears it. No error
+        -- text: every role reads this table.
+        invalid JSONB NOT NULL DEFAULT '{}',
+        -- A tiered TVIEW (ADR 0318): {"settled": [{"path", "in"}, …]}, the
+        -- conditions that place a row in the cold partition; NULL for one plain
+        -- table. The partitions' tablespaces are read from pg_class.
+        tiers JSONB
     );
 
     COMMENT ON TABLE @extschema@.pg_tview_meta IS
@@ -133,4 +142,4 @@
     CREATE FUNCTION @extschema@.pg_tviews_catalog_revision()
     RETURNS integer
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS 'SELECT 15';
+    AS 'SELECT 16';

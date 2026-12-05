@@ -6,6 +6,46 @@ Advanced performance optimization strategies for pg_tviews in production.
 
 This guide covers advanced performance tuning for pg_tviews. While pg_tviews provides excellent out-of-the-box performance, proper tuning can achieve even better results for high-throughput applications.
 
+The SQL examples run in order on this setup, with `tviews` on the `search_path`; the
+server-level `ALTER SYSTEM` settings and the blocks naming tables it lacks are
+illustrations:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+SET search_path = "$user", public, tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id         uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user    bigint NOT NULL REFERENCES tb_user,
+    title      text NOT NULL,
+    content    text,
+    status     text NOT NULL DEFAULT 'active',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON tb_post (fk_user);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title, content)
+SELECT 1 + i % 2, 'Post ' || i, 'Some content' FROM generate_series(1, 100) AS i;
+
+SELECT pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+SELECT pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user, u.id AS user_id,
+           jsonb_build_object('id', p.id, 'title', p.title, 'content', p.content,
+                              'status', p.status, 'created_at', p.created_at) AS data
+    FROM tb_post p JOIN tb_user u ON u.pk_user = p.fk_user
+$$);
+```
+
 ## Baseline Performance
 
 ### Default Performance Characteristics
@@ -108,7 +148,7 @@ $$ LANGUAGE plpgsql;
 
 Optimize PostgreSQL memory settings for TVIEW workloads:
 
-```sql
+```sql fragment
 -- Shared buffers (25% of RAM, max 8GB)
 ALTER SYSTEM SET shared_buffers = '2GB';
 
@@ -147,7 +187,7 @@ about 80 MB per connection in the worst case, less when the backends write fewer
 
 Optimize for concurrent workloads:
 
-```sql
+```sql fragment
 -- Connection settings
 ALTER SYSTEM SET max_connections = 200;
 
@@ -165,7 +205,7 @@ ALTER SYSTEM SET bgwriter_lru_maxpages = 400;
 
 Optimize disk I/O for TVIEW workloads:
 
-```sql
+```sql fragment
 -- Checkpoint tuning
 ALTER SYSTEM SET max_wal_size = '4GB';
 ALTER SYSTEM SET checkpoint_completion_target = 0.9;
@@ -219,39 +259,14 @@ CREATE INDEX CONCURRENTLY idx_tv_post_active ON tv_post(id) WHERE (data->>'statu
 CREATE INDEX CONCURRENTLY idx_tv_post_content_fts ON tv_post USING gin(to_tsvector('english', data->>'content'));
 ```
 
-### Partitioning Strategies
+### Partitioning
 
-Partition large TVIEWs for better performance:
-
-```sql
--- Time-based partitioning
-CREATE TABLE tv_post_y2024 PARTITION OF tv_post
-    FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
-
-CREATE TABLE tv_post_y2025 PARTITION OF tv_post
-    FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
-
--- Hash partitioning for large user bases
-CREATE TABLE tv_post_0 PARTITION OF tv_post
-    FOR VALUES WITH (MODULUS 4, REMAINDER 0);
-CREATE TABLE tv_post_1 PARTITION OF tv_post
-    FOR VALUES WITH (MODULUS 4, REMAINDER 1);
--- etc.
-
--- Update TVIEW to include partition key
-CREATE OR REPLACE FUNCTION post_partition_key(uuid)
-RETURNS int AS $$
-    SELECT abs(hashtext($1::text)) % 4;
-$$ LANGUAGE sql IMMUTABLE;
-
-CREATE TABLE tv_post AS
-SELECT
-    pk_post,
-    id,
-    post_partition_key(id) as partition_key,
-    jsonb_build_object(...) as data
-FROM tb_post;
-```
+pg_tviews creates and owns a TVIEW's table: partitioning it by hand is refused. The one
+partitioning it maintains is the `tiers` option, which keeps settled rows (closed orders,
+resolved tickets) in a cold partition on another tablespace and the active ones hot
+([Storage tiers](../reference/ddl.md#storage-tiers)). It pays when the active rows are
+spread over the table ([SSD and HDD servers](ssd-hdd-servers.md)). A partitioned *base*
+table is read through its root ([DDL reference](../reference/ddl.md)).
 
 ## Query Optimization
 
@@ -259,7 +274,7 @@ FROM tb_post;
 
 Optimize TVIEW SELECT statements for performance:
 
-```sql
+```sql fragment
 -- ✅ Efficient: Pre-compute aggregations
 CREATE TABLE tv_post AS
 SELECT
@@ -528,7 +543,7 @@ Read Replicas (Read)
 
 Optimize single-server performance:
 
-```sql
+```sql fragment
 -- Increase resources
 ALTER SYSTEM SET shared_buffers = '8GB';
 ALTER SYSTEM SET work_mem = '8MB';
@@ -539,21 +554,6 @@ ALTER SYSTEM SET maintenance_work_mem = '1GB';
 -- Connection pooling
 ```
 
-### Application-Level Sharding
-
-Shard at application level for extreme scale:
-
-```sql
--- Shard by user ID ranges
-CREATE TABLE tv_post_shard_1 AS
-SELECT * FROM tv_post WHERE user_id >= '00000000-0000-0000-0000-000000000000'
-  AND user_id < '40000000-0000-0000-0000-000000000000';
-
-CREATE TABLE tv_post_shard_2 AS
-SELECT * FROM tv_post WHERE user_id >= '40000000-0000-0000-0000-000000000000'
-  AND user_id < '80000000-0000-0000-0000-000000000000';
-```
-
 ## Maintenance Optimization
 
 ### Automated Maintenance
@@ -561,33 +561,16 @@ SELECT * FROM tv_post WHERE user_id >= '40000000-0000-0000-0000-000000000000'
 Schedule regular maintenance tasks:
 
 ```sql
+-- VACUUM and REINDEX CONCURRENTLY cannot run inside a function: generate the
+-- statements and run each one from psql (\gexec), or from a scheduler
+
 -- Vacuum TVIEWs during low-traffic windows
-CREATE OR REPLACE FUNCTION maintenance_vacuum_tviews()
-RETURNS void AS $$
-DECLARE
-    rec record;
-BEGIN
-    FOR rec IN SELECT oid::regclass::text as table_name
-               FROM pg_class
-               WHERE relname LIKE 'tv_%' AND relkind = 'r' LOOP
-        EXECUTE 'VACUUM ANALYZE ' || rec.table_name;
-    END LOOP;
-END;
-$$ LANGUAGE plpgsql;
+SELECT format('VACUUM ANALYZE %I.%I', schema, name) FROM tviews.registry
+\gexec
 
 -- Reindex TVIEWs periodically
-CREATE OR REPLACE FUNCTION maintenance_reindex_tviews()
-RETURNS void AS $$
-DECLARE
-    rec record;
-BEGIN
-    FOR rec IN SELECT indexname, tablename
-               FROM pg_indexes
-               WHERE tablename LIKE 'tv_%' LOOP
-        EXECUTE 'REINDEX INDEX CONCURRENTLY ' || rec.indexname;
-    END LOOP;
-END;
-$$ LANGUAGE plpgsql;
+SELECT format('REINDEX TABLE CONCURRENTLY %I.%I', schema, name) FROM tviews.registry
+\gexec
 ```
 
 ### Statistics Updates
@@ -600,7 +583,7 @@ ALTER TABLE tv_post SET (autovacuum_analyze_scale_factor = 0.05);
 ALTER TABLE tv_post SET (autovacuum_analyze_threshold = 50);
 
 -- Manual statistics update
-ANALYZE tv_post, tv_user, tv_comment;
+ANALYZE tv_post, tv_user;
 ```
 
 ## Performance Troubleshooting
@@ -612,16 +595,17 @@ Diagnose slow TVIEW queries:
 ```sql
 -- Analyze query performance
 EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
-SELECT data FROM tv_post WHERE user_id = 'uuid-here' ORDER BY data->>'created_at' DESC LIMIT 10;
+SELECT data FROM tv_post WHERE user_id = (SELECT id FROM tb_user WHERE pk_user = 1)
+ORDER BY data->>'created_at' DESC LIMIT 10;
 
 -- Check index usage
-SELECT * FROM pg_stat_user_indexes WHERE tablename = 'tv_post' ORDER BY idx_scan DESC;
+SELECT * FROM pg_stat_user_indexes WHERE relname = 'tv_post' ORDER BY idx_scan DESC;
 
 -- Check table bloat
-SELECT schemaname, tablename, n_dead_tup, n_live_tup,
-       ROUND(n_dead_tup::float / GREATEST(n_live_tup, 1) * 100, 2) as bloat_ratio
+SELECT schemaname, relname, n_dead_tup, n_live_tup,
+       ROUND((n_dead_tup::float / GREATEST(n_live_tup, 1) * 100)::numeric, 2) as bloat_ratio
 FROM pg_stat_user_tables
-WHERE schemaname = 'public' AND tablename LIKE 'tv_%';
+WHERE schemaname = 'public' AND relname LIKE 'tv_%';
 ```
 
 ### TVIEW Refresh Bottlenecks
@@ -648,6 +632,9 @@ Optimize memory usage:
 -- Monitor memory usage
 SELECT name, setting, unit FROM pg_settings WHERE name LIKE '%mem%';
 
+```
+
+```sql fragment
 -- Adjust based on workload
 ALTER SYSTEM SET work_mem = '8MB';        -- Per-connection sort/hash memory
 ALTER SYSTEM SET maintenance_work_mem = '1GB';  -- Index builds, vacuums
@@ -683,7 +670,7 @@ ALTER SYSTEM SET shared_buffers = '4GB';  -- Shared buffer cache
 ### Scaling
 - Use read replicas for read-heavy workloads
 - Implement application-level caching
-- Consider partitioning for large datasets
+- Consider storage tiers for large TVIEWs whose active rows are spread out
 - Monitor and optimize cascade depth
 
 ## See Also

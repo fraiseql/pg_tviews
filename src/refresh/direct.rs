@@ -143,7 +143,7 @@ pub fn apply_fanout_patch(
     rows: &[(i64, Map<String, Value>)],
 ) -> TViewResult<Vec<i64>> {
     // The rows writing the same paths, each key with its values in path order.
-    type Targets = (Vec<i64>, Vec<pgrx::JsonB>);
+    type Targets = (Vec<i64>, Vec<Value>);
     let mut shapes: std::collections::BTreeMap<Vec<String>, Targets> =
         std::collections::BTreeMap::new();
     for (key, fields) in rows {
@@ -154,12 +154,42 @@ pub fn apply_fanout_patch(
             .entry(paths.into_iter().cloned().collect())
             .or_default();
         keys.push(*key);
-        all_values.push(pgrx::JsonB(Value::Array(values)));
+        all_values.push(Value::Array(values));
     }
     let mut changed = Vec::new();
     for (paths, (keys, values)) in shapes {
-        changed.extend(write_fanout(frame, meta, lookup_col, &paths, keys, values)?);
+        changed.extend(write_fanout(
+            frame,
+            meta,
+            lookup_col,
+            &paths,
+            keys.clone(),
+            values.iter().cloned().map(pgrx::JsonB).collect(),
+        )?);
+        // A tiered TVIEW's row a promotion or a move deleted and inserted again
+        // while the patch waited for it is skipped (ADR 0318, T2). Its copy is
+        // in the next statement's snapshot, and every row patched is left alone
+        // by the guard: the patch runs again until it writes nothing.
+        // Mutant T04 leaves the moved rows out, as both patches did before.
+        if meta.tiers.is_some() && !crate::mutant::on("T04") {
+            loop {
+                let again = write_fanout(
+                    frame,
+                    meta,
+                    lookup_col,
+                    &paths,
+                    keys.clone(),
+                    values.iter().cloned().map(pgrx::JsonB).collect(),
+                )?;
+                if again.is_empty() {
+                    break;
+                }
+                changed.extend(again);
+            }
+        }
     }
+    let written: Vec<i64> = changed.iter().map(|&(pk, _)| pk).collect();
+    super::tiers::promote(frame, meta, &written)?;
 
     crate::stats::record_direct_patches_applied(&meta.entity_name, changed.len() as u64);
     Ok(changed
@@ -319,18 +349,39 @@ pub fn apply_entity_patches(
     }
 
     let batch = crate::refresh::BATCH_KEYS;
+    let tiered = meta.tiers.is_some();
     let mut fallback = Vec::new();
     for rows in groups.into_values() {
         for chunk in rows.chunks(batch) {
             let materialised = apply_direct_patch(frame, meta, chunk)?;
             let present: HashSet<i64> = materialised.iter().map(|&(pk, ..)| pk).collect();
             let changed = materialised.iter().filter(|&&(_, c, _)| c).count() as u64;
+            let written: Vec<i64> = materialised
+                .iter()
+                .filter(|&&(_, c, _)| c)
+                .map(|&(pk, ..)| pk)
+                .collect();
+            super::tiers::promote(frame, meta, &written)?;
 
+            // A tiered TVIEW's row a promotion or a move deleted and inserted
+            // again while the patch waited for it is skipped by the patch, and
+            // still read as present: the recompute, whose lock pass re-reads a
+            // key whose row is gone (ADR 0318, T2), writes those rows instead.
+            let moved: Vec<i64> = if tiered && !crate::mutant::on("T04") {
+                materialised
+                    .iter()
+                    .filter(|&&(_, c, _)| !c)
+                    .map(|&(pk, ..)| pk)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             crate::stats::record_direct_patches_applied(&meta.entity_name, changed);
             crate::stats::record_noop_skipped(
                 &meta.entity_name,
-                materialised.len() as u64 - changed,
+                materialised.len() as u64 - changed - moved.len() as u64,
             );
+            fallback.extend(moved);
             for (pk, _, (id, references)) in materialised.into_iter().filter(|&(_, c, _)| c) {
                 crate::queue::log::record(crate::queue::log::Recorded::of(
                     meta,

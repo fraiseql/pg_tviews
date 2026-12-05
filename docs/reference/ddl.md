@@ -56,12 +56,15 @@ A TVIEW is its definition and its options; no setting changes it
 
 | Option | Default | Meaning |
 |---|---|---|
-| `logged` | `true` | the table is LOGGED (crash-safe, replicated); `false` for UNLOGGED |
+| `logged` | `true` | the table is LOGGED (crash-safe, replicated); `false` for UNLOGGED. A LOGGED TVIEW may not read an UNLOGGED relation ([below](#unlogged-sources)) |
 | `fillfactor` | `85` | heap fillfactor (room for HOT updates) |
 | `data_gin_index` | `false` | pg_tviews' GIN index on `data` |
 | `data_compression` | `lz4` (`pglz` on a server built without lz4) | how `data` is compressed ([below](#storage-of-data)) |
 | `data_storage` | `"main"` | `data` kept inline, out of line only as a last resort ([below](#storage-of-data)) |
 | `toast_tuple_target` | `null` (PostgreSQL's 2032) | row size above which `data` is compressed or moved out of line |
+| `tablespace` | `null` (the database's default) | the table's tablespace ([below](#tablespaces)) |
+| `index_tablespace` | `tablespace` | the tablespace of its primary key and of pg_tviews' indexes on it |
+| `tiers` | `null` | hot and cold partitions: settled rows on a second tablespace ([below](#storage-tiers)) |
 | `indexes` | `[]` | JSON-path btrees over `data` ([below](#json-path-indexes)) |
 | `group_keys` | `null` | aggregate TVIEW keys |
 | `uncascaded_policy` | `"error"` | what a write to a table no cascade reaches does ([below](#tables-no-cascade-reaches)) |
@@ -203,6 +206,87 @@ PostgreSQL applies a compression or storage change to new values only. pg_tviews
 writes the rows again when one changes, so the declared storage is the one every row
 has; `tviews.registry.options` reads it back from the catalog.
 
+### Tablespaces
+
+`tablespace` places the table, `index_tablespace` its primary key and the indexes
+pg_tviews keeps on it (`indexes`, `data_gin_index`, propagation indexes), and defaults to
+`tablespace`. An archive-only TVIEW goes on slow disks, or any TVIEW's indexes on fast
+ones in front of a heap on slow ones:
+
+```sql fragment
+SELECT tviews.pg_tviews_create('tv_archive', $$ SELECT … $$,
+                               '{"tablespace": "hdd", "index_tablespace": "nvme"}');
+```
+
+The TVIEW's owner needs `CREATE` on each tablespace other than the database's default
+(`42501`, naming the option); an unknown tablespace is `42704`. A replace with other
+tablespaces moves the table (`ALTER TABLE … SET TABLESPACE`, which copies it under an
+`ACCESS EXCLUSIVE` lock) or the indexes, and returns `altered`. `tviews.registry.options`
+reads the placement back from the catalog, `null` for the database's default.
+
+The options are the one place a TVIEW's placement is declared. Refused, naming the
+option (`0A000`): `ALTER TABLE tv_x SET TABLESPACE`, `ALTER INDEX … SET TABLESPACE` of its
+primary key or of a pg_tviews index, `ALTER TABLE` or `ALTER INDEX ALL IN TABLESPACE … SET
+TABLESPACE` that would move one of them (add `OWNED BY` to leave them out), and `CREATE
+TABLE tv_x … TABLESPACE … AS`. An index of your own on a TVIEW's table is yours to place.
+`ALTER DATABASE … SET TABLESPACE` moves only the relations in the database's default:
+a TVIEW without `tablespace` follows the database, one with it stays. `pg_dump` and
+`pg_restore` keep the placement.
+
+### Storage tiers
+
+A TVIEW whose rows settle (orders closed, tickets resolved) can keep the settled ones on
+another tablespace, slow disks, and the others on fast ones ([ADR
+0318](../adr/0318-storage-tiers.md)):
+
+```sql fragment
+SELECT tviews.pg_tviews_create_or_replace('app.tv_order', $$ SELECT … $$, options => '{
+  "tablespace": "nvme",
+  "index_tablespace": "nvme",
+  "tiers": {
+    "cold_tablespace": "hdd",
+    "settled": [{"path": "status", "in": ["closed", "cancelled"]}]
+  }}');
+```
+
+- **The table.** `tv_order` is partitioned by `LIST (tviews_tier)` into `tv_order__hot`
+  (in `tablespace`) and `tv_order__cold` (in `cold_tablespace`); every index of either is
+  in `index_tablespace`. `tviews_tier` is a `"char"` column (`h` or `c`) pg_tviews writes;
+  the definition may not output a column of that name. The primary key is
+  `(<identity>, tviews_tier)`; one row per identity is kept by pg_tviews' key locks and
+  checked by `pg_tviews_check_health()`. Readers read `tv_order` as before: a lookup by
+  identity probes both partitions' indexes.
+- **Settled.** Every condition must hold: `{"path": "a.b", "in": ["v", …]}` compares
+  `data->'a'->>'b'` as text with the listed values. A path the definition's `data` does not
+  produce is refused when the TVIEW is created.
+- **Where a row lives.** A write that makes a cold row's document not settled moves it to
+  the hot partition in the same transaction (a promotion). A settled hot row stays hot until
+  `tviews.pg_tviews_move_settled()` moves it ([below](#moving-settled-rows)); a settled cold
+  row written again stays cold. The create fill and a rebuild place each row by its
+  document.
+- **Refused:** `"tiers"` with `"logged": false` (a tiered TVIEW is LOGGED); a definition
+  that reads the current time (its time refresh does not place rows); an unknown key, an
+  empty `settled`, a condition other than `path` + `in` (`22023`). User DDL that adds,
+  removes, renames or moves a partition, or grants on one, is refused (`0A000`): the
+  partitions are pg_tviews' own, and grants and row security apply on `tv_order`.
+- **Changing it.** A replace with other `tiers`, adding or removing them, or other
+  tablespaces for a tiered TVIEW rebuilds it (`rebuilt`). `tviews.registry.options->'tiers'` reads it back.
+
+#### Moving settled rows
+
+`tviews.pg_tviews_move_settled(tview text DEFAULT NULL, max_rows int DEFAULT 10000)`
+moves up to `max_rows` settled rows of each tiered TVIEW the caller owns (or of one) from
+the hot partition to the cold one, in identity order, and returns how many it moved. It
+never waits: a row another transaction holds is skipped, and a TVIEW under a full refresh
+is skipped. A move changes no row's content: no trigger of a reader fires, nothing is
+published, no report row is added and `tviews.stats` counts no write, only `demotions`.
+It is revoked from PUBLIC: grant it to the role that schedules it (cron, `pg_cron`).
+
+Tiers pay only when the active rows are spread over the table: when they are the recent
+ones, PostgreSQL's cache already keeps them together, and a block cache in front of the slow
+disks does as well. A block cache is not a safe substitute when they are spread: see
+[SSD and HDD servers](../operations/ssd-hdd-servers.md).
+
 ### JSON-path indexes
 
 The `indexes` option declares btree indexes over paths in `data`, written exactly as
@@ -340,8 +424,13 @@ is maintained or why it is refused, and the test that proves it.
   the union's output refreshes the keys of every branch. Branch keys must be
   disjoint: two rows for one key fail with `21000`, at the create, at the write
   that makes them share it, and at every refresh ([ADR 0216](../adr/0216-union-keys.md)).
-  So does a definition joining a table by a column that is not a key of it, once that
-  table holds two rows for one key: aggregate them (`jsonb_agg` in a subquery) instead.
+  A definition joining a table by columns no unique key of it covers (`JOIN tb_u u ON
+  u.email = p.email` with no unique index on `email`) is refused at create (`0A000`),
+  naming the table and the columns: add a unique index on them (a partial one whose
+  predicate the definition implies counts), aggregate the rows (`jsonb_agg` in a
+  subquery), or keep one per key with `DISTINCT ON`. One reading such rows through a
+  view or a subquery the analysis cannot show determined is accepted, and fails with
+  `21000` once two rows share a key.
   To keep one row per key, say which in the definition: `SELECT DISTINCT ON
   (u.pk_x) u.pk_x, u.id, u.data FROM (<branch> UNION ALL <branch>) u ORDER BY
   u.pk_x, <preference>`. The `DISTINCT ON` key stands for a column of each
@@ -585,6 +674,26 @@ level, also gets the flush and `AFTER TRUNCATE` triggers, because a statement
 trigger fires only on the table the statement names. So a write or a `TRUNCATE` that
 targets a partition directly refreshes the TVIEW like one through the partitioned
 table, and a `TRUNCATE` of the partitioned table refreshes it in full, once.
+
+Mapping each row is the cost of this: a partitioned table the TVIEW reaches through a join
+(`mapped`, as `tviews.registry.cascade_kinds` says) runs its mapping query once per
+changed row, where a plain table runs it once per statement over the statement's rows.
+On 20,000 rows read through one join (`test/bench/partition_capture/bench.sh`), an
+`INSERT` took about 9 times as long as on a plain table (5.8 s against 0.6 s), an
+`UPDATE` about 6 times (2.8 s against 0.4 s). A row of a partitioned table the TVIEW's
+key comes from (`local`) needs no query, and costs what a plain table's does. To avoid
+the cost, key the TVIEW on the partitioned table, read it through a join to its own key
+(`e.fk_cat = c.pk_cat`, `local`) rather than through another table, or write large
+batches to a plain staging table. Mapping once per statement is tracked in #341.
+
+A definition reads the partitioned table, never a partition: `pg_tviews_create`
+refuses one that names a partition (`0A000`), in `FROM`, a join, a subquery, a CTE,
+a `LATERAL` subquery or a view it reads, at any depth of the tree. Writes routed
+through the root, rows moving between partitions and a `TRUNCATE` would reach a
+partition read on its own past the triggers installed for that read. Read the root
+with a condition on its partition key instead (`FROM tb_m m WHERE m.part = 1`), which
+follows every write. For the same reason, `ALTER TABLE … ATTACH PARTITION` of a table
+a TVIEW reads directly is refused, naming the TVIEW: re-create it over the root first.
 
 Partitions created (`CREATE TABLE … PARTITION OF`, also from a function such as a
 partition manager's) or attached after the TVIEW get the same triggers, and a
@@ -874,9 +983,9 @@ hides):
   OWNER TO` and `REASSIGN OWNED`;
 - `ALTER TABLE tv_<entity> OWNER TO` (and `REASSIGN OWNED`) gives the view the new
   owner, who reads the base tables through it;
-- whether a TVIEW is empty while its definition yields rows (a restore that left the
-  data out) is the health check's `contents` component, which reads each backing view
-  as its owner.
+- whether a TVIEW holds what its definition yields (a restore that left the data out
+  included) is the health check's `freshness` component, which reads each backing view
+  as its owner, and `pg_tviews_verify(tview)`.
 
 `USAGE` on `tviews` is granted to `PUBLIC` by the extension.
 
@@ -986,6 +1095,17 @@ SELECT tviews.pg_tviews_create_or_replace('tv_post', $$ SELECT … $$,
 `ALTER TABLE tv_<entity> SET LOGGED` or `SET UNLOGGED` switches the table like the
 `logged` option; switching a reset UNLOGGED TVIEW to LOGGED fills it first.
 
+### UNLOGGED sources
+
+A crash or a promotion empties an UNLOGGED table without firing a trigger, so a
+LOGGED TVIEW reading one would keep rows whose sources are gone. Refused
+(`0A000`, naming the relation): creating a LOGGED TVIEW that reads an UNLOGGED
+table, an UNLOGGED partition of a root it reads, or an UNLOGGED TVIEW; and, under
+a LOGGED TVIEW, `ALTER TABLE … SET UNLOGGED` of a table it reads or of a
+partition of one, `CREATE UNLOGGED TABLE … PARTITION OF` and `ATTACH PARTITION`
+of an UNLOGGED table. An UNLOGGED TVIEW may read UNLOGGED tables: both are
+emptied together, and its reads fail (`reset`) until the next write refills it.
+
 A column rename on a table or view the definition reads (`ALTER TABLE tb_post RENAME
 COLUMN title TO headline`) is followed: the stored definition and plan are rewritten
 with the new name.
@@ -1004,6 +1124,37 @@ SELECT tviews.pg_tviews_create_or_replace('tv_user', $$ SELECT … $$);
 
 `DROP COLUMN … CASCADE` drops the backing view, and with it the whole TVIEW: its
 registration, `tv_<entity>` and its triggers.
+
+### Changes to what a definition reads
+
+A change PostgreSQL lets through to a view, function, column or key a definition
+reads is followed in its statement: each TVIEW reaching it is re-derived as its
+owner (its plan and triggers derived again, its rows recomputed), then the TVIEWs
+reading those.
+
+- `CREATE OR REPLACE VIEW` of a view the definition reads, directly or through
+  other views; `CREATE OR REPLACE FUNCTION` and `ALTER FUNCTION` of a function it
+  calls, directly, through a view, or from another such function. A replace that
+  changes nothing (the same body and attributes) re-derives nothing.
+- `ALTER COLUMN … TYPE` of a column read only as part of a whole row (`to_jsonb(t)`,
+  `t::text`) or inside a declared function's body (`function_reads`), which
+  PostgreSQL records no dependency on: the TVIEWs reading the table are refreshed.
+- `DROP INDEX` of a unique index, or `ALTER TABLE … DROP CONSTRAINT` of a unique or
+  primary key, on a table a TVIEW reads whose plan relies on its keys naming one
+  row: the TVIEW is re-derived without it. A definition this release then refuses
+  fails the statement (below); one it accepts with keys that may now repeat fails
+  the write that brings a duplicate (`21000`), never storing it.
+  `DROP INDEX CONCURRENTLY` of such an index commits on its own, so the TVIEW
+  cannot be re-derived with it: it is refused (`0A000`); drop it without
+  `CONCURRENTLY`.
+
+When the definition no longer holds (the replaced function became `VOLATILE`, the
+view now reads a partition), the statement fails (`0A000`), naming the statement,
+the object and the TVIEW, when its issuer has the privileges of the TVIEW's owner.
+Another role's statement (the owner of a function a TVIEW calls) goes through: the
+TVIEW is marked invalid (`refused`, see [the invalid state](api.md#the-invalid-state))
+with a WARNING, its reads fail until it is repaired with `pg_tviews_reregister()` or
+replaced with `pg_tviews_create_or_replace()`.
 
 Two statements change the values a TVIEW reads without writing a row, and refresh the
 TVIEWs reading them in the statement: `ALTER TABLE … ALTER COLUMN … SET EXPRESSION`
@@ -1043,8 +1194,9 @@ none until the last reader of the table goes. Each partition of a partitioned ta
 gets one flush and one truncate trigger. Creating a TVIEW still needs the `TRIGGER`
 privilege on every table it reads, whether or not the set is already there.
 
-A pg_tviews trigger is disabled for every TVIEW of its table at once: `ALTER TABLE …
-DISABLE TRIGGER` cannot stop one TVIEW alone. Use
+`ALTER TABLE … DISABLE TRIGGER` of a pg_tviews trigger marks every TVIEW reading the
+table invalid until it is refreshed ([the invalid state](api.md#the-invalid-state));
+`ENABLE REPLICA`/`ALWAYS` and `DROP TRIGGER` of one are refused (`0A000`). Use
 [`pg_tviews_suspend_triggers()`](api.md#suspending-refresh) to defer refreshes. Nothing
 needs installing by hand: `tviews.pg_tviews_check_health()` reports missing, orphaned
 or disabled triggers, and `SELECT * FROM tviews.pg_tviews_reregister_all()`
@@ -1063,12 +1215,13 @@ every document embedding the row, differing from the definition until the next r
 - **`pg_dump` and `pg_restore`**: a full restore creates the trigger after loading the
   data. A **data-only** restore into an existing schema is refused at the first TVIEW
   table: leave the TVIEW tables' data out (`pg_dump --exclude-table-data='*.tv_*'`), and
-  pg_tviews refills each empty TVIEW from its definition. Do not use
-  `--disable-triggers`, which also skips the rebind of pg_tviews' catalog rows.
-- **Logical replication and `session_replication_role = replica`**: the guard is an
-  ordinary trigger, so a session in replica role, and a subscription's apply worker,
-  bypass it as they bypass every ordinary trigger. The health check reports a TVIEW
-  table a subscription writes (component `triggers`).
+  pg_tviews refills each empty TVIEW from its definition. `--disable-triggers` also
+  skips the rebind of pg_tviews' catalog rows: the TVIEWs it loads are marked invalid
+  until `pg_tviews_reregister`.
+- **Logical replication and `session_replication_role = replica`**: a write to a TVIEW's
+  table in replica mode is refused like one to a table it reads. A subscription's apply
+  worker bypasses the guard as it bypasses every ordinary trigger: a TVIEW table a
+  subscription writes is reported by the health check (component `triggers`).
 - The health check also reports a guard missing or disabled; `pg_tviews_reregister()`
   restores a missing one.
 

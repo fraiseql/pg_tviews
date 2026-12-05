@@ -198,7 +198,7 @@ src/
 ├── catalog/            # pg_tview_meta rows and their propagation plan (plan.rs)
 ├── lineage/            # Analysis of a backing view's query tree (walk/ reads the nodes)
 ├── ddl/                # pg_tviews_create / create_or_replace / drop / rename
-├── trigger.rs, delta.rs  # Row and statement triggers: writes to TVIEW keys
+├── trigger.rs, delta/  # Row and statement triggers: writes to TVIEW keys
 ├── queue/              # The transaction's pending refresh work
 ├── flush/              # Applies it: dependency order, patches, propagation
 ├── refresh/            # Row and bulk refreshes, direct and fan-out patches

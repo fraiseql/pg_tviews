@@ -236,8 +236,12 @@ fn read_primary_key(table_oid: Oid) -> TViewResult<Vec<(String, bool)>> {
                           AND o.oprnamespace = 'pg_catalog'::pg_catalog.regnamespace) \
          FROM pg_catalog.pg_index i \
          JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) \
-         WHERE i.indrelid = $1 AND i.indisprimary ORDER BY a.attnum",
-        &[crate::utils::spi::oid(table_oid)],
+         WHERE i.indrelid = $1 AND i.indisprimary \
+           AND NOT ($2 AND a.attname = 'tviews_tier') ORDER BY a.attnum",
+        &[
+            crate::utils::spi::oid(table_oid),
+            crate::utils::spi::boolean(crate::catalog::queries::is_tiered_table(table_oid)?),
+        ],
         |row| {
             Ok((
                 row.get::<String>(1)?.unwrap_or_default(),

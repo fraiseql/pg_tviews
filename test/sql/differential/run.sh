@@ -32,7 +32,7 @@ xfail="${HARNESS_XFAIL-}"
 
 failed=0
 for mode in $MODES; do
-  PGOPTIONS="$(mode_options "$mode")"
+  PGOPTIONS="$(mode_options "$mode") -c pg_tviews.test_plan_reads_both=on"
   export PGOPTIONS
   for seed in $seeds; do
     psql -d postgres -qc "DROP DATABASE IF EXISTS $db" >/dev/null 2>&1

@@ -3,7 +3,37 @@
 pg_tviews refreshes TVIEW rows inside the transaction that writes the base tables
 (at the end of each statement and on COMMIT). Most failures therefore follow ordinary
 transaction rules: if anything fails, the base-table writes and the TVIEW writes roll
-back together. Examples use the entity `user` (`tb_user`, `v_user`, `tv_user`).
+back together. Examples use the entity `user` (`tb_user`, `tv_user`) and a `tv_post`
+that embeds it; the examples run after this setup:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (2, 'Hi');
+
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+```
 
 ## Database Failures
 
@@ -205,8 +235,17 @@ The catalog rows are restored with the rest of the data. `view_oid` and
 `table_oid` are `regclass`, and the relation OIDs inside each TVIEW's `plan` are
 rebound by name by an insert trigger on `pg_tview_meta`, so the restored TVIEWs
 point at the restored relations and keep propagating. A plan naming a table the
-restore did not create fails the insert, naming the TVIEW. Do not restore with
-`--disable-triggers`: it skips that rebind.
+restore did not create fails the insert, naming the TVIEW.
+
+A data-only restore with `--disable-triggers` skips that rebind: each TVIEW it
+loads is marked invalid (cause `unbound`), and its reads fail until
+`pg_tviews_reregister` derives its plan again; disabling the triggers of the
+tables a TVIEW reads marks it too, and `pg_tviews_refresh` repairs it once they
+fire again ([the invalid state](../reference/api.md#the-invalid-state)). Into a
+database whose catalog is already populated (built by migrations), the catalog's
+rows collide with its primary key and the restore fails: restore the tables'
+data only (`--exclude-table-data` for `tviews.*`), then `pg_tviews_refresh` each
+TVIEW.
 
 A database whose extension was created before this catalog layout (beta.18 and
 earlier) does not mark its catalog for dumping, so its dumps carry no
@@ -273,8 +312,9 @@ COMMIT;
 ```
 
 See `docs/operations/runbooks/scripts/emergency-disable.sql`. Disabling `trg_tview_*`
-triggers with `ALTER TABLE ... DISABLE TRIGGER` also stops refresh, but nothing records
-what was missed: run `SELECT tviews.pg_tviews_refresh_all();` after re-enabling them.
+triggers with `ALTER TABLE ... DISABLE TRIGGER` marks the TVIEWs reading the table
+invalid: their reads fail until `pg_tviews_refresh` repairs each, after the triggers are
+enabled again.
 
 ---
 

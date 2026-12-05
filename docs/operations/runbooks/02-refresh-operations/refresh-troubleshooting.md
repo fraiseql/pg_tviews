@@ -105,12 +105,12 @@ Then find why the write was not mapped:
    ```sql
    SELECT tviews.pg_tviews_show_mapping_query('tv_post', 'tb_user'::regclass);
    ```
-5. **Triggers disabled** on a base table (`ALTER TABLE ... DISABLE TRIGGER`, or
-   `session_replication_role = replica` during a load):
+5. **Marked invalid** (its reads fail with `55000`): triggers disabled on a table it
+   reads, a subscription writing one, a restored plan:
    ```sql
-   SELECT tgrelid::regclass AS base_table, tgname, tgenabled
-   FROM pg_trigger WHERE tgname LIKE 'trg_tview_%' AND tgenabled = 'D';
+   SELECT entity, invalid FROM tviews.registry WHERE invalid <> '{}';
    ```
+   Repair with what the error's hint names.
 
 **Fix the rows**: `SELECT tviews.pg_tviews_refresh('user');`, then the TVIEWs that
 embed it, or `SELECT tviews.pg_tviews_refresh_all();` ([Manual Refresh](manual-refresh.md)).

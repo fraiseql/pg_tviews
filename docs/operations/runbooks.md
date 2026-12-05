@@ -3,7 +3,37 @@
 Short procedures for common pg_tviews problems: symptoms, diagnosis, resolution.
 The detailed runbooks are in [runbooks/](runbooks/README.md).
 
-Examples use the entity `user` (`tb_user`, `v_user`, `tv_user`); substitute your own.
+Examples use the entity `user` (`tb_user`, its backing view `tviews.public__tv_user`,
+`tv_user`) and `post`; substitute your own. They run in order in a fresh database
+set up as:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (2, 'Hi');
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+```
 
 ## Runbook 1: TVIEW Not Updating
 
@@ -176,7 +206,7 @@ WHERE component = 'triggers';
 
 **Resolution**:
 
-```sql
+```sql fragment
 -- An orphaned trigger: drop it
 DROP TRIGGER trg_tview_row_on_app_tb_user ON app.tb_user;
 
@@ -194,7 +224,7 @@ their triggers are removed with them.
 
 ## Runbook 6: TVIEW Content Differs From Its View
 
-**Symptom**: a `tv_*` row differs from what `v_*` returns.
+**Symptom**: a `tv_*` row differs from what its backing view returns.
 
 **Diagnosis**:
 

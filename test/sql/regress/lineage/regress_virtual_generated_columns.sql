@@ -51,9 +51,11 @@ CREATE TABLE tb_tag (pk_tag int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random
 CREATE TABLE tb_note (pk_note int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), tag text);
 INSERT INTO tb_tag VALUES (1, default, 'A');
 INSERT INTO tb_note VALUES (1, default, 'a'), (2, default, 'b');
+-- (No unique index may cover a virtual column: the tags are read aggregated.)
 SELECT pg_tviews_create('tv_note', $$
-  SELECT n.pk_note, n.id, jsonb_build_object('tag', n.tag, 'tagged', t.pk_tag) AS data
-  FROM tb_note n LEFT JOIN tb_tag t ON t.norm = n.tag $$);
+  SELECT n.pk_note, n.id, jsonb_build_object('tag', n.tag, 'tagged',
+    (SELECT jsonb_agg(t.pk_tag ORDER BY t.pk_tag) FROM tb_tag t WHERE t.norm = n.tag)) AS data
+  FROM tb_note n $$);
 UPDATE tb_tag SET raw = 'B';
 SELECT assert_fresh('tv_note', 'pk_note', 'V3: a join key moving');
 INSERT INTO tb_tag VALUES (2, default, 'A');
@@ -65,9 +67,11 @@ SELECT assert_fresh('tv_note', 'pk_note', 'V3: a DELETE');
 CREATE TABLE tb_ref (pk_ref int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(),
   raw text, ord int GENERATED ALWAYS AS (raw::int), note text);
 INSERT INTO tb_ref VALUES (1, default, '1', default, 'n1');
+-- (No unique index may cover a virtual column: the rows are read aggregated.)
 SELECT pg_tviews_create('tv_order', $$
-  SELECT i.pk_item AS pk_order, i.id, jsonb_build_object('note', r.note) AS data
-  FROM tb_item i LEFT JOIN tb_ref r ON r.ord = i.pk_item $$);
+  SELECT i.pk_item AS pk_order, i.id, jsonb_build_object('notes',
+    (SELECT jsonb_agg(r.note ORDER BY r.pk_ref) FROM tb_ref r WHERE r.ord = i.pk_item)) AS data
+  FROM tb_item i $$);
 UPDATE tb_ref SET raw = '2';
 SELECT assert_fresh('tv_order', 'pk_order', 'a local key on a virtual column moving');
 UPDATE tb_ref SET note = 'n2';

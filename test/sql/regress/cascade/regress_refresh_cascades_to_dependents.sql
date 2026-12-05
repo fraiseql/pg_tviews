@@ -58,9 +58,9 @@ BEGIN
 END $$;
 
 -- ── a change no trigger saw, repaired with pg_tviews_refresh('user') ────────
-SET session_replication_role = replica;
+SET pg_tviews.test_skip_capture = on;
 UPDATE tb_user SET name = 'alice (renamed)', bio = 'a2' WHERE pk_user = 1;
-RESET session_replication_role;
+RESET pg_tviews.test_skip_capture;
 SELECT pg_tviews_refresh('user');
 SELECT assert_fresh('pg_tviews_refresh(user)');
 

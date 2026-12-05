@@ -1,7 +1,37 @@
 # pg_tviews Debugging Guide
 
 Systematic troubleshooting for common pg_tviews problems. Examples use the entities
-`user` and `post` (`tb_user`, `v_user`, `tv_user`, ...); substitute your own.
+`user` and `post` (`tb_user`, `tv_user`, ...); substitute your own. The examples run
+after this setup:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+INSERT INTO tb_post (fk_user, title) VALUES (1, 'Hello'), (2, 'Hi');
+
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+```
 
 ## How refresh works (what to debug)
 
@@ -62,9 +92,9 @@ SELECT cascade_kinds, uncascaded_tables, options->>'uncascaded_policy' FROM tvie
     ├─ base table in uncascaded_tables → change the view, or the policy
     └─ base table in cascade_kinds → continue
         ↓
-Did the write bypass the triggers (session_replication_role = replica, disabled triggers)?
-SELECT tgname, tgenabled FROM pg_trigger WHERE tgname LIKE 'trg_tview_%';
-    ├─ yes → SELECT tviews.pg_tviews_refresh('post');
+Is the TVIEW marked invalid (its reads fail with 55000)?
+SELECT entity, invalid FROM tviews.registry WHERE invalid <> '{}';
+    ├─ yes → the repair the error's hint names (pg_tviews_refresh / pg_tviews_reregister)
     └─ no  → continue
         ↓
 Rebuild and compare with the view
@@ -214,7 +244,7 @@ Repair with `SELECT tviews.pg_tviews_refresh('post');`. Do not `TRUNCATE` or wri
 
 ### PostgreSQL Log
 
-```sql
+```sql fragment
 ALTER SYSTEM SET log_line_prefix = '%t [%p]: user=%u,db=%d,app=%a ';
 ALTER SYSTEM SET log_min_duration_statement = 1000;  -- slow writes, refresh included
 SELECT pg_reload_conf();
@@ -246,7 +276,7 @@ SELECT tviews.pg_tviews_refresh_all();
 
 ### Drop and recreate a TVIEW
 
-```sql
+```sql fragment
 SELECT query FROM tviews.registry WHERE entity = 'post';   -- keep the definition
 SELECT tviews.pg_tviews_drop('tv_post', if_exists => true);
 SELECT tviews.pg_tviews_create_or_replace('tv_post', '<the saved query>');

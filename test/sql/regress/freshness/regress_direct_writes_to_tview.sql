@@ -66,18 +66,13 @@ REVOKE USAGE ON SCHEMA tviews FROM regress_d14_writer;
 DROP ROLE regress_d14_writer;
 SELECT assert_fresh('tv_user', 'pk_user', 'the refused writes of a granted role');
 
--- A session in replica role bypasses it, as it bypasses every ordinary trigger
--- (a logical-replication apply worker runs so); a refresh repairs the table.
+-- A session in replica role does not get past it: pg_tviews refuses a write it
+-- would not see (55000).
 SET session_replication_role = replica;
-UPDATE tv_user SET data = '{"name": "eve"}' WHERE pk_user = 1;
+SELECT refused($s$ UPDATE tv_user SET data = '{"name": "eve"}' WHERE pk_user = 1 $s$, '55000',
+               'an UPDATE of tv_user in replica role');
 RESET session_replication_role;
-DO $$ BEGIN
-    IF fresh_diff('tv_user', 'pk_user') IS NULL THEN
-        RAISE EXCEPTION 'FAIL: the replica-role write did not reach tv_user';
-    END IF;
-END $$;
-SELECT tviews.pg_tviews_refresh('tv_user');
-SELECT assert_fresh('tv_user', 'pk_user', 'a refresh after a replica-role write');
+SELECT assert_fresh('tv_user', 'pk_user', 'a refused replica-role write');
 
 -- The health check reports a guard disabled or gone; re-registering restores it.
 CREATE FUNCTION triggers_health() RETURNS text LANGUAGE sql AS $$
@@ -95,7 +90,13 @@ DO $$ BEGIN
     END IF;
 END $$;
 ALTER TABLE tv_user ENABLE TRIGGER trg_tview_guard;
+-- Disabling it marked tv_user invalid; a refresh repairs it.
+SELECT tviews.pg_tviews_refresh('tv_user');
+-- pg_tviews refuses to drop its guard (0A000); a test build lets it through.
+SELECT refused($s$ DROP TRIGGER trg_tview_guard ON tv_post $s$, '0A000', 'a DROP of the guard');
+SET pg_tviews.test_allow_trigger_ddl = on;
 DROP TRIGGER trg_tview_guard ON tv_post;
+RESET pg_tviews.test_allow_trigger_ddl;
 DO $$ BEGIN
     IF triggers_health() NOT LIKE 'ERROR:%missing trigger%pg_tview_guard_trigger on public.tv_post (post)%' THEN
         RAISE EXCEPTION 'FAIL: a dropped guard: %', triggers_health();

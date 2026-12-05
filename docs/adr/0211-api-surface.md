@@ -91,7 +91,7 @@ above. pg_tviews has no users yet besides its own ecosystem, so there is no depr
 
 ### 4. Read contract v2
 
-`contract_version()` returns `2`. `tviews.registry`:
+`contract_version()` returned `2` (version 3 since 0.1.0-beta.35, [below](#2026-11-the-rule-applied)). `tviews.registry`:
 
 | Column | Type | |
 |---|---|---|

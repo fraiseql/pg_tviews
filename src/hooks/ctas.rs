@@ -137,7 +137,8 @@ pub(super) unsafe fn inspect_create_table_as(
         }
         if !into.tableSpaceName.is_null() {
             return refuse(&format!(
-                "TABLESPACE is not supported for TVIEW {table_name}"
+                "TABLESPACE is not supported for TVIEW {table_name}: declare its placement \
+                 with option \"tablespace\" of tviews.pg_tviews_create()"
             ));
         }
         if !into.accessMethod.is_null() {

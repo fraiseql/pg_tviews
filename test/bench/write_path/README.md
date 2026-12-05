@@ -57,7 +57,9 @@ compares builds: one cluster per build, the writes interleaved build by build (t
 order alternating each round), each run started only when the 1-minute load average is
 below `LOAD_MAX` (4) and kept only if it ended below `LOAD_DISCARD` (8) plus half its
 clients (its own load). It prints every
-run as CSV, then each build's median tps per write and client count.
+run as CSV, then each build's median tps per write and client count. A name that is not
+in `writes/` is read from `reads/`: point reads of `tv_post` (`post_point`) and
+`tv_product` (`product_point`), for what a build adds to every read of a TVIEW.
 
 Every run starts on a fresh copy of the seeded template database (`CREATE DATABASE …
 STRATEGY FILE_COPY`), so no run measures a table an earlier one bloated.

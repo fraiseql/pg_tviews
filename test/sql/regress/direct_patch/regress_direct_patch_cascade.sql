@@ -175,10 +175,10 @@ DO $$
 DECLARE rc0 bigint; fb0 bigint;
 BEGIN
   -- Child row missing: pg_tviews refuses a direct write (D14), which a
-  -- session in replica role bypasses, as every ordinary trigger.
-  PERFORM set_config('session_replication_role', 'replica', true);
+  -- test build's pg_tviews.test_skip_capture lets through.
+  PERFORM set_config('pg_tviews.test_skip_capture', 'on', true);
   DELETE FROM tv_user WHERE pk_user = 1;
-  PERFORM set_config('session_replication_role', 'origin', true);
+  PERFORM set_config('pg_tviews.test_skip_capture', 'off', true);
   rc0 := _rc(); fb0 := (pg_tviews_show_queue()->>'direct_patch_fallbacks')::bigint;
   UPDATE tb_user SET name = 'Eve' WHERE pk_user = 1;
 
