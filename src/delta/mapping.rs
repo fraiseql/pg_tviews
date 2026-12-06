@@ -135,7 +135,7 @@ fn route(
         && mapped
         && !virtual_read
         // SAFETY: an AFTER statement trigger's TriggerData.
-        && unsafe { reads_unchanged(trigger.trigger_data(), &mapping.attnums) }
+        && unsafe { reads_unchanged(trigger.trigger_data(), table_oid, &mapping.attnums) }
     {
         crate::stats::count_refusal(meta, mapping.relid);
     }
@@ -151,6 +151,7 @@ fn route(
                 && unsafe {
                     reads_unchanged(
                         trigger.trigger_data(),
+                        table_oid,
                         crate::mutant::drop_last("S11", columns),
                     )
                 } =>
@@ -170,7 +171,7 @@ fn route(
         crate::concurrency::note_write(Some(mapping), event, |links| {
             (virtual_read && links.iter().any(|&attnum| is_virtual(table_oid, attnum)))
                 // SAFETY: an AFTER statement trigger's TriggerData.
-                || (!reads_same && !unsafe { reads_unchanged(trigger.trigger_data(), links) })
+                || (!reads_same && !unsafe { reads_unchanged(trigger.trigger_data(), table_oid, links) })
         });
     } else {
         crate::concurrency::note_link_change();
@@ -286,8 +287,7 @@ pub(super) fn map_statement<'a>(
             })
             .map_err(|e| (entity, e))?;
         let Some(mapping) = meta.key_mapping(table_oid, None) else {
-            refresh_all(entity, "its mapping of a written table is unknown");
-            continue;
+            return Err((entity, unmapped(entity)));
         };
         let route = route(trigger, &meta, mapping, table_oid, event).map_err(|e| (entity, e))?;
         routed.push((entity, meta, route));
@@ -312,8 +312,7 @@ fn apply(
     event: Event,
 ) -> TViewResult<()> {
     let Some(mapping) = meta.key_mapping(table_oid, None) else {
-        refresh_all(entity, "its mapping of a written table is unknown");
-        return Ok(());
+        return Err(unmapped(entity));
     };
     match route {
         Route::Nothing => {}
@@ -343,8 +342,7 @@ fn apply(
                 return Ok(());
             }
             let Some(keys_sql) = rendered(entity, mapping)? else {
-                refresh_all(entity, "a relation its mapping reads is gone");
-                return Ok(());
+                return Err(stale_mapping(entity));
             };
             // After the writer's locks, in a new snapshot: a row a concurrent
             // transaction linked to these values is found. Rows the first
@@ -761,16 +759,27 @@ fn via_lock(entity: &str, template: &str) -> TViewResult<Option<(LockTarget, Loc
     Ok(Some((target, value)))
 }
 
-/// Refresh `entity` in full because its mapping cannot run, and say once why.
-pub(super) fn refresh_all(entity: &str, why: &str) {
-    crate::utils::log_once(
-        &format!("unmapped:{entity}"),
-        &format!(
-            "tv_{entity} is refreshed in full on writes because {why}; \
-             SELECT tviews.pg_tviews_reregister('{entity}') re-derives it"
+/// The error of a write to a table whose triggers serve `entity`, whose plan
+/// does not map the table: the triggers' readers come from the same plans
+/// ([`crate::catalog::readers::TableReaders::from_plans`]), so the catalog
+/// contradicts itself, and mapping nothing would leave rows stale.
+pub(super) fn unmapped(entity: &str) -> TViewError {
+    TViewError::CatalogError {
+        operation: format!("Map a written row to tv_{entity} keys"),
+        pg_error: "its plan does not map the table its triggers serve it for".to_string(),
+    }
+}
+
+/// The error of a write `entity`'s stored mapping cannot follow: a relation the
+/// mapping reads is gone, which a current plan never names (each is one the
+/// backing view depends on).
+pub(super) fn stale_mapping(entity: &str) -> TViewError {
+    TViewError::WrongState {
+        reason: format!(
+            "the stored plan of tv_{entity} maps writes through a relation that no longer \
+             exists; SELECT tviews.pg_tviews_reregister('{entity}') re-derives it"
         ),
-    );
-    crate::concurrency::enqueue_refresh_all(entity);
+    }
 }
 
 /// The mapping query of `mapping`, with the current names of what it reads

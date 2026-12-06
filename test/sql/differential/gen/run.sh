@@ -26,8 +26,8 @@
 # GEN_COVERAGE names a file the REACHED lines of every case are appended to: the
 # dialect.toml productions each created or refused definition exercised, which
 # coverage.py checks.
-# GEN_SELFTEST=1 writes with session_replication_role = replica, so no pg_tviews
-# trigger fires: every case must then fail, which proves the oracle sees a refresh
+# GEN_SELFTEST=1 writes with pg_tviews.test_skip_capture (a test build's), so no
+# pg_tviews trigger acts: every case must then fail, which proves the oracle sees a refresh
 # that does not happen. GEN_SELFTEST=2 lets the oracle read in the session's
 # settings (another TimeZone) instead of the owner frame's: some case must then
 # diverge, which proves the oracle reads in the frame. GEN_SELFTEST=3 runs every
@@ -94,8 +94,8 @@ for seed in $seeds; do
   while read -r file n; do
     for wrong in "${wrongs[@]}"; do
     for mode in $MODES; do
-      PGOPTIONS="$(mode_options "$mode")"
-      [[ "$selftest" == 1 ]] && PGOPTIONS+=" -c session_replication_role=replica"
+      PGOPTIONS="$(mode_options "$mode") -c pg_tviews.test_plan_reads_both=on"
+      [[ "$selftest" == 1 ]] && PGOPTIONS+=" -c pg_tviews.test_skip_capture=on"
       # Settings of the caller's (the mutants runner names its mutant here).
       PGOPTIONS+="${GEN_PGOPTIONS:+ $GEN_PGOPTIONS}"
       # A zone the owner frame overrides, so an oracle reading outside it diverges

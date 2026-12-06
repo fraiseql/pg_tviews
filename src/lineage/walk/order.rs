@@ -152,6 +152,7 @@ unsafe fn rte(query: *mut pg_sys::Query, rti: usize) -> Option<*mut pg_sys::Rang
     // SAFETY: the range table of a valid Query.
     unsafe {
         elements::<pg_sys::RangeTblEntry>((*query).rtable)
+            // walk: n/a(a Var, level or entry out of range: never built)
             .get(rti.checked_sub(1)?)
             .copied()
     }
@@ -228,6 +229,7 @@ unsafe fn conjuncts(node: *mut pg_sys::Node) -> Vec<*mut pg_sys::Node> {
     // SAFETY: checked by tag before each cast.
     unsafe {
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => Vec::new(),
             Some(pg_sys::NodeTag::T_List) => elements::<pg_sys::Node>(node.cast())
                 .into_iter()
@@ -301,9 +303,10 @@ unsafe fn add_quals(
             }
             let op = c.cast::<pg_sys::OpExpr>();
             let args = elements::<pg_sys::Node>((*op).args);
-            // An equality of a btree operator family: a unique index's equality,
-            // so a value equal to a key's names one row.
-            if args.len() == 2 && pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(args[0])) {
+            // The equality of the type's default operator family: a unique key
+            // on default operator classes ([`unique_keys`]) means the same
+            // equality, so a value equal to a key's names one row.
+            if args.len() == 2 && super::is_equality((*op).opno) {
                 facts.equalities.push((args[0], args[1], allowed.cloned()));
             }
         }
@@ -347,6 +350,7 @@ unsafe fn visit_join(
                         };
                         let side: HashSet<usize> = leaves(nullable).into_iter().collect();
                         let narrowed: HashSet<usize> = match allowed {
+                            // walk: n/a(no narrowing yet: every relation of the side)
                             None => side,
                             Some(a) => side.intersection(a).copied().collect(),
                         };
@@ -398,6 +402,7 @@ impl Level<'_> {
                 if (*var).varlevelsup != 0 {
                     return None;
                 }
+                // walk: n/a(a Var, level or entry out of range: never built)
                 let entry = rte(self.query, index((*var).varno))?;
                 let attno = (*var).varattno;
                 let list = match (*entry).rtekind {
@@ -409,6 +414,7 @@ impl Level<'_> {
                 if attno <= 0 {
                     return None;
                 }
+                // walk: n/a(a Var, level or entry out of range: never built)
                 node = strip(*elements::<pg_sys::Node>(list).get(index(attno) - 1)?);
             }
             None
@@ -472,6 +478,7 @@ impl Level<'_> {
             unsafe {
                 let ctx = &*ctx.cast::<Ctx<'_, '_>>();
                 match tag(node) {
+                    // walk: n/a(a null node: nothing to visit)
                     None => false,
                     // A scalar subquery is one value when every column of this level
                     // it reads is known (its own sites are checked where it is visited).
@@ -555,6 +562,128 @@ pub fn determines_rows(view_oid: Oid, output: &str) -> TViewResult<bool> {
     }
 }
 
+/// A table of a view's top level that its key output does not determine, joined
+/// to another relation by equalities of its columns ([`repeating_relation`]).
+pub struct Repeating {
+    /// The table.
+    pub relid: Oid,
+    /// Its name, alias and the columns it is joined by: `public.tb_u u (u.email)`.
+    pub label: String,
+}
+
+/// The first table of view `view_oid`'s top level that its output `output`
+/// does not determine (see [`determines_rows`]) and that the level joins to
+/// another of its relations by equalities of its columns. `None` when the top
+/// level is not a plain join (a set operation, groups, an aggregate, `LIMIT 1`),
+/// when the relation the key comes from is itself undetermined (a computed key:
+/// nothing can be told of the others), or when every undetermined relation is
+/// a view, subquery, CTE or function, or is linked by no column (a cross join,
+/// a comparison with a constant).
+///
+/// # Errors
+/// The error opening the view.
+pub fn repeating_relation(view_oid: Oid, output: &str) -> TViewResult<Option<Repeating>> {
+    let mut checker = Checker {
+        keys: HashMap::new(),
+        views: Vec::new(),
+        view_name: None,
+        refused: None,
+    };
+    // SAFETY: `view_query` returns a copy in the current memory context; the
+    // analysis only reads it.
+    unsafe {
+        let query = view_query(view_oid)?;
+        if !(*query).setOperations.is_null()
+            || !(*query).groupClause.is_null()
+            || !(*query).distinctClause.is_null()
+            || !(*query).groupingSets.is_null()
+            || (*query).hasAggs
+            || limit_one(query)
+        {
+            return Ok(None);
+        }
+        let stack = Vec::new();
+        let level = Level {
+            query,
+            stack: &stack,
+            facts: facts(query),
+        };
+        let known: HashSet<Col> = elements::<pg_sys::TargetEntry>((*query).targetList)
+            .into_iter()
+            .filter(|&te| !(*te).resjunk && cstr((*te).resname) == output)
+            // walk: U an output that is no column: nothing known of it
+            .filter_map(|te| level.column((*te).expr.cast()))
+            .collect();
+        let Some(&(keyed, _)) = known.iter().next() else {
+            // walk: U a computed key: nothing is told of the other relations
+            return Ok(None);
+        };
+        let (_, det) = checker.closure(&level, known, HashSet::new());
+        if !det.contains(&keyed) {
+            return Ok(None);
+        }
+        for r in leaves((*query).jointree.cast()) {
+            if det.contains(&r) {
+                continue;
+            }
+            let Some(entry) = rte(query, r) else {
+                // walk: n/a(a join tree leaf always has its range table entry)
+                continue;
+            };
+            if (*entry).rtekind != pg_sys::RTEKind::RTE_RELATION {
+                continue;
+            }
+            let relid = (*entry).relid;
+            let kind = pg_sys::get_rel_relkind(relid).cast_unsigned();
+            if kind != pg_sys::RELKIND_RELATION && kind != pg_sys::RELKIND_PARTITIONED_TABLE {
+                continue;
+            }
+            let alias = cstr((*(*entry).eref).aliasname);
+            let colnames = elements::<pg_sys::Node>((*(*entry).eref).colnames);
+            let mut by: Vec<String> = Vec::new();
+            for (a, b, _) in &level.facts.equalities {
+                for (mine, other) in [(*a, *b), (*b, *a)] {
+                    if let Some((rti, attno)) = level.column(mine)
+                        && rti == r
+                        && level.column(other).is_some_and(|(o, _)| o != r)
+                        && let Some(&c) = index(attno).checked_sub(1).and_then(|i| colnames.get(i))
+                    {
+                        let name = format!("{alias}.{}", cstr((*c.cast::<pg_sys::String>()).sval));
+                        if !by.contains(&name) {
+                            by.push(name);
+                        }
+                    }
+                }
+            }
+            if by.is_empty() {
+                continue;
+            }
+            return Ok(Some(Repeating {
+                relid,
+                label: format!("{} {alias} ({})", relation_name(relid), by.join(", ")),
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// The attribute number of `relid`'s tier column when it is a tiered TVIEW's
+/// table: a partitioned table with a column named [`crate::utils::TIER_COLUMN`].
+///
+/// SAFETY: `relid` names a relation the caller has locked.
+unsafe fn tier_attnum(relid: Oid) -> Option<i16> {
+    // SAFETY: the caller's contract; the name is a valid C string.
+    unsafe {
+        if pg_sys::get_rel_relkind(relid) != pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed() {
+            return None;
+        }
+        // walk: n/a(a constant name holds no NUL)
+        let name = std::ffi::CString::new(crate::utils::TIER_COLUMN).ok()?;
+        let attnum = pg_sys::get_attnum(relid, name.as_ptr());
+        (attnum > 0).then_some(attnum)
+    }
+}
+
 impl Checker {
     /// The unique keys of table `relid`.
     fn keys(&mut self, relid: Oid) -> &Vec<UniqueKey> {
@@ -587,13 +716,15 @@ impl Checker {
                     let usable = (*form).indisunique
                         && (*form).indisvalid
                         && (*form).indimmediate
-                        && pg_sys::RelationGetIndexExpressions(irel).is_null();
+                        && pg_sys::RelationGetIndexExpressions(irel).is_null()
+                        && default_equality(irel, &desc);
                     if usable {
                         // walk: n/a(a key count is never negative)
                         let n = usize::try_from((*form).indnkeyatts).unwrap_or(0);
                         let columns: Vec<i16> = (*form).indkey.values.as_slice(n).to_vec();
                         let mut tests: *mut pg_sys::List = std::ptr::null_mut();
                         if !(*form).indnullsnotdistinct {
+                            // walk: n/a(a NOT NULL column needs no test)
                             for test in columns.iter().filter_map(|&a| not_null(a)) {
                                 tests = pg_sys::lappend(tests, test.cast());
                             }
@@ -608,6 +739,26 @@ impl Checker {
                     pg_sys::index_close(irel, pg_sys::NoLock.cast_signed());
                 }
                 pg_sys::relation_close(rel, pg_sys::NoLock.cast_signed());
+            }
+            // A tiered TVIEW's table (ADR 0318) is keyed on its identity and its
+            // tier, and pg_tviews keeps one row per identity: the identity alone
+            // is a key too.
+            // SAFETY: as above, the relation's descriptor read by name.
+            if let Some(tier) = unsafe { tier_attnum(relid) } {
+                let identity: Vec<UniqueKey> = out
+                    .iter()
+                    .filter(|k| k.primary && k.columns.contains(&tier))
+                    .map(|k| UniqueKey {
+                        columns: k.columns.iter().copied().filter(|&a| a != tier).collect(),
+                        predicate: k.predicate,
+                        not_null: k.not_null,
+                        primary: true,
+                    })
+                    .collect();
+                for key in &mut out {
+                    key.primary = false;
+                }
+                out.extend(identity);
             }
             // The primary key first: the one a hint names.
             out.sort_by_key(|k| !k.primary);
@@ -1033,6 +1184,7 @@ impl Checker {
         // SAFETY: nodes of a valid Query.
         unsafe {
             let columns = |exprs: &[*mut pg_sys::Node]| -> HashSet<Col> {
+                // walk: U an expression is no column: nothing known of it
                 exprs.iter().filter_map(|&e| level.column(e)).collect()
             };
             let mut with_sort = columns(given);
@@ -1045,6 +1197,7 @@ impl Checker {
                 let last: Vec<String> = match target {
                     // Each relation still undetermined once the ones named before it
                     // are: the keys to append, and no more.
+                    // walk: n/a(no target named: every relation still undetermined)
                     None => {
                         let relations = leaves((*level.query).jointree.cast());
                         let (mut det, mut named, mut forced) = (det, Vec::new(), HashSet::new());
@@ -1112,6 +1265,7 @@ impl Checker {
                             let column = index(a)
                                 .checked_sub(1)
                                 .and_then(|i| columns.get(i))
+                                // walk: n/a(a refusal message)
                                 .map_or_else(String::new, |&c| {
                                     cstr((*c.cast::<pg_sys::String>()).sval)
                                 });
@@ -1122,6 +1276,7 @@ impl Checker {
                 });
             match key {
                 Some(key) => format!("{name} {alias} (append {key})"),
+                // walk: n/a(a refusal message)
                 None => format!("{name} {alias} (it has no unique key on NOT NULL columns)"),
             }
         }
@@ -1199,15 +1354,15 @@ impl Checker {
                 }
             }
             for win in windows {
-                let Some(name) = sensitive_window(win) else {
-                    // walk: n/a(an order-insensitive window function is not a site)
-                    continue;
-                };
                 let Some(clause) = elements::<pg_sys::WindowClause>((*query).windowClause)
                     .into_iter()
                     .find(|&w| (*w).winref == (*win).winref)
                 else {
                     // walk: n/a(a window function names a clause of its own level)
+                    continue;
+                };
+                let Some(name) = sensitive_window(win).or_else(|| rows_frame(win, clause)) else {
+                    // walk: n/a(an order-insensitive window function is not a site)
                     continue;
                 };
                 let partition = clause_exprs(query, (*clause).partitionClause);
@@ -1289,6 +1444,7 @@ impl Checker {
     ) -> Option<String> {
         // SAFETY: nodes of a valid Aggref.
         unsafe {
+            // walk: n/a(an aggregate its row order does not change)
             let name = sensitive_aggregate((*agg).aggfnoid, &agg_arg_types(agg))?;
             if (*agg).agglevelsup != 0 {
                 // An aggregate over the rows of an outer level, written in a
@@ -1407,6 +1563,7 @@ impl Checker {
     fn place(&self) -> String {
         self.view_name
             .as_ref()
+            // walk: n/a(a refusal message)
             .map_or_else(|| "the definition".to_string(), |v| format!("view {v}"))
     }
 }
@@ -1590,11 +1747,13 @@ unsafe fn find_cte(
         let up = index((*entry).ctelevelsup);
         let mut levels: Stack = level.stack.clone();
         levels.push(level.query);
+        // walk: n/a(a Var, level or entry out of range: never built)
         let at = levels.len().checked_sub(up + 1)?;
         let owner = levels[at];
         let name = cstr((*entry).ctename);
         let cte = elements::<pg_sys::CommonTableExpr>((*owner).cteList)
             .into_iter()
+            // walk: n/a(a Var, level or entry out of range: never built)
             .find(|&c| cstr((*c).ctename) == name)?;
         levels.truncate(at + 1);
         Some((cte, levels))
@@ -1681,6 +1840,7 @@ unsafe fn level_functions(
         unsafe {
             let found = &mut *ctx.cast::<Found>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Aggref) => {
                     found.aggregates.push(node.cast());
@@ -1717,7 +1877,7 @@ unsafe fn level_functions(
 /// `ARRAY(SELECT …)`.
 ///
 /// SAFETY: `query` is a valid Query.
-unsafe fn sublinks(query: *mut pg_sys::Query) -> Vec<(*mut pg_sys::Query, bool)> {
+pub(super) unsafe fn sublinks(query: *mut pg_sys::Query) -> Vec<(*mut pg_sys::Query, bool)> {
     #[pg_guard]
     unsafe extern "C-unwind" fn walker(
         node: *mut pg_sys::Node,
@@ -1727,6 +1887,7 @@ unsafe fn sublinks(query: *mut pg_sys::Query) -> Vec<(*mut pg_sys::Query, bool)>
         unsafe {
             let out = &mut *ctx.cast::<Vec<(*mut pg_sys::Query, bool)>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_SubLink) => {
                     let link = node.cast::<pg_sys::SubLink>();
@@ -1774,6 +1935,36 @@ unsafe fn agg_arg_types(agg: *mut pg_sys::Aggref) -> Vec<Oid> {
     }
 }
 
+/// Whether every key column of the index `irel` uses its type's default btree
+/// operator family: then the index's equality is the one [`super::is_equality`]
+/// accepts, and a value equal to a key's names one row. Another family (a
+/// case-insensitive one, say) is unique by another equality.
+///
+/// SAFETY: `irel` is an open index of the relation `desc` describes.
+unsafe fn default_equality(irel: pg_sys::Relation, desc: &pgrx::PgTupleDesc<'_>) -> bool {
+    // SAFETY: fields of an open index; catalog lookups by OID.
+    unsafe {
+        let form = (*irel).rd_index;
+        // walk: n/a(a key count is never negative)
+        let n = usize::try_from((*form).indnkeyatts).unwrap_or(0);
+        let families = std::slice::from_raw_parts((*irel).rd_opfamily, n);
+        (*form)
+            .indkey
+            .values
+            .as_slice(n)
+            .iter()
+            .zip(families)
+            .all(|(&attno, &family)| {
+                let Some(a) = index(attno).checked_sub(1).and_then(|i| desc.get(i)) else {
+                    // walk: n/a(an expression column: indexes with expressions are not keys)
+                    return false;
+                };
+                let opclass = pg_sys::GetDefaultOpClass(a.atttypid, pg_sys::BTREE_AM_OID);
+                opclass != Oid::INVALID && pg_sys::get_opclass_family(opclass) == family
+            })
+    }
+}
+
 /// The name of an aggregate whose result depends on the order of its rows, `None`
 /// for one that does not.
 fn sensitive_aggregate(funcid: Oid, arg_types: &[Oid]) -> Option<String> {
@@ -1789,9 +1980,24 @@ fn sensitive_aggregate(funcid: Oid, arg_types: &[Oid]) -> Option<String> {
     if schema != "pg_catalog" {
         return Some(format!("{schema}.{name}"));
     }
+    // Floating-point statistics accumulate in row order: their last digits differ
+    // with it, as a float sum's do.
+    let float_statistic = matches!(
+        name.as_str(),
+        "stddev"
+            | "stddev_pop"
+            | "stddev_samp"
+            | "variance"
+            | "var_pop"
+            | "var_samp"
+            | "covar_pop"
+            | "covar_samp"
+            | "corr"
+    ) || name.starts_with("regr_");
     let sensitive = matches!(
         name.as_str(),
-        "array_agg"
+        "any_value"
+            | "array_agg"
             | "jsonb_agg"
             | "json_agg"
             | "jsonb_agg_strict"
@@ -1806,15 +2012,15 @@ fn sensitive_aggregate(funcid: Oid, arg_types: &[Oid]) -> Option<String> {
             | "json_object_agg_unique"
             | "jsonb_object_agg_unique_strict"
             | "json_object_agg_unique_strict"
-    ) || (matches!(name.as_str(), "sum" | "avg")
+    ) || ((float_statistic || matches!(name.as_str(), "sum" | "avg"))
         // SAFETY: a catalog lookup by OID.
-        && arg_types.first().is_some_and(|&t| {
+        && arg_types.iter().any(|&t| {
             // SAFETY: a catalog lookup by OID.
             let base = unsafe { pg_sys::getBaseType(t) };
             base == pg_sys::FLOAT4OID || base == pg_sys::FLOAT8OID
         }));
     sensitive.then(|| {
-        if matches!(name.as_str(), "sum" | "avg") {
+        if float_statistic || matches!(name.as_str(), "sum" | "avg") {
             format!("{name} of a float")
         } else {
             name
@@ -1848,6 +2054,30 @@ unsafe fn sensitive_window(win: *mut pg_sys::WindowFunc) -> Option<String> {
             "row_number" | "ntile" | "first_value" | "last_value" | "nth_value" | "lag" | "lead"
         )
         .then_some(name)
+    }
+}
+
+/// A window aggregate over a `ROWS` frame not unbounded at both ends: which rows
+/// fall in a row's frame depends on the order of its peers (`RANGE` and `GROUPS`
+/// frames take peers whole). Named as the site, `None` for another frame.
+///
+/// SAFETY: `win` and `clause` are valid nodes.
+unsafe fn rows_frame(
+    win: *mut pg_sys::WindowFunc,
+    clause: *mut pg_sys::WindowClause,
+) -> Option<String> {
+    // SAFETY: valid nodes; a catalog lookup by OID.
+    unsafe {
+        // walk: n/a(frame options are a non-negative bit set)
+        let options = u32::try_from((*clause).frameOptions).unwrap_or(0);
+        let whole = pg_sys::FRAMEOPTION_START_UNBOUNDED_PRECEDING
+            | pg_sys::FRAMEOPTION_END_UNBOUNDED_FOLLOWING;
+        (options & pg_sys::FRAMEOPTION_ROWS != 0 && options & whole != whole).then(|| {
+            format!(
+                "{} over a ROWS frame",
+                cstr(pg_sys::get_func_name((*win).winfnoid))
+            )
+        })
     }
 }
 

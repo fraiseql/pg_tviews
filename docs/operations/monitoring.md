@@ -14,6 +14,24 @@ covers:
    TVIEW sizes, HOT ratio, dead tuples, fan-out
 4. **Availability**: UNLOGGED TVIEWs emptied by a crash or a failover
 
+The examples on this page run in order in a fresh database, on one TVIEW:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+INSERT INTO tb_user (name) VALUES ('Alice'), ('Bob');
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data
+    FROM tb_user
+$$);
+```
+
 ## Health Checks
 
 ```sql
@@ -27,11 +45,13 @@ WHERE severity <> 'info';
 ```
 
 `severity` is `info`, `warning` or `error`. The components are `extension`, `catalog`,
-`metadata`, `plans`, `columns`, `seq_scans`, `contents`, `function_paths`, `owner_reads`,
-`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tv_triggers`, `change_feed`, `time_handoff`,
-`reregister`, `triggers` and `tviews`. `contents` warns about TVIEWs that are empty while their
-definition yields rows, and lists the TVIEWs it could not check: it is `OK` only when it
-checked every TVIEW. `function_paths` is an error naming each function a refresh runs
+`metadata`, `plans`, `columns`, `seq_scans`, `freshness`, `function_paths`, `owner_reads`,
+`tv_policies`, `frame_settings`, `full_refresh_routes`, `tv_writers`, `tier_grants`,
+`tier_partitions`, `tier_placement`, `tier_identity`, `tv_triggers`, `change_feed`, `time_handoff`,
+`reregister`, `invalid`, `triggers` and `tviews`. `freshness` is an error naming each TVIEW
+whose stored rows differ from what its definition yields (every row of a small TVIEW, a sample
+of keys of a large one; `pg_tviews_verify(tview)` compares every row), and lists the TVIEWs it
+did not compare, with the reason. `function_paths` is an error naming each function a refresh runs
 whose `search_path` does not end in `pg_temp`, with the fixed setting. `owner_reads` is
 an error naming each TVIEW whose owner, or the owner of a view it reads through, may no
 longer read what it reads, with the role and the privilege. `frame_settings` lists the
@@ -42,7 +62,14 @@ which no refresh sees ([owner frame](../reference/owner-frame.md#custom-settings
 under the `full_refresh` policy) with the relations that refresh locks as a whole. A writer
 other than the owner needs `INSERT` or `UPDATE` on each, or its write is refused (`42501`).
 `tv_writers` warns about each role other than its owner granted `INSERT`, `UPDATE`,
-`DELETE` or `TRUNCATE` on a TVIEW table: pg_tviews is its only writer. `tv_triggers` warns
+`DELETE` or `TRUNCATE` on a TVIEW table: pg_tviews is its only writer. `tier_grants` warns
+about each role other than its owner holding a privilege on a tiered TVIEW's `__hot` or
+`__cold` partition, which reads past the TVIEW's grants and row security. `tier_partitions`
+is an error naming a tiered TVIEW missing a tier partition (dropped or detached);
+`tier_placement` warns about a tier partition or index off its declared tablespace; and
+`tier_identity` is an error naming a tiered TVIEW with an identity in both tiers (checked from
+the hot tier, probing the cold one's primary key, so its cost follows the hot tier).
+`tv_triggers` warns
 about each user trigger or rule on a TVIEW table: it changes what pg_tviews writes there, so
 the rows may differ from their definitions. `change_feed` warns, when
 `pg_tviews.publish_changes` is `rows`, about each login role that may connect but not
@@ -80,13 +107,14 @@ Rows where a TVIEW differs from its view (expect none):
 
 ```sql
 SELECT count(*) AS differing_rows FROM (
-  (SELECT pk_user, data FROM public.v_user EXCEPT SELECT pk_user, data FROM public.tv_user)
+  (SELECT pk_user, data FROM tviews.public__tv_user EXCEPT SELECT pk_user, data FROM public.tv_user)
   UNION ALL
-  (SELECT pk_user, data FROM public.tv_user EXCEPT SELECT pk_user, data FROM public.v_user)
+  (SELECT pk_user, data FROM public.tv_user EXCEPT SELECT pk_user, data FROM tviews.public__tv_user)
 ) d;
 ```
 
-This reads the whole view: run it periodically, off-peak, on large TVIEWs. Also watch
+`tviews.public__tv_user` is the TVIEW's backing view (`tviews.registry.view`); only the
+TVIEW's owner may read it. This reads the whole view: run it periodically, off-peak, on large TVIEWs. Also watch
 which base tables cannot reach a TVIEW by key:
 
 ```sql
@@ -272,7 +300,7 @@ FROM tviews.pg_tviews_show_replication();
 
 ## Logging
 
-```sql
+```sql fragment
 ALTER SYSTEM SET log_line_prefix = '%t [%p]: user=%u,db=%d,app=%a ';
 ALTER SYSTEM SET log_min_duration_statement = 1000;  -- slow writes, refresh included
 SELECT pg_reload_conf();
@@ -287,7 +315,7 @@ With `pg_tviews.audit_enabled = on` (a superuser's setting), pg_tviews records
 TVIEW operations such as `CREATE` and `REFRESH` in `tviews.pg_tview_audit_log`.
 It grows without bound: nothing prunes it, and the extension's owner deletes old rows.
 Entries are written in the transaction of the operation, so a rollback takes them
-with it; the table is not part of `pg_dump` output.
+with it; `pg_dump` dumps its rows with the extension's configuration.
 
 ```sql
 SELECT performed_at, operation, entity, performed_by, rows_affected, details

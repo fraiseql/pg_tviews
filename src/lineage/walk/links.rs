@@ -259,6 +259,7 @@ unsafe fn aggregate_filters(node: *mut pg_sys::Node, out: &mut Vec<*mut pg_sys::
         unsafe {
             let out = &mut *ctx.cast::<Vec<*mut pg_sys::Node>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Aggref) => {
                     out.push((*node.cast::<pg_sys::Aggref>()).aggfilter.cast());

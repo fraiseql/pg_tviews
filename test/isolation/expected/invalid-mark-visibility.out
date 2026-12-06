@@ -1,0 +1,36 @@
+Parsed test spec with 2 sessions
+
+starting permutation: a_read b_disable a_read
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_x created
+(1 row)
+
+step a_read: SELECT count(*) FROM tv_x;
+count
+-----
+    1
+(1 row)
+
+step b_disable: ALTER TABLE tb_x DISABLE TRIGGER USER;
+step a_read: SELECT count(*) FROM tv_x;
+ERROR:  tv_x is invalid: triggers_disabled (public.tb_x); its rows are not served until it is repaired
+
+starting permutation: a_rr b_disable a_read a_rollback a_read
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_x created
+(1 row)
+
+step a_rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM tv_x;
+count
+-----
+    1
+(1 row)
+
+step b_disable: ALTER TABLE tb_x DISABLE TRIGGER USER;
+step a_read: SELECT count(*) FROM tv_x;
+ERROR:  tv_x is invalid: triggers_disabled (public.tb_x); its rows are not served until it is repaired
+step a_rollback: ROLLBACK;
+step a_read: SELECT count(*) FROM tv_x;
+ERROR:  tv_x is invalid: triggers_disabled (public.tb_x); its rows are not served until it is repaired

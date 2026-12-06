@@ -120,6 +120,14 @@ pub enum TViewError {
     /// The session or transaction is not in a state that allows this.
     WrongState { reason: String },
 
+    /// A read of a TVIEW whose rows `pg_tviews` can no longer vouch for
+    /// ([`crate::invalid`]): why, and what repairs it.
+    TviewInvalid {
+        tview: String,
+        reasons: String,
+        repair: String,
+    },
+
     /// A TVIEW's backing view returns several rows for one key (ADR 0216).
     DuplicateKey {
         tview: String,
@@ -165,7 +173,9 @@ impl TViewError {
             Self::InvalidSelectStatement { .. } => PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,
             Self::RequiredColumnMissing { .. } => PgSqlErrorCode::ERRCODE_UNDEFINED_COLUMN,
             Self::RefreshLimit { .. } => PgSqlErrorCode::ERRCODE_PROGRAM_LIMIT_EXCEEDED,
-            Self::WrongState { .. } => PgSqlErrorCode::ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE,
+            Self::WrongState { .. } | Self::TviewInvalid { .. } => {
+                PgSqlErrorCode::ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE
+            }
             Self::PrepareRefused { .. } => PgSqlErrorCode::ERRCODE_INVALID_TRANSACTION_STATE,
             Self::DuplicateKey { .. } => PgSqlErrorCode::ERRCODE_CARDINALITY_VIOLATION,
             Self::CatalogError { .. } | Self::SpiError { .. } | Self::SerializationError { .. } => {
@@ -212,6 +222,9 @@ impl TViewError {
                 "Name this TVIEW's type with the typename option, or rename the other one's."
                     .into(),
             ),
+            Self::TviewInvalid { repair, .. } => Some(format!(
+                "To repair it, {repair}. tviews.registry lists each TVIEW's marks (column invalid)."
+            )),
             Self::KeyTypeRefused { .. } => Some(
                 "Key the rows on an integer column, and keep a uuid key in the id column.".into(),
             ),
@@ -359,6 +372,12 @@ pub fn condition(code: PgSqlErrorCode) -> String {
 /// privileges of the role whose work raised it.
 const WITHHELD: &str = "withheld: the work ran as the TVIEW's owner; the server log has the error";
 
+/// The five-character SQLSTATE of `code`.
+#[must_use]
+pub fn sqlstate_of(code: PgSqlErrorCode) -> String {
+    sqlstate_text(code)
+}
+
 fn sqlstate_text(code: PgSqlErrorCode) -> String {
     let packed = code as isize;
     (0..5)
@@ -405,6 +424,10 @@ impl fmt::Display for TViewError {
             | Self::WrongState { reason } => {
                 write!(f, "{reason}")
             }
+            Self::TviewInvalid { tview, reasons, .. } => write!(
+                f,
+                "{tview} is invalid: {reasons}; its rows are not served until it is repaired"
+            ),
             Self::FunctionSearchPath { function, path, .. } => write!(
                 f,
                 "{function} sets search_path = {path}: a TVIEW's refresh runs it as the \
@@ -585,6 +608,11 @@ mod tests {
                 limit: Limit::Queue { size: 1, max: 1 },
             },
             TViewError::WrongState { reason: s() },
+            TViewError::TviewInvalid {
+                tview: s(),
+                reasons: s(),
+                repair: s(),
+            },
             TViewError::PrepareRefused {
                 reason: PrepareRefusal::Publish,
             },
@@ -624,6 +652,7 @@ mod tests {
                 | TViewError::RequiredColumnMissing { .. }
                 | TViewError::RefreshLimit { .. }
                 | TViewError::WrongState { .. }
+                | TViewError::TviewInvalid { .. }
                 | TViewError::PrepareRefused { .. }
                 | TViewError::DuplicateKey { .. }
                 | TViewError::CatalogError { .. }
@@ -690,9 +719,12 @@ mod tests {
     #[test]
     fn each_user_facing_variant_has_its_own_sqlstate() {
         let all = every_variant();
+        // A read of a TVIEW marked invalid is refused as an object not in its
+        // prerequisite state (55000), like WrongState: the one shared code, by
+        // design; the message and hint tell them apart.
         let user: Vec<String> = all
             .iter()
-            .filter(|e| !is_internal(e))
+            .filter(|e| !is_internal(e) && !matches!(e, TViewError::TviewInvalid { .. }))
             .map(TViewError::sqlstate)
             .collect();
         let unique: std::collections::HashSet<&String> = user.iter().collect();

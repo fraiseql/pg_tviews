@@ -35,7 +35,7 @@ rm -rf "$out"; mkdir -p "$work/pkg/lib" "$work/pkg/share/extension"; touch "$out
 cd "$root"
 eval "$(cargo llvm-cov show-env --sh)"
 cargo llvm-cov clean --workspace
-cargo pgrx package --no-default-features --features "pg18 test-hooks" \
+cargo pgrx package --no-default-features --features "pg18 test-hooks test-mutants" \
   --pg-config "$PG_CONFIG" --out-dir "$work/raw" >/dev/null
 for d in "$work/raw" "$work/jd"; do
   find "$d" -name '*.so' -exec cp {} "$work/pkg/lib/" \;

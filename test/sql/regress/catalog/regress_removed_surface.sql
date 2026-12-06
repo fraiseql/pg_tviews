@@ -36,7 +36,11 @@ BEGIN
           'pg_tviews_migrate_triggers',
           -- Table conversion (CREATE TABLE tv_x AS SELECT or pg_tviews_create).
           'pg_tviews_convert_existing_table',
-          'pg_tviews_convert_table'
+          'pg_tviews_convert_table',
+          -- Recomputing what a write missed with pg_tviews' triggers off (a write
+          -- they would not see now fails, or marks the TVIEW invalid until
+          -- pg_tviews_refresh repairs it).
+          'pg_tviews_resync'
       );
     IF found IS NOT NULL THEN
         RAISE EXCEPTION 'removed functions still declared: %', found;

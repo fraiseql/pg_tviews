@@ -13,6 +13,7 @@ fn pg_tviews_refresh_all() -> Result<pgrx::datum::JsonB, ErrorReport> {
     let _path = crate::owner::CatalogPath::pin();
     crate::revision::check();
     crate::owner::refuse_in_frame("pg_tviews_refresh_all")?;
+    crate::replica_role::refuse_maintenance("pg_tviews_refresh_all")?;
     crate::concurrency::require_read_committed();
     if crate::suspend::is_suspended() {
         return Err(TViewError::WrongState {
@@ -44,6 +45,7 @@ fn pg_tviews_rebuild_all(
     let _path = crate::owner::CatalogPath::pin();
     crate::revision::check();
     crate::owner::refuse_in_frame("pg_tviews_rebuild_all")?;
+    crate::replica_role::refuse_maintenance("pg_tviews_rebuild_all")?;
     crate::concurrency::require_read_committed();
     Ok(TableIterator::new(crate::replication::rebuild_all(
         only_empty,
@@ -100,4 +102,58 @@ fn pg_tviews_value_lock_tag(
         column_name,
         value,
     )?)
+}
+
+/// Move up to `max_rows` settled rows of `tview`'s hot tier to its cold one, or of
+/// every tiered TVIEW the caller owns (all of them for a superuser) when `tview`
+/// is NULL, and return how many moved (ADR 0318 "Demotion"). Never waits for a
+/// writer: rows and keys another transaction holds are left for the next call.
+#[pg_extern]
+fn pg_tviews_move_settled(
+    tview: default!(Option<&str>, "NULL"),
+    max_rows: default!(i32, 10000),
+) -> Result<i64, ErrorReport> {
+    let _path = crate::owner::CatalogPath::pin();
+    crate::revision::check();
+    crate::owner::refuse_in_frame("pg_tviews_move_settled")?;
+    crate::replica_role::refuse_maintenance("pg_tviews_move_settled")?;
+    crate::concurrency::require_read_committed();
+    if max_rows < 1 {
+        return Err(TViewError::InvalidInput {
+            parameter: "max_rows".to_string(),
+            reason: format!("must be at least 1, not {max_rows}"),
+        }
+        .into());
+    }
+    let metas = match tview {
+        Some(tview) => {
+            let meta = super::owned_meta(tview)?;
+            if meta.tiers.is_none() {
+                return Err(TViewError::InvalidInput {
+                    parameter: "tview".to_string(),
+                    reason: format!(
+                        "{} is not tiered (option \"tiers\")",
+                        super::relation(&meta)
+                    ),
+                }
+                .into());
+            }
+            vec![(*meta).clone()]
+        }
+        None => crate::catalog::TviewMeta::load_all()?
+            .into_iter()
+            .filter(|meta| meta.tiers.is_some())
+            .filter(|meta| {
+                crate::owner::relation_owner(meta.tview_oid).is_ok_and(|owner| {
+                    // SAFETY: a role membership check by OID.
+                    unsafe { pg_sys::has_privs_of_role(pg_sys::GetUserId(), owner) }
+                })
+            })
+            .collect(),
+    };
+    let mut moved = 0;
+    for meta in &metas {
+        moved += crate::refresh::tiers::move_settled(meta, i64::from(max_rows))?;
+    }
+    Ok(moved)
 }

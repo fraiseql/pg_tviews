@@ -20,6 +20,10 @@ use pgrx::prelude::*;
 pub const GUARD_HANDLER: &str = "pg_tview_guard_trigger";
 /// The guard's name on every TVIEW's table.
 pub const GUARD_NAME: &str = "trg_tview_guard";
+/// Test builds: the row trigger on a tiered TVIEW's table refusing an UPDATE
+/// that changes a row's tier.
+#[cfg(feature = "test-hooks")]
+const TIER_ORACLE_NAME: &str = "pg_tviews_tier_oracle";
 
 /// Refuse a write to a TVIEW's table from outside `pg_tviews`.
 #[pg_trigger]
@@ -28,13 +32,35 @@ fn pg_tview_guard_trigger<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     let Ok(relation) = trigger.relation() else {
         TViewError::TriggerMisused {
             reason: "pg_tviews: the guard trigger has no relation".to_string(),
         }
         .raise();
     };
+    // Per row, on a tiered TVIEW's table: no UPDATE changes a row's tier (T1).
+    if matches!(trigger.level(), PgTriggerLevel::Row) {
+        return Ok(tier_unchanged(trigger));
+    }
     if crate::owner::in_owner_frame() {
+        // Test builds: only the move names a tier partition in a write.
+        #[cfg(feature = "test-hooks")]
+        // SAFETY: the open relation's catalog row.
+        if unsafe { (*relation.rd_rel).relispartition }
+            && !crate::refresh::tiers::moving()
+            && !matches!(trigger.op(), Ok(PgTriggerOperation::Truncate))
+        {
+            TViewError::CatalogError {
+                operation: format!("Write {}.{}", relation.namespace(), relation.name()),
+                pg_error: "a content write named a tier partition, not the TVIEW's table"
+                    .to_string(),
+            }
+            .raise();
+        }
         // SAFETY: reads backend-global state: the frame's role, the owner.
         let owner = unsafe { pg_sys::GetUserId() };
         if let Some(why) = owner_filtered(relation.oid(), owner)
@@ -83,6 +109,28 @@ fn pg_tview_guard_trigger<'a>(
     )
     .report(PgLogLevel::ERROR);
     unreachable!("an ERROR report does not return")
+}
+
+/// The row trigger refusing an UPDATE that changes a tiered TVIEW row's
+/// `tviews_tier` (ADR 0318, T1): rows change tier by DELETE + INSERT only.
+fn tier_unchanged<'a>(trigger: &'a PgTrigger<'a>) -> Option<PgHeapTuple<'a, AllocatedByPostgres>> {
+    let (Some(old), Some(new)) = (trigger.old(), trigger.new()) else {
+        return None;
+    };
+    let tier = |row: &PgHeapTuple<'_, AllocatedByPostgres>| {
+        row.get_by_name::<i8>(crate::catalog::TIER_COLUMN)
+            .ok()
+            .flatten()
+    };
+    if tier(&old) != tier(&new) {
+        TViewError::CatalogError {
+            operation: "Update a row of a tiered TVIEW".to_string(),
+            pg_error: "an UPDATE changed the row's tier: rows move by DELETE and INSERT"
+                .to_string(),
+        }
+        .raise();
+    }
+    Some(new)
 }
 
 /// Why row security can filter what `role` reads or writes of TVIEW table
@@ -207,17 +255,71 @@ fn filtered_message(table: &str, role: pg_sys::Oid, why: &str) -> String {
     )
 }
 
-/// Give TVIEW table `table_oid` its guard, unless it has one: at its creation
-/// and at every re-registration.
+/// Give TVIEW table `table_oid` its guard, and a tiered one's partitions theirs
+/// (a statement trigger on the parent does not fire for a statement naming a
+/// partition), unless they have one: at its creation and at every
+/// re-registration.
 ///
 /// # Errors
 /// The table cannot be read, or the trigger cannot be created.
 pub fn install(table_oid: pg_sys::Oid) -> TViewResult<()> {
+    install_on(table_oid)?;
+    let mut tiered = false;
+    for tier in ['h', 'c'] {
+        if let Some(partition) = crate::catalog::queries::partition_of(table_oid, tier)? {
+            install_on(partition)?;
+            tiered = true;
+        }
+    }
+    // Test builds: the T1 oracle on a tiered table (PostgreSQL clones it onto
+    // the partitions).
+    #[cfg(feature = "test-hooks")]
+    if tiered {
+        install_tier_oracle(table_oid)?;
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = tiered;
+    Ok(())
+}
+
+/// The row trigger refusing an UPDATE that changes a row's tier, on tiered
+/// table `table_oid`, unless it has it.
+#[cfg(feature = "test-hooks")]
+fn install_tier_oracle(table_oid: pg_sys::Oid) -> TViewResult<()> {
+    let present = crate::utils::spi::one::<bool>(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_trigger t \
+         WHERE t.tgrelid OPERATOR(pg_catalog.=) $1 AND t.tgname OPERATOR(pg_catalog.=) $2)",
+        &[
+            crate::utils::spi::oid(table_oid),
+            crate::utils::spi::text(TIER_ORACLE_NAME),
+        ],
+    )?
+    .unwrap_or(false);
+    if present {
+        return Ok(());
+    }
+    let table = crate::utils::qualified_relname_from_oid(table_oid)?;
+    let sql = format!(
+        "CREATE TRIGGER {TIER_ORACLE_NAME} BEFORE UPDATE ON {table} FOR EACH ROW \
+         EXECUTE FUNCTION {}.{GUARD_HANDLER}()",
+        crate::utils::ext_schema(),
+    );
+    crate::owner::AsOwner::run(crate::owner::Owner::of_table(table_oid)?, |_frame| {
+        crate::utils::spi::run_ddl(&sql).map_err(|e| TViewError::CatalogError {
+            operation: format!("Install the tier oracle on {table}"),
+            pg_error: e.to_string(),
+        })
+    })
+}
+
+/// Give `table_oid` the guard, unless it has it.
+fn install_on(table_oid: pg_sys::Oid) -> TViewResult<()> {
     let present = !crate::utils::spi::oids(
         "SELECT t.oid FROM pg_catalog.pg_trigger t \
          JOIN pg_catalog.pg_proc p ON p.oid OPERATOR(pg_catalog.=) t.tgfoid \
          WHERE t.tgrelid OPERATOR(pg_catalog.=) $1 AND p.proname OPERATOR(pg_catalog.=) $2 \
-           AND NOT t.tgisinternal",
+           AND NOT t.tgisinternal \
+           AND (t.tgtype::pg_catalog.int4 OPERATOR(pg_catalog.&) 1) OPERATOR(pg_catalog.=) 0",
         &[
             crate::utils::spi::oid(table_oid),
             crate::utils::spi::text(GUARD_HANDLER),

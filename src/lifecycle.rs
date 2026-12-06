@@ -85,6 +85,10 @@ pub mod validity {
                 )
             })
             .map_err(|e| crate::utils::spi::error(&sql, &e))?;
+            if inserted {
+                // A read refused the TVIEW as reset (`crate::invalid`): no longer.
+                crate::invalid::invalidate();
+            }
             Ok(inserted)
         })
     }
@@ -97,7 +101,9 @@ pub mod validity {
         let sql = format!("DELETE FROM {} WHERE entity = $1", table());
         // The extension's own catalog, not TVIEW SQL.
         crate::owner::AsOwner::run(crate::owner::Owner::of_extension()?, |_frame| {
-            crate::utils::spi::run(&sql, &[crate::utils::spi::text(entity)])
+            crate::utils::spi::run(&sql, &[crate::utils::spi::text(entity)])?;
+            crate::invalid::invalidate();
+            Ok(())
         })
     }
 
@@ -198,12 +204,19 @@ pub mod validity {
         Ok(())
     }
 
-    /// Whether `meta`'s TVIEW has no row: no page at all, else no entry in the
-    /// index of its identity (one index probe, never a scan of the table). Read
-    /// by its owner.
+    /// Whether `meta`'s TVIEW has no row: no page at all (a tiered TVIEW's in
+    /// its partitions: a partitioned table has none of its own), else no entry
+    /// in the index of its identity (one index probe, never a scan of the
+    /// table). Read by its owner.
     fn is_empty(meta: &TviewMeta) -> TViewResult<bool> {
         let args = [crate::utils::spi::oid(meta.tview_oid)];
-        if probe("SELECT pg_catalog.pg_relation_size($1) = 0", &args)? {
+        if probe(
+            "SELECT pg_catalog.pg_relation_size($1) OPERATOR(pg_catalog.+) COALESCE( \
+               (SELECT pg_catalog.sum(pg_catalog.pg_relation_size(p.relid)) \
+                FROM pg_catalog.pg_partition_tree($1) p WHERE p.isleaf), 0) \
+             OPERATOR(pg_catalog.=) 0",
+            &args,
+        )? {
             return Ok(true);
         }
         let (tv, _) = relations(meta)?;

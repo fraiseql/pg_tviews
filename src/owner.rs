@@ -659,6 +659,38 @@ impl Drop for RenderPin {
     }
 }
 
+/// While alive, `default_tablespace` is empty, the database's default: a
+/// relation `pg_tviews` creates without a `TABLESPACE` clause (a partitioned
+/// table's or index's in the database's default, which `PostgreSQL` refuses to
+/// name, and the partitions' indexes under it) is not placed by the session's
+/// setting. Dropping it restores the setting (an abort restores it instead).
+pub struct DefaultTablespace {
+    guc_level: i32,
+}
+
+impl DefaultTablespace {
+    #[must_use]
+    pub fn pin() -> Self {
+        // SAFETY: the GUC nest level opened here is closed by Drop or by the abort.
+        let guc_level = unsafe {
+            let level = pg_sys::NewGUCNestLevel();
+            set_local(c"default_tablespace", c"");
+            level
+        };
+        Self { guc_level }
+    }
+}
+
+impl Drop for DefaultTablespace {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        // SAFETY: closes the nest level `pin` opened.
+        unsafe { pg_sys::AtEOXact_GUC(false, self.guc_level) };
+    }
+}
+
 /// While alive, the planner joins by hash or merge wherever it can
 /// (`enable_nestloop = off`); dropping it restores the setting (an error's
 /// (sub)transaction abort restores it instead).

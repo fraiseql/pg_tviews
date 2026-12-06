@@ -35,6 +35,7 @@ const fn variant_name(e: &TViewError) -> &'static str {
         TViewError::RequiredColumnMissing { .. } => "RequiredColumnMissing",
         TViewError::RefreshLimit { .. } => "RefreshLimit",
         TViewError::WrongState { .. } => "WrongState",
+        TViewError::TviewInvalid { .. } => "TviewInvalid",
         TViewError::PrepareRefused { .. } => "PrepareRefused",
         TViewError::DuplicateKey { .. } => "DuplicateKey",
         TViewError::CatalogError { .. } => "CatalogError",
@@ -114,6 +115,11 @@ fn examples() -> Vec<TViewError> {
         },
         TViewError::WrongState {
             reason: p("reason"),
+        },
+        TViewError::TviewInvalid {
+            tview: p("table"),
+            reasons: p("reasons"),
+            repair: p("repair"),
         },
         TViewError::PrepareRefused {
             reason: PrepareRefusal::Refill { table: p("table") },
@@ -306,7 +312,7 @@ fn every_variant_has_one_example() {
         unique.len(),
         "an example listed twice: {names:?}"
     );
-    assert_eq!(names.len(), 23, "a variant has no example: {names:?}");
+    assert_eq!(names.len(), 24, "a variant has no example: {names:?}");
 }
 
 /// Every SQLSTATE raised in place outside `src/error/` is in [`RAISED_ELSEWHERE`].

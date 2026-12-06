@@ -221,6 +221,9 @@ unsafe extern "C-unwind" fn executor_run(
 
 #[pg_guard]
 unsafe extern "C-unwind" fn executor_finish(query_desc: *mut pg_sys::QueryDesc) {
+    // The role may have changed while it ran (set_config() in the statement).
+    // SAFETY: the query the executor finishes.
+    unsafe { crate::replica_role::refuse_query(query_desc) };
     // SAFETY: the executor passes the query it finishes.
     let writing = unsafe { writes_tracked_table(query_desc) };
     {
@@ -286,6 +289,8 @@ fn flush_after_reading_statement(writing: bool) {
 
 #[pg_guard]
 unsafe extern "C-unwind" fn executor_start(query_desc: *mut pg_sys::QueryDesc, eflags: i32) {
+    // SAFETY: the query the executor starts.
+    unsafe { crate::replica_role::refuse_query(query_desc) };
     // SAFETY: the executor passes the query it starts.
     match unsafe { before_start(query_desc, eflags) } {
         Before::Nothing => {}
@@ -297,6 +302,8 @@ unsafe extern "C-unwind" fn executor_start(query_desc: *mut pg_sys::QueryDesc, e
         // SAFETY: as above.
         Before::Snapshot => unsafe { take_own_snapshot(query_desc) },
     }
+    // SAFETY: the query about to start, on the snapshot it runs on.
+    unsafe { crate::invalid::check_read(query_desc, eflags) };
     // SAFETY: as in `executor_run`.
     let _snapshot = unsafe { OwnSnapshot::activate(query_desc) };
     // SAFETY: as in `executor_run`.
@@ -457,9 +464,7 @@ unsafe fn has_flush_trigger(desc: *const pg_sys::TriggerDesc) -> bool {
 /// `PostgreSQL` decides it (`ALTER TABLE … DISABLE TRIGGER`,
 /// `session_replication_role`).
 pub(crate) fn fires(enabled: u8) -> bool {
-    // SAFETY: a plain backend-global setting.
-    let replica = unsafe { pg_sys::SessionReplicationRole }
-        == pg_sys::SESSION_REPLICATION_ROLE_REPLICA.cast_signed();
+    let replica = crate::replica_role::is_replica();
     match enabled {
         pg_sys::TRIGGER_DISABLED => false,
         pg_sys::TRIGGER_FIRES_ON_ORIGIN => !replica,

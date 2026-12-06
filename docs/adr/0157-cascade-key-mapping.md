@@ -119,6 +119,13 @@ multi-hop writes, because it replaces rows × hops SPI calls with one join per s
     therefore keeps a row trigger on the root (copied to its partitions) that runs the mapping
     query per row, and every partition gets the flush and `TRUNCATE` triggers of its own,
     including partitions created or attached later (the `ProcessUtility` hook).
+    *Superseded by #341 (2026-12-06):* a statement trigger with transition tables may be
+    created on a partition, and its transition tables hold the rows of that partition's
+    subtree. Every member of a partitioned `Mapped` table's tree now carries the delta
+    triggers, so each statement is mapped once, from the table it names, and the columns
+    the TVIEW reads are compared by name in a partition laid out otherwise. A tree with a
+    foreign partition keeps the row trigger: PostgreSQL collects no transition rows from a
+    foreign partition.
   - `UPDATE OF col` can't be combined with transition tables. Column-aware filtering moves into
     SQL: join OLD to NEW on the table's key and compare the referenced columns with `*=`
     (search_path-independent, as in #156).
@@ -327,6 +334,6 @@ other reads' mapping went unused.
   and lists it in `uncascaded_tables`: the policy still applies to some writes, and
   read contract 3 is kept. The create NOTICE says that only a write meeting the read's
   conditions takes the policy. Writes routed through a partition's row trigger
-  (`delta/partition.rs`) and `TRUNCATE` do not read the guard: they keep their
+  (`delta/partition.rs`, a tree with a foreign partition) and `TRUNCATE` do not read the guard: they keep their
   behaviour.
 

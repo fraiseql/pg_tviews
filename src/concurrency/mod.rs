@@ -35,6 +35,8 @@ pub const RELATION_TAG: u16 = 0x5477;
 pub const REGISTRATION_TAG: u16 = 0x5478;
 /// `field4` of a time-dependent TVIEW's boundary lock (`crate::boundary`).
 pub const BOUNDARY_TAG: u16 = 0x5479;
+/// `field4` of the lock serializing the grants of CREATE on a schema.
+pub const SCHEMA_GRANT_TAG: u16 = 0x547A;
 
 /// Which end of the protocol takes a lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -251,6 +253,32 @@ pub const fn boundary_tag(database: u32, tview: u32) -> pg_sys::LOCKTAG {
     tag(database, tview, 0, BOUNDARY_TAG)
 }
 
+/// The tag of the lock serializing grants of CREATE on schema `schema`.
+#[must_use]
+pub const fn schema_grant_tag(database: u32, schema: u32) -> pg_sys::LOCKTAG {
+    tag(database, schema, 0, SCHEMA_GRANT_TAG)
+}
+
+/// Hold the schema-grant lock of `schema` until the (sub)transaction ends: the
+/// temporary grants of CREATE that let a role create a backing view there update
+/// the schema's `pg_namespace` row, and two of them at once fail ("tuple
+/// concurrently updated"). They run one after the other instead. A
+/// subtransaction that aborts releases it.
+pub fn lock_schema_grant(schema: u32) {
+    // SAFETY: a transaction is in progress (DDL runs in one) and the tag is a
+    // well-formed advisory tag private to pg_tviews; the lock belongs to the
+    // current resource owner. Waiting honours lock_timeout and deadlock
+    // detection, which raise an ERROR.
+    unsafe {
+        pg_sys::LockAcquire(
+            &schema_grant_tag(database(), schema),
+            pg_sys::ExclusiveLock.cast_signed(),
+            false,
+            false,
+        );
+    }
+}
+
 /// Hold `tview`'s boundary lock in `ShareLock` until the transaction ends: a
 /// writer of its rows, before it reads the announced boundary
 /// (`crate::boundary::check_flush`). Writers never conflict with each other, and
@@ -324,8 +352,19 @@ fn database() -> u32 {
 /// `pg_tviews.lock_escalation_threshold` values of one relation, space and side
 /// the relation is locked instead.
 pub fn take(pass: &Pass) {
+    take_waiting(pass, true);
+}
+
+/// As [`take`], without waiting: the pass stops at the first lock another
+/// transaction holds, keeping those taken before it. Returns whether it took
+/// every lock.
+fn try_take(pass: &Pass) -> bool {
+    take_waiting(pass, false)
+}
+
+fn take_waiting(pass: &Pass, wait: bool) -> bool {
     if pass.is_empty() {
-        return;
+        return true;
     }
     let threshold = crate::config::lock_escalation_threshold();
     let caller = crate::owner::caller();
@@ -346,7 +385,12 @@ pub fn take(pass: &Pass) {
     for op in ops {
         match op {
             pass::Op::Relation { relid, space, mode } => {
-                acquire(&relation_tag(database, relid, space), mode.lockmode());
+                let tag = relation_tag(database, relid, space);
+                if wait {
+                    acquire(&tag, mode.lockmode());
+                } else if !try_acquire(&tag, mode.lockmode()) {
+                    return false;
+                }
                 REGISTRY.with_borrow_mut(|r| {
                     for held in mode.held(relid, space) {
                         r.record(held);
@@ -359,7 +403,12 @@ pub fn take(pass: &Pass) {
                 hash,
                 side,
             } => {
-                acquire(&value_tag(database, relid, hash), value_mode(side));
+                let tag = value_tag(database, relid, hash);
+                if wait {
+                    acquire(&tag, value_mode(side));
+                } else if !try_acquire(&tag, value_mode(side)) {
+                    return false;
+                }
                 REGISTRY.with_borrow_mut(|r| {
                     r.record(Held::Value {
                         relid,
@@ -372,6 +421,7 @@ pub fn take(pass: &Pass) {
             }
         }
     }
+    true
 }
 
 /// Lock `values` of `target` for `side`, to the end of the transaction, as one
@@ -395,6 +445,30 @@ pub fn lock_new_keys(tview: pg_sys::Oid, keys: &[String]) {
     let mut pass = Pass::default();
     pass.values_in(Space::Keys, &target, Side::Writer, keys);
     take(&pass);
+}
+
+/// The keys of `keys` this transaction may create rows of now: their key locks
+/// ([`lock_new_keys`]), each taken without waiting. A key another transaction
+/// creates, or moves, is left out: the move of a tiered TVIEW's rows (ADR 0318)
+/// never waits for a writer.
+pub fn try_lock_new_keys(tview: pg_sys::Oid, keys: &[String]) -> Vec<String> {
+    let target = LockTarget {
+        relid: tview.to_u32(),
+        attnums: vec![-1],
+    };
+    keys.iter()
+        .filter(|key| {
+            let mut pass = Pass::default();
+            pass.values_in(
+                Space::Keys,
+                &target,
+                Side::Writer,
+                std::slice::from_ref(*key),
+            );
+            try_take(&pass)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Lock `values` of `target` for `side`, as [`lock_values`] does, unless that
@@ -432,6 +506,16 @@ pub fn holds_new_key(tview: pg_sys::Oid, key: &str) -> bool {
         hash: value_hash(&lock_key(), &[-1], key),
     };
     REGISTRY.with_borrow(|r| r.escalated(relid, Space::Keys, Side::Writer) || r.holds(&held))
+}
+
+/// Take a refresh's intent lock on relation `relid` if no transaction holds it
+/// whole as a writer (a full refresh), without waiting; returns whether it
+/// did. The move of a tiered TVIEW's rows (ADR 0318) takes it on the TVIEW: a
+/// full refresh then waits for the move, and a move meeting one skips the TVIEW.
+pub fn try_lock_refresh_intent(relid: u32) -> bool {
+    let mut pass = Pass::default();
+    pass.intent(relid, Side::Refresh);
+    try_take(&pass)
 }
 
 /// Lock relation `relid` as a whole for `side`, to the end of the transaction:
@@ -587,6 +671,14 @@ pub fn lock_value(relid: u32, attnum: i16) -> crate::TViewResult<Option<LockValu
     crate::cache::watch(&[pg_sys::Oid::from(relid)]);
     LOCK_VALUES.with(|m| m.insert(key, value.clone()));
     Ok(value)
+}
+
+/// Take `tag` in `mode` if no other transaction holds it in a conflicting mode;
+/// returns whether it did.
+fn try_acquire(tag: &pg_sys::LOCKTAG, mode: pg_sys::LOCKMODE) -> bool {
+    // SAFETY: as `acquire`'s first attempt, which does not wait.
+    let got = unsafe { pg_sys::LockAcquire(tag, mode, false, true) };
+    got != pg_sys::LockAcquireResult::LOCKACQUIRE_NOT_AVAIL
 }
 
 /// Acquire `tag` in `mode`: at once, or after waiting for the transactions that
@@ -783,6 +875,16 @@ mod tests {
         assert_eq!(
             (registration.locktag_field1, registration.locktag_field2),
             (5, 99)
+        );
+        let grant = schema_grant_tag(5, 2200);
+        assert_eq!(grant.locktag_field4, 0x547A);
+        assert_eq!(
+            (
+                grant.locktag_field1,
+                grant.locktag_field2,
+                grant.locktag_field3
+            ),
+            (5, 2200, 0)
         );
     }
 

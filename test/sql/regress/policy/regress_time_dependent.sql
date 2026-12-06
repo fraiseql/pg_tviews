@@ -81,10 +81,10 @@ SELECT must(tviews.pg_tviews_create_or_replace('tv_contract', :'def', '{"time_re
             'declared');
 SELECT must(time_dependent AND options->>'time_refresh' = 'external', 'registry: ' || time_dependent || ' ' || coalesce(options->>'time_refresh', 'NULL'))
 FROM tviews.registry WHERE entity = 'contract';
--- Rows that changed with no write the TVIEW saw (as at midnight): triggers off.
-ALTER TABLE tb_contract DISABLE TRIGGER USER;
+-- Rows that changed with no write the TVIEW saw (as at midnight).
+SET pg_tviews.test_skip_capture = on;
 UPDATE tb_contract SET end_date = current_date - 1 WHERE pk_contract = 1;
-ALTER TABLE tb_contract ENABLE TRIGGER USER;
+RESET pg_tviews.test_skip_capture;
 SELECT must(fresh_diff('tv_contract', 'pk_contract') IS NOT NULL, 'the TVIEW was not stale');
 SELECT must(array_agg(r) = ARRAY['public.tv_contract'], 'refreshed: ' || array_agg(r)::text)
 FROM tviews.pg_tviews_refresh_time_dependent() r;

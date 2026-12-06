@@ -339,7 +339,13 @@ const GRANT_REVOCATIONS: &str = "\
     SELECT v.oid, pg_catalog.format('REVOKE ALL ON %I.%I FROM %s CASCADE', n.nspname, v.relname, \
                pg_catalog.string_agg(DISTINCT CASE WHEN g.grantee = 0 THEN 'PUBLIC' \
                    ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END, ', ')) \
-    FROM {meta} m JOIN pg_catalog.pg_class v ON v.oid = m.view_oid::pg_catalog.oid \
+    FROM {meta} m \
+    CROSS JOIN LATERAL ( \
+        SELECT m.view_oid::pg_catalog.oid AS rel \
+        UNION ALL \
+        SELECT h.inhrelid FROM pg_catalog.pg_inherits h \
+        WHERE m.tiers IS NOT NULL AND h.inhparent = m.table_oid::pg_catalog.oid) r \
+    JOIN pg_catalog.pg_class v ON v.oid = r.rel \
     JOIN pg_catalog.pg_namespace n ON n.oid = v.relnamespace \
     CROSS JOIN LATERAL ( \
         SELECT a.grantee FROM pg_catalog.aclexplode(v.relacl) a \
@@ -351,8 +357,8 @@ const GRANT_REVOCATIONS: &str = "\
     GROUP BY v.oid, n.nspname, v.relname ORDER BY v.oid";
 
 /// The `REVOKE` statements that leave the backing view of the TVIEW whose table
-/// is `table` (of every TVIEW when `None`) to its owner alone, as
-/// `(view, statement)`. Read-write: a fresh snapshot, which sees the statement
+/// is `table` (of every TVIEW when `None`), and a tiered TVIEW's partitions, to
+/// their owner alone, as `(relation, statement)`. Read-write: a fresh snapshot, which sees the statement
 /// just run.
 ///
 /// # Errors
@@ -375,8 +381,8 @@ pub fn grant_revocations(table: Option<Oid>) -> TViewResult<Vec<(Option<Oid>, Op
     })
 }
 
-/// The `ALTER VIEW … OWNER TO` statements that give each backing view whose
-/// owner is not its table's that owner (only the TVIEW whose table is `table`,
+/// The `ALTER VIEW … OWNER TO` statements that give each backing view, and each
+/// tier partition (`ALTER TABLE`), whose owner is not its table's that owner (only the TVIEW whose table is `table`,
 /// unless `None`), as `(new owner, statement)`. Read-write: a fresh snapshot.
 ///
 /// # Errors
@@ -387,11 +393,17 @@ pub fn owner_changes(table: Option<Oid>) -> TViewResult<Vec<(Option<Oid>, Option
         client
             .update(
                 &format!(
-                    "SELECT t.relowner, pg_catalog.format('ALTER VIEW %I.%I OWNER TO %I', \
+                    "SELECT t.relowner, pg_catalog.format('ALTER %s %I.%I OWNER TO %I', \
+                            CASE WHEN v.relkind = 'v' THEN 'VIEW' ELSE 'TABLE' END, \
                             n.nspname, v.relname, pg_catalog.pg_get_userbyid(t.relowner)) \
                      FROM {} m \
                      JOIN pg_catalog.pg_class t ON t.oid = m.table_oid::pg_catalog.oid \
-                     JOIN pg_catalog.pg_class v ON v.oid = m.view_oid::pg_catalog.oid \
+                     CROSS JOIN LATERAL ( \
+                         SELECT m.view_oid::pg_catalog.oid AS rel \
+                         UNION ALL \
+                         SELECT h.inhrelid FROM pg_catalog.pg_inherits h \
+                         WHERE m.tiers IS NOT NULL AND h.inhparent = t.oid) r \
+                     JOIN pg_catalog.pg_class v ON v.oid = r.rel \
                      JOIN pg_catalog.pg_namespace n ON n.oid = v.relnamespace \
                      WHERE v.relowner <> t.relowner AND ($1 IS NULL OR t.oid = $1) \
                      ORDER BY v.oid",
@@ -1012,5 +1024,94 @@ fn tv_policy_warnings_sql() -> String {
            AND child.s IS DISTINCT FROM own.s \
          ORDER BY 1",
         schema = crate::utils::ext_schema(),
+    )
+}
+
+/// The first logged TVIEW (`entity`'s, or any when `None`) reading an UNLOGGED
+/// relation, a table its plan maps or a partition of one: the TVIEW's table and
+/// that relation, by name.
+///
+/// # Errors
+/// A failed catalog read.
+pub fn unlogged_read(entity: Option<&str>) -> TViewResult<(Option<String>, Option<String>)> {
+    let sql = format!(
+        "SELECT m.table_oid::pg_catalog.oid::pg_catalog.regclass::pg_catalog.text, \
+                r.oid::pg_catalog.regclass::pg_catalog.text \
+         FROM {meta} m \
+         JOIN pg_catalog.pg_class tv ON tv.oid = m.table_oid AND tv.relpersistence <> 'u' \
+         CROSS JOIN LATERAL {schema}.pg_tviews_plan_tables(m.plan) e \
+         CROSS JOIN LATERAL (SELECT p.relid FROM pg_catalog.pg_partition_tree(e.relid) p \
+                             UNION SELECT e.relid) t \
+         JOIN pg_catalog.pg_class r ON r.oid = t.relid AND r.relpersistence = 'u' \
+         WHERE $1::pg_catalog.text IS NULL OR m.entity = $1 \
+         ORDER BY 1, 2 LIMIT 1",
+        schema = crate::utils::ext_schema(),
+        meta = super::meta_table(),
+    );
+    crate::utils::spi::two::<String, String>(&sql, &[entity.into()])
+}
+
+/// Whether `table` is a tiered TVIEW's table (ADR 0318): its primary key holds
+/// the tier column besides the identity.
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn is_tiered_table(table: Oid) -> TViewResult<bool> {
+    Ok(crate::utils::spi::one::<bool>(
+        &format!(
+            "SELECT tiers IS NOT NULL FROM {} WHERE table_oid = $1::pg_catalog.oid",
+            super::meta_table()
+        ),
+        &[crate::utils::spi::oid(table)],
+    )?
+    .unwrap_or(false))
+}
+
+/// The tiered TVIEW table `relation` is a tier partition of, and its tier (`h`
+/// hot, `c` cold); `None` for any other relation.
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn tier_partition(relation: Oid) -> TViewResult<Option<(Oid, char)>> {
+    Ok(crate::utils::spi::catalog_rows(
+        &format!(
+            "SELECT h.inhparent, \
+                    CASE pg_catalog.pg_get_expr(p.relpartbound, p.oid) \
+                    WHEN 'FOR VALUES IN (''c'')' THEN 'c' ELSE 'h' END \
+             FROM pg_catalog.pg_inherits h \
+             JOIN {} m ON m.table_oid = h.inhparent AND m.tiers IS NOT NULL \
+             JOIN pg_catalog.pg_class p ON p.oid = h.inhrelid \
+             WHERE h.inhrelid = $1",
+            super::meta_table()
+        ),
+        &[crate::utils::spi::oid(relation)],
+        |row| {
+            Ok((
+                row.get::<Oid>(1)?.unwrap_or(Oid::INVALID),
+                row.get::<String>(2)?
+                    .and_then(|t| t.chars().next())
+                    .unwrap_or('h'),
+            ))
+        },
+    )?
+    .into_iter()
+    .next())
+}
+
+/// The partition of tiered `table` that holds tier `tier` (`h`, `c`).
+///
+/// # Errors
+/// The catalog cannot be read.
+pub fn partition_of(table: Oid, tier: char) -> TViewResult<Option<Oid>> {
+    crate::utils::spi::one::<Oid>(
+        "SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid \
+         WHERE i.inhparent = $1 \
+           AND pg_catalog.pg_get_expr(c.relpartbound, c.oid) = \
+               pg_catalog.format('FOR VALUES IN (%L)', $2::pg_catalog.text)",
+        &[
+            crate::utils::spi::oid(table),
+            crate::utils::spi::text(tier.to_string()),
+        ],
     )
 }

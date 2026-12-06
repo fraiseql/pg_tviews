@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# No silent fallback in the lineage walker: every catch-all under
-# src/lineage/walk/ says what it does with what it does not recognise.
+# A tag lint for the lineage walker: every place under src/lineage/walk/ that
+# may stand in for something the walk did not recognise says, in a tag, what it
+# does with it. It checks that the tags are there and well formed, by pattern,
+# line by line; it cannot tell whether a tag is true, nor see a fallback spelled
+# another way. What shows the walker right is the tests that fail when it is
+# wrong (the REDs of each refusal and the generator), and, in test builds, the
+# check of every read set against PostgreSQL's plan of the view, in both
+# directions (src/lineage/plan_reads.rs).
 #
-# A fallback is a `_ =>` or `Some(_) =>` arm, a `let … else`, or an
-# `unwrap_or(…)` / `unwrap_or_default()` that stands in for a value the walk
-# did not find. Each carries one tag, on its own line or in the comment block
-# right above it (for a `let … else`, on the first line inside the `else`):
+# A site is a `_ =>`, `Some(_) =>` or `None =>` arm; a `let … else`; an
+# `unwrap_or(…)`, `unwrap_or_default()`, `unwrap_or_else(…)`, `or_else(…)`,
+# `map_or(…)`, `map_or_else(…)` or `filter_map(…)`; an `.ok()?`; and a `?` in a
+# function returning `Option` (an absence passed up as None). Each carries one
+# tag, on its own line or in the comment block right above it (for a
+# `let … else`, on the first line inside the `else`):
 #
 #   // walk: R              it refuses the definition
 #   // walk: U              it makes what it reads unknown (opaque, a hole, a
@@ -30,14 +38,26 @@ listed=""
 for f in "$dir"/*.rs; do
   report=$(awk -v file="$f" -v listed="$listed" '
     BEGIN { n = split(listed, ids, "\n"); for (i = 1; i <= n; i++) known[ids[i]] = 1 }
-    { line[NR] = $0 }
+    {
+      line[NR] = $0
+      # Track the function each line is in: whether it returns Option.
+      if ($0 ~ /^[ \t]*(pub(\([a-z]+\))?[ \t]+)?(const[ \t]+)?(unsafe[ \t]+)?(extern[ \t]+"C"[ \t]+)?fn[ \t]/) { sig = 1; inopt = 0 }
+      if (sig && $0 ~ /->[ \t]*Option</) inopt = 1
+      if (sig && $0 ~ /(\{|;)[ \t]*$/) { sig = 0; opt[NR] = 0; next }
+      opt[NR] = sig ? 0 : inopt
+    }
     END {
       for (i = 1; i <= NR; i++) {
         l = line[i]
         site = ""
-        if (l ~ /^[ \t]*(_|Some\(_\))([ \t]+if[ \t].*)?[ \t]*=>/) site = "arm"
+        code = l; sub(/[ \t]*\/\/.*$/, "", code)
+        if (l ~ /^[ \t]*(_|Some\(_\)|None)([ \t]+if[ \t].*)?[ \t]*=>/) site = "arm"
         else if (l !~ /^[ \t]*\/\// && l !~ /^[ \t]*\}[ \t]*else/ && (l ~ /else[ \t]*\{[ \t]*$/ || (l ~ /^[ \t]*let[ \t].*[ \t]else[ \t]*\{/ && l !~ /=[ \t]*if[ \t]/))) site = "let-else"
-        else if (l ~ /\.unwrap_or(_default)?\(/ && l !~ /^[ \t]*\/\//) site = "unwrap"
+        else if (l ~ /^[ \t]*\/\//) site = ""
+        else if (code ~ /\.unwrap_or(_default|_else)?\(/) site = "unwrap"
+        else if (code ~ /(\.or_else|\.map_or|\.map_or_else|filter_map)\(/) site = "combinator"
+        else if (code ~ /\.ok\(\)\?/) site = "ok?"
+        else if (opt[i] && code ~ /\?([;.), ]|$)/) site = "? in an Option fn"
         if (site == "") continue
         tag = ""
         if (match(l, /\/\/ walk: .*/)) tag = substr(l, RSTART)

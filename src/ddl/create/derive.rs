@@ -97,6 +97,32 @@ fn report_settings(entity: &str, names: &[String]) {
     }
 }
 
+/// `lineage`, or under mutant W03 with each read set holding every column of
+/// its table, read or not: what the planner check's other direction refuses
+/// (test/sql/differential/readset-checks.sh).
+#[cfg(feature = "test-hooks")]
+fn every_column_w03(
+    lineage: &crate::lineage::Lineage,
+) -> TViewResult<std::borrow::Cow<'_, crate::lineage::Lineage>> {
+    if !crate::mutant::on("W03") {
+        return Ok(std::borrow::Cow::Borrowed(lineage));
+    }
+    let mut lineage = lineage.clone();
+    for table in &mut lineage.tables {
+        if let Some(set) = &mut table.read_set {
+            *set = crate::utils::spi::one::<Vec<i16>>(
+                "SELECT pg_catalog.array_agg(attnum ORDER BY attnum) \
+                 FROM pg_catalog.pg_attribute WHERE attrelid OPERATOR(pg_catalog.=) $1 \
+                 AND attnum OPERATOR(pg_catalog.>) 0 AND NOT attisdropped",
+                &[crate::utils::spi::oid(pg_sys::Oid::from(table.relid))],
+            )
+            .map_err(|e| crate::utils::spi::catalog_error("Mutant W03", &e))?
+            .unwrap_or_default();
+        }
+    }
+    Ok(std::borrow::Cow::Owned(lineage))
+}
+
 /// Analyze the backing view `view_oid` (ADR 0157) and derive its plan: the local
 /// paths of its local tables (for an aggregate TVIEW, one per declared group
 /// key), the mapping of every base table, its embeds and its direct-patch
@@ -118,7 +144,12 @@ fn derive(
     // Mutant W02 skips it, for the generator's perturbation to catch alone.
     #[cfg(feature = "test-hooks")]
     if undeclared_functions.is_empty() && !crate::mutant::on("W02") {
-        crate::lineage::plan_reads::check(frame, entity_name, view_oid, &lineage)?;
+        crate::lineage::plan_reads::check(
+            frame,
+            entity_name,
+            view_oid,
+            &*every_column_w03(&lineage)?,
+        )?;
     }
     let mut paths = local_paths(entity_name, &lineage);
     if let Some(keys) = group_keys {

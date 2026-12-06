@@ -5,6 +5,8 @@ mod register;
 mod relations;
 mod select;
 mod storage;
+mod tablespace;
+mod tiers;
 
 use derive::derive_as;
 pub(crate) use indexes::{ManagedIndex, index_name, key_index, managed_indexes};
@@ -18,6 +20,12 @@ use relations::{
     relation_exists, relation_oid, tview_exists,
 };
 pub use storage::{Compression, DataStorage, Storage, TOAST_TUPLE_TARGET};
+pub use tablespace::{
+    check_tablespaces, index_tablespace_of, move_relations, partitioned_clause, tablespace_clause,
+    tablespace_oid,
+};
+pub(crate) use tiers::current as current_tiers;
+pub use tiers::{TIER_COLUMN, Tiers, TiersDeclared, partition_name};
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +84,8 @@ pub(crate) struct Options<'a> {
     pub declarations: Option<Declarations>,
     /// The declared GraphQL type name; `None` for `PascalCase(entity)`.
     pub typename: Option<&'a str>,
+    /// The table is tiered, hot and cold (ADR 0318).
+    pub tiers: Option<&'a Tiers>,
     /// The owner of the TVIEW a rebuild restores, which the caller may change but
     /// need not be: the definition is analyzed as that owner, and the table is
     /// left empty for the rebuild to fill as the owner once it is restored, so the
@@ -176,6 +186,7 @@ fn create_tview_inner(
         storage,
         declarations,
         typename,
+        tiers,
         rebuilt_for,
     } = options;
     let declarations = declarations.unwrap_or_else(Declarations::defaults);
@@ -233,6 +244,7 @@ fn create_tview_inner(
         &declarations,
     )?;
     let lineage = &derivation.lineage;
+    check_tier_column(&tv_table_name, view_oid, tiers, lineage)?;
     // Refused before any lock: a table it may not attach refreshes to.
     let plan = crate::dependency::trigger_plan(lineage);
     crate::dependency::check_installable(&plan, &[], entity_name)?;
@@ -249,6 +261,7 @@ fn create_tview_inner(
         &lineage.identity.name,
         storage,
         view_oid,
+        tiers,
     )?;
 
     // A refresh reads every row of the tables the TVIEW reads: refused before
@@ -275,6 +288,7 @@ fn create_tview_inner(
             view_oid,
             lineage,
             &declarations.settings,
+            tiers,
         )?
     };
 
@@ -305,6 +319,7 @@ fn create_tview_inner(
         typename,
     }
     .write(declarations, false)?;
+    crate::catalog::row::set_tiers(entity_name, tiers.map(Tiers::settled_json))?;
 
     finish(
         entity_name,
@@ -316,6 +331,42 @@ fn create_tview_inner(
     Ok(rows)
 }
 
+/// Refuse a definition outputting the tier column, which is `pg_tviews`' to
+/// write, and for a tiered TVIEW one reading the current time or settled paths
+/// its `data` does not produce.
+fn check_tier_column(
+    tv_table_name: &str,
+    view_oid: pg_sys::Oid,
+    tiers: Option<&Tiers>,
+    lineage: &crate::lineage::Lineage,
+) -> TViewResult<()> {
+    if crate::utils::column_types(view_oid)?
+        .iter()
+        .any(|(name, _)| name == TIER_COLUMN)
+    {
+        return Err(TViewError::DefinitionRefused {
+            reason: format!(
+                "the definition of {tv_table_name} outputs a column named {TIER_COLUMN}, which \
+                 pg_tviews writes the tier of a tiered TVIEW's rows to: rename it"
+            ),
+        });
+    }
+    let Some(tiers) = tiers else {
+        return Ok(());
+    };
+    // A time refresh rewrites rows outside the write path that places them.
+    if !lineage.time_reads.is_empty() {
+        return Err(TViewError::DefinitionRefused {
+            reason: format!(
+                "{tv_table_name} reads the current time, and a tiered TVIEW may not: its \
+                 time refresh does not place rows in their tier. Drop option \"tiers\", or \
+                 read the time from a column"
+            ),
+        });
+    }
+    tiers.check_paths(lineage.data.as_ref())
+}
+
 /// Fill a new TVIEW's table from its backing view `view_oid`: a view that may
 /// return one key twice is refused first if it does, instead of failing on the primary
 /// key (ADR 0216). Returns the rows written.
@@ -325,6 +376,7 @@ fn fill_new(
     view_oid: pg_sys::Oid,
     lineage: &crate::lineage::Lineage,
     settings: &[(String, String)],
+    tiers: Option<&Tiers>,
 ) -> TViewResult<u64> {
     if lineage.keys_may_repeat {
         // The current user, the creator or a replace's owner frame, owns the new
@@ -346,7 +398,7 @@ fn fill_new(
             )
         })?;
     }
-    populate_initial_data(table, schema, view_oid, settings)
+    populate_initial_data(table, schema, view_oid, settings, tiers)
 }
 
 /// What follows a new TVIEW's registration: its indexes recorded, its backing
@@ -373,6 +425,7 @@ fn finish(
     crate::dependency::sync_tables(&plan.iter().map(|&(table, _)| table).collect::<Vec<_>>())?;
     crate::cache::invalidate_all();
     check_row_security(entity)?;
+    refuse_unlogged_reads(Some(entity))?;
     crate::audit::log_create(entity, definition)
 }
 
@@ -456,6 +509,7 @@ pub fn reregister_metadata(
     .write(declarations, true)?;
     crate::cache::invalidate_all();
     check_row_security(entity_name)?;
+    refuse_unlogged_reads(Some(entity_name))?;
     Ok(crate::dependency::trigger_plan(&derivation.lineage))
 }
 
@@ -566,5 +620,29 @@ pub(crate) fn plan_of(entity: &str, view_oid: pgrx::pg_sys::Oid) -> TViewResult<
     serde_json::to_value(&derivation.plan).map_err(|e| crate::TViewError::CatalogError {
         operation: format!("Encode the plan of tv_{entity}"),
         pg_error: e.to_string(),
+    })
+}
+
+/// Refuse a LOGGED TVIEW reading an UNLOGGED relation: a table, a partition
+/// of a root it reads, or another TVIEW's table. A crash or a promotion
+/// empties that relation without firing a trigger, and the TVIEW would keep
+/// rows whose sources are gone. An UNLOGGED TVIEW is emptied with it, and the
+/// next write refills it. Checks `entity`'s TVIEW, or every TVIEW when `None`
+/// (after DDL that may have made a relation UNLOGGED: the statement fails).
+///
+/// # Errors
+/// [`crate::TViewError::DefinitionRefused`] naming the TVIEW and the relation;
+/// a failed catalog read.
+pub(crate) fn refuse_unlogged_reads(entity: Option<&str>) -> TViewResult<()> {
+    let (Some(tview), Some(relation)) = crate::catalog::queries::unlogged_read(entity)? else {
+        return Ok(());
+    };
+    Err(crate::TViewError::DefinitionRefused {
+        reason: format!(
+            "{tview} is LOGGED and reads {relation}, which is UNLOGGED: a crash or a promotion \
+             empties {relation} without firing a trigger, and {tview} would keep rows whose \
+             sources are gone. Make {relation} LOGGED, or create {tview} with \
+             options => '{{\"logged\": false}}'"
+        ),
     })
 }

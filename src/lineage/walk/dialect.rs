@@ -11,11 +11,13 @@
 //! - a `pg_catalog` function that reads the session, the transaction, the server
 //!   or the statistics instead of the rows ([`session_reader`]), and
 //!   `SESSION_USER`;
-//! - `TABLESAMPLE`.
+//! - `TABLESAMPLE`;
+//! - a `jsonb_build_object` naming one literal key twice.
 //!
 //! Functions outside `pg_catalog` that are not immutable are also governed by
 //! `function_reads` (the tables they read); their bodies are not visible.
 
+use super::collect::const_text;
 use super::{Oid, cstr, elements, index, pg_guard, pg_sys, tag, view_query};
 use crate::error::{TViewError, TViewResult};
 
@@ -79,10 +81,12 @@ impl Walk {
                 .levels
                 .len()
                 .checked_sub(up + 1)
+                // walk: n/a(a Var, level or entry out of range: never built)
                 .and_then(|i| self.levels.get(i))?;
             let rtable = elements::<pg_sys::RangeTblEntry>((*query).rtable);
             let rte = *index((*var).varno)
                 .checked_sub(1)
+                // walk: n/a(a Var, level or entry out of range: never built)
                 .and_then(|i| rtable.get(i))?;
             let table = cstr(pg_sys::format_type_be_qualified(pg_sys::get_rel_type_id(
                 (*rte).relid,
@@ -124,6 +128,7 @@ fn function_refusal(funcid: Oid) -> Option<String> {
              written and store it in a column instead"
         ));
     }
+    // walk: n/a(a function neither volatile nor a session reader breaks no rule)
     let reads = builtin.then(|| session_reader(&name)).flatten()?;
     Some(format!(
         "the definition calls {shown}, which reads {reads}, not the rows: its value changes \
@@ -199,6 +204,45 @@ pub(crate) fn session_reader(name: &str) -> Option<&'static str> {
     Some(class)
 }
 
+/// A `jsonb_build_object` or `json_build_object` call naming one literal key
+/// twice: the object keeps one of the values, and which one the lineage follows
+/// is not what the call returns (#331).
+///
+/// SAFETY: `node` is a valid `FuncExpr`.
+unsafe fn repeated_key(node: *mut pg_sys::Node) -> Option<String> {
+    // SAFETY: a valid node; a catalog lookup by OID.
+    unsafe {
+        let f = node.cast::<pg_sys::FuncExpr>();
+        let funcid = (*f).funcid;
+        let schema = cstr(pg_sys::get_namespace_name(pg_sys::get_func_namespace(
+            funcid,
+        )));
+        let name = cstr(pg_sys::get_func_name(funcid));
+        if schema != "pg_catalog"
+            || !matches!(name.as_str(), "jsonb_build_object" | "json_build_object")
+            || (*f).funcvariadic
+        {
+            // walk: n/a(another function, or keys in one array: not a literal object)
+            return None;
+        }
+        let args = elements::<pg_sys::Node>((*f).args);
+        let mut seen = std::collections::HashSet::new();
+        for pair in args.chunks(2) {
+            let Some(key) = const_text(pair[0]) else {
+                // walk: n/a(a computed key: the data walk makes the shape opaque)
+                continue;
+            };
+            if !seen.insert(key.clone()) {
+                return Some(format!(
+                    "{name}() names the key \"{key}\" twice: the object keeps one of the \
+                     values, and a refresh may follow the other; give each key once"
+                ));
+            }
+        }
+        None
+    }
+}
+
 #[pg_guard]
 unsafe extern "C-unwind" fn check_function(funcid: Oid, ctx: *mut std::ffi::c_void) -> bool {
     // SAFETY: `ctx` is the Walk passed through `walker`.
@@ -217,6 +261,7 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
             return true;
         }
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => false,
             Some(pg_sys::NodeTag::T_Var) => {
                 walk.refused = walk.system_column(node.cast::<pg_sys::Var>());
@@ -266,6 +311,10 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
                 let done = pg_sys::query_tree_walker(query, Some(walker), ctx, flags.cast_signed());
                 walk.levels.pop();
                 done
+            }
+            Some(pg_sys::NodeTag::T_FuncExpr) if repeated_key(node).is_some() => {
+                walk.refused = repeated_key(node);
+                true
             }
             // walk: leaf(descend) every function the node calls is checked, then its children
             Some(_) => {

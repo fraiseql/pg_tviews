@@ -1,0 +1,179 @@
+Parsed test spec with 2 sessions
+
+starting permutation: p_begin p_reopen r_begin r_rename p_commit r_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1;
+step r_begin: BEGIN;
+step r_rename: UPDATE tb_customer SET name = 'ada!' WHERE pk_customer = 1; <waiting ...>
+step p_commit: COMMIT;
+step r_rename: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|c   |t    
+(2 rows)
+
+
+starting permutation: p_begin p_reopen r_begin r_total p_commit r_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1;
+step r_begin: BEGIN;
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1; <waiting ...>
+step p_commit: COMMIT;
+step r_total: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|c   |t    
+(2 rows)
+
+
+starting permutation: p_begin p_reopen r_begin r_recompute r_rename p_commit r_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1;
+step r_begin: BEGIN;
+step r_recompute: SET LOCAL pg_tviews.direct_patch_enabled = off;
+step r_rename: UPDATE tb_customer SET name = 'ada!' WHERE pk_customer = 1; <waiting ...>
+step p_commit: COMMIT;
+step r_rename: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|c   |t    
+(2 rows)
+
+
+starting permutation: r_begin r_rename p_begin p_reopen r_commit p_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step r_begin: BEGIN;
+step r_rename: UPDATE tb_customer SET name = 'ada!' WHERE pk_customer = 1;
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1; <waiting ...>
+step r_commit: COMMIT;
+step p_reopen: <... completed>
+step p_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|c   |t    
+(2 rows)
+
+
+starting permutation: r_begin r_total p_begin p_reopen r_commit p_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step r_begin: BEGIN;
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1;
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1; <waiting ...>
+step r_commit: COMMIT;
+step p_reopen: <... completed>
+step p_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+       2|c   |t    
+(2 rows)
+
+
+starting permutation: p_begin p_reopen r_begin r_t04 r_rename p_commit r_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1;
+step r_begin: BEGIN;
+step r_t04: SET LOCAL pg_tviews.test_mutant = 'T04';
+step r_rename: UPDATE tb_customer SET name = 'ada!' WHERE pk_customer = 1; <waiting ...>
+step p_commit: COMMIT;
+step r_rename: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |f    
+       2|c   |t    
+(2 rows)
+
+
+starting permutation: p_begin p_reopen r_begin r_t04 r_total p_commit r_commit r_check
+pg_tviews_create             
+-----------------------------
+TVIEW public.tv_order created
+(1 row)
+
+step p_begin: BEGIN;
+step p_reopen: UPDATE tb_order_status SET status = 'open' WHERE fk_order = 1;
+step r_begin: BEGIN;
+step r_t04: SET LOCAL pg_tviews.test_mutant = 'T04';
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1; <waiting ...>
+step p_commit: COMMIT;
+step r_total: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |f    
+       2|c   |t    
+(2 rows)
+

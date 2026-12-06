@@ -5,6 +5,7 @@
 #
 # Usage: PGHOST=… PGUSER=… ./test/bench/write_path/compare.sh <label>=<port> ... -- \
 #          [rounds] [seconds] [clients ...] [-- write ...]
+#   A write is writes/<name>.sql, or else reads/<name>.sql (a read of tv_*, e.g. post_point).
 #   LOAD_MAX=4        start a run only when the 1-minute load average is below this
 #   LOAD_DISCARD=8    discard a run whose machine was at this load or more when it ended,
 #                     plus half its clients (the run's own load)
@@ -54,7 +55,8 @@ for (( r = 1; r <= rounds; r++ )); do
         export PGPORT="${b#*=}"
         fresh_copy "$tpl" "$db"
         wait_quiet; l0="$(load)"
-        read -r tps ms wal < <(measure "$db" "$here/writes/$w.sql" "$secs" "$c" "${OPTS:-}")
+        f="$here/writes/$w.sql"; [[ -f $f ]] || f="$here/reads/$w.sql"
+        read -r tps ms wal < <(measure "$db" "$f" "$secs" "$c" "${OPTS:-}")
         l1="$(load)"; kept=yes; below "$l1" "$(( load_discard + c / 2 ))" || kept=no
         echo "$r,$w,$c,${b%%=*},$tps,$ms,$wal,$l0,$l1,$kept" | tee -a "$out"
       done

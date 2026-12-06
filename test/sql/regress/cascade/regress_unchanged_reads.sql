@@ -85,9 +85,13 @@ CREATE TABLE tb_region_2 PARTITION OF tb_region FOR VALUES IN (2);
 CREATE TABLE tb_shop (pk_shop int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), fk_region int);
 INSERT INTO tb_region (pk_region, zone, label) VALUES (1, 1, 'north'), (2, 2, 'south');
 INSERT INTO tb_shop VALUES (1, default, 1), (2, default, 2), (3, default, 1);
+-- (pk_region alone keys no row of the partitioned table: its rows are read
+-- aggregated, in the order of the rest of its key.)
 SELECT tviews.pg_tviews_create('tv_shop', $$
-    SELECT s.pk_shop, s.id, jsonb_build_object('region', r.label, 'zone', r.zone) AS data
-    FROM tb_shop s JOIN tb_region r ON r.pk_region = s.fk_region $$);
+    SELECT s.pk_shop, s.id, jsonb_build_object('regions',
+        (SELECT jsonb_agg(jsonb_build_object('region', r.label, 'zone', r.zone) ORDER BY r.zone)
+         FROM tb_region r WHERE r.pk_region = s.fk_region)) AS data
+    FROM tb_shop s $$);
 UPDATE tb_region SET zone = 2 WHERE pk_region = 1;
 UPDATE tb_region SET label = 'moved' WHERE pk_region = 2;
 UPDATE tb_region SET zone = 1, label = 'back' WHERE pk_region = 1;

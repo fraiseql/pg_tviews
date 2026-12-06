@@ -46,9 +46,17 @@ pub enum Counter {
     FullRefreshes,
     /// Microseconds spent refreshing.
     RefreshMicros,
+    /// Rows of a tiered TVIEW moved from cold to hot by a write (ADR 0318).
+    Promotions,
+    /// Rows of a tiered TVIEW moved from hot to cold by `pg_tviews_move_settled`.
+    Demotions,
 }
 
-const COUNTERS: usize = 10;
+const COUNTERS: usize = 12;
+
+/// Counters of rows moved between tiers: a transaction that does not commit
+/// moved none, so its additions are dropped where the others are kept.
+const COMMITTED_ONLY: [Counter; 2] = [Counter::Promotions, Counter::Demotions];
 
 /// One TVIEW's counters. `db` 0 marks a free slot (no database has OID 0): the
 /// all-zero slot is free, so zeroed memory is an empty table. `db`, `table` and
@@ -335,7 +343,14 @@ pub fn merge() {
 }
 
 fn merge_into(committing: bool) {
-    let local = LOCAL.with_borrow_mut(std::mem::take);
+    let mut local = LOCAL.with_borrow_mut(std::mem::take);
+    if !committing {
+        for (_, counts) in local.values_mut() {
+            for counter in COMMITTED_ONLY {
+                counts[counter as usize] = 0;
+            }
+        }
+    }
     if local.is_empty() || !available() {
         return;
     }

@@ -140,6 +140,7 @@ unsafe fn alias_reads(node: *mut pg_sys::Node) -> HashSet<(usize, i16)> {
         unsafe {
             let out = &mut *ctx.cast::<HashSet<(usize, i16)>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     let var = node.cast::<pg_sys::Var>();
@@ -168,6 +169,7 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
     unsafe {
         let walk = &mut *ctx.cast::<Walk>();
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => false,
             Some(pg_sys::NodeTag::T_Var) => {
                 walk.note(node.cast::<pg_sys::Var>());

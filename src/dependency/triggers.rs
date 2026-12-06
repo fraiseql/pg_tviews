@@ -68,18 +68,26 @@ const DELTA_DELETE: TriggerSpec = TriggerSpec {
     tag: "delta_d",
 };
 
-/// What every member of a partitioned base table's tree gets, the root excepted.
-/// PostgreSQL copies only row triggers onto partitions, and a statement trigger
-/// fires only on the table the statement names: a statement writing to a
-/// partition directly needs a flush trigger of its own, and a `TRUNCATE` of one
-/// a truncate trigger.
+/// What every member of a partitioned base table's tree gets, the root excepted,
+/// when the root has a row trigger. PostgreSQL copies only row triggers onto
+/// partitions, and a statement trigger fires only on the table the statement
+/// names: a statement writing to a partition directly needs a flush trigger of
+/// its own, and a `TRUNCATE` of one a truncate trigger.
 const PARTITION_MEMBER: &[TriggerSpec] = &[FLUSH, TRUNCATE];
+
+/// What every member of a partitioned `Delta` table's tree gets, the root
+/// excepted, when the tree maps statements (#341): the delta triggers too, over
+/// the transition tables of a statement naming that member.
+const PARTITION_MEMBER_DELTA: &[TriggerSpec] =
+    &[DELTA_INSERT, DELTA_UPDATE, DELTA_DELETE, FLUSH, TRUNCATE];
 
 pub use crate::catalog::readers::TriggerSet;
 
-/// The triggers a table gets for a reader of `set`.
-const fn specs(set: TriggerSet, partitioned: bool) -> &'static [TriggerSpec] {
-    match (set, partitioned) {
+/// The triggers a table gets for a reader of `set`. `by_row`: a partition tree
+/// with a foreign partition, whose `Delta` readers map row by row (`PostgreSQL`
+/// collects no transition rows from a foreign partition).
+const fn specs(set: TriggerSet, by_row: bool) -> &'static [TriggerSpec] {
+    match (set, by_row) {
         (TriggerSet::Row, _) | (TriggerSet::Delta, true) => &[ROW, FLUSH, TRUNCATE],
         (TriggerSet::Delta, false) => &[DELTA_INSERT, DELTA_UPDATE, DELTA_DELETE, FLUSH, TRUNCATE],
         (TriggerSet::TviewDelta, _) => &[DELTA_INSERT, DELTA_UPDATE, DELTA_DELETE],
@@ -113,6 +121,12 @@ pub fn trigger_plan(lineage: &crate::lineage::Lineage) -> TriggerPlan {
 /// after the fixed prefix puts the delta triggers before the flush.
 fn trigger_name(tag: &str, schema: &str, relname: &str) -> String {
     crate::utils::fit_identifier(format!("trg_tview_{tag}_on_{schema}_{relname}"))
+}
+
+/// The functions of every `pg_tviews` trigger, the guard's included, as an SQL
+/// list.
+pub fn all_handlers_sql() -> String {
+    format!("{}, '{GUARD_HANDLER}'", handlers_sql())
 }
 
 /// The functions of `pg_tviews`' triggers, as an SQL list.
@@ -197,8 +211,10 @@ pub struct TriggerProblems {
 /// backing view through views) and the triggers its lineage gives each table
 /// ([`TriggerSet`]): a table's set is the union of its readers'. Every
 /// partition of a partitioned table carrying a row trigger expects the
-/// `PARTITION_MEMBER` triggers; the copies `PostgreSQL` makes of the row trigger
-/// are not counted.
+/// `PARTITION_MEMBER` triggers, of one carrying delta triggers for a base table
+/// the `PARTITION_MEMBER_DELTA` ones; the copies `PostgreSQL` makes of the row
+/// trigger are not counted. A partition tree with a foreign partition maps
+/// row by row.
 ///
 /// # Errors
 /// Returns an error if the catalog query fails.
@@ -216,14 +232,18 @@ pub fn trigger_problems() -> TViewResult<TriggerProblems> {
              {reads} \
          ), \
          planned AS ( \
-             SELECT r.entity, r.relid, r.relkind, f.proname \
-             FROM reads r \
+             SELECT r.entity, r.relid, r.relkind, r.tview, f.proname \
+             FROM (SELECT r.*, r.relkind = 'p' AND EXISTS ( \
+                       SELECT 1 FROM pg_catalog.pg_partition_tree(r.relid) m \
+                       JOIN pg_catalog.pg_class c ON c.oid = m.relid \
+                       WHERE c.relkind = 'f') AS by_row \
+                   FROM reads r) r \
              CROSS JOIN (VALUES ('{ROW_HANDLER}'), ('{FLUSH_HANDLER}'), ('{DELTA_HANDLER}'), \
                                 ('{TRUNCATE_HANDLER}')) AS f(proname) \
              WHERE CASE \
                  WHEN r.tview THEN r.kind IN ('mapped', 'all_keys') \
                                    AND f.proname = '{DELTA_HANDLER}' \
-                 WHEN r.kind = 'local' OR (r.kind IN ('mapped', 'all_keys') AND r.relkind = 'p') \
+                 WHEN r.kind = 'local' OR (r.kind IN ('mapped', 'all_keys') AND r.by_row) \
                      THEN f.proname IN ('{ROW_HANDLER}', '{FLUSH_HANDLER}', '{TRUNCATE_HANDLER}') \
                  WHEN r.kind IN ('mapped', 'all_keys') \
                      THEN f.proname IN ('{DELTA_HANDLER}', '{FLUSH_HANDLER}', '{TRUNCATE_HANDLER}') \
@@ -238,8 +258,17 @@ pub fn trigger_problems() -> TViewResult<TriggerProblems> {
                  SELECT p.entity, m.relid::pg_catalog.oid, f.proname \
                  FROM planned p \
                  CROSS JOIN LATERAL pg_catalog.pg_partition_tree(p.relid) m \
+                 JOIN pg_catalog.pg_class mc ON mc.oid = m.relid AND mc.relkind <> 'f' \
                  CROSS JOIN (VALUES ('{FLUSH_HANDLER}'), ('{TRUNCATE_HANDLER}')) AS f(proname) \
                  WHERE p.relkind = 'p' AND p.proname = '{ROW_HANDLER}' AND m.relid <> p.relid \
+                 UNION ALL \
+                 SELECT p.entity, m.relid::pg_catalog.oid, p.proname \
+                 FROM planned p \
+                 CROSS JOIN LATERAL pg_catalog.pg_partition_tree(p.relid) m \
+                 WHERE p.relkind = 'p' AND NOT p.tview AND m.relid <> p.relid \
+                   AND p.proname IN ('{DELTA_HANDLER}', '{FLUSH_HANDLER}', '{TRUNCATE_HANDLER}') \
+                   AND EXISTS (SELECT 1 FROM planned d WHERE d.entity = p.entity \
+                               AND d.relid = p.relid AND d.proname = '{DELTA_HANDLER}') \
              ) e \
              GROUP BY relid, proname \
          ) \
@@ -381,6 +410,8 @@ struct Member {
     relid: pg_sys::Oid,
     root: pg_sys::Oid,
     partitioned: bool,
+    /// A foreign table.
+    foreign: bool,
     /// No trigger watches it (a materialized view, a foreign table, a sequence):
     /// a plan reads it, but it gets no trigger, as at creation ([`trigger_plan`]).
     unwatched: bool,
@@ -412,6 +443,7 @@ fn members(tables: &[pg_sys::Oid]) -> TViewResult<Vec<Member>> {
                         relid,
                         root,
                         partitioned,
+                        foreign: relkind.cast_unsigned() == b'f',
                         unwatched: crate::lineage::Unwatched::of_relkind(relkind.cast_unsigned())
                             .is_some(),
                     }),
@@ -461,30 +493,34 @@ pub fn sync_tables(tables: &[pg_sys::Oid]) -> TViewResult<()> {
     let readers = |relid: pg_sys::Oid, partitioned: bool| {
         crate::catalog::readers::TableReaders::from_plans(&plans, relid, partitioned)
     };
-    for member in members(tables)? {
+    let members = members(tables)?;
+    // Trees with a foreign partition map their `Delta` readers' rows one by one.
+    let by_row = |root: pg_sys::Oid| members.iter().any(|m| m.root == root && m.foreign);
+    for member in &members {
         let mut wanted: Vec<&TriggerSpec> = Vec::new();
         if member.unwatched {
             let keep = kept_whole || kept.contains(&member.relid);
-            sync_table(&member, &wanted, keep)?;
+            sync_table(member, &wanted, keep)?;
             continue;
         }
+        // A member of a partition tree (the root partitioned) with a foreign one.
+        let tree_by_row =
+            (member.partitioned || member.relid != member.root) && by_row(member.root);
         for reader in &readers(member.relid, member.partitioned).readers {
-            wanted.extend(specs(reader.set, member.partitioned));
+            wanted.extend(specs(reader.set, tree_by_row));
         }
         if member.relid != member.root {
-            // SAFETY: a syscache lookup by OID.
-            let root_partitioned = unsafe { pg_sys::get_rel_relkind(member.root) }
-                == pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed();
-            if readers(member.root, root_partitioned)
-                .row()
-                .next()
-                .is_some()
-            {
+            let root = readers(member.root, true);
+            let sets = || root.readers.iter().map(|r| r.set);
+            if sets().any(|s| s == TriggerSet::Row || (s == TriggerSet::Delta && tree_by_row)) {
                 wanted.extend(PARTITION_MEMBER);
+            }
+            if sets().any(|s| s == TriggerSet::Delta) && !tree_by_row {
+                wanted.extend(PARTITION_MEMBER_DELTA);
             }
         }
         let keep = kept_whole || kept.contains(&member.relid) || kept.contains(&member.root);
-        sync_table(&member, &wanted, keep)?;
+        sync_table(member, &wanted, keep)?;
     }
     Ok(())
 }

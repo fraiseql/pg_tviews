@@ -23,7 +23,7 @@ BEGIN IF NOT ok THEN RAISE EXCEPTION 'FAIL: %', msg; END IF; END $$;
 SET ROLE regress_rdc_owner_a;
 CREATE TABLE tb_item (pk_item int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(),
                       title text);
-CREATE TABLE tb_extra (pk_extra int PRIMARY KEY, fk_item int, label text);
+CREATE TABLE tb_extra (pk_extra int PRIMARY KEY, fk_item int UNIQUE, label text);
 INSERT INTO tb_item (pk_item, title) VALUES (1, 'a');
 INSERT INTO tb_extra VALUES (1, 1, 'x');
 SELECT tviews.pg_tviews_create('tv_item', $$

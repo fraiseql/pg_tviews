@@ -13,6 +13,8 @@
 --   pre-check names it).
 -- - tv_rls: row security applies to upgrade_rls_owner on the table its TVIEW
 --   reads, which this release refuses.
+-- - tv_part: its definition reads a partition directly, which this release
+--   refuses (writes routed through the root are not seen by it).
 
 \set ON_ERROR_STOP on
 SET client_min_messages TO WARNING;
@@ -41,7 +43,11 @@ CREATE TABLE tb_rls (pk_rls int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random
                      title text);
 CREATE TABLE tb_col (pk_col int PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(),
                      title text);
+CREATE TABLE tb_part (pk_part int, id uuid NOT NULL DEFAULT gen_random_uuid(), region text,
+                      title text, PRIMARY KEY (pk_part, region)) PARTITION BY LIST (region);
+CREATE TABLE tb_part_eu PARTITION OF tb_part FOR VALUES IN ('eu');
 INSERT INTO tb_kept (pk_kept, title) VALUES (1, 'k1');
+INSERT INTO tb_part (pk_part, region, title) VALUES (1, 'eu', 'p1');
 INSERT INTO tb_col (pk_col, title) VALUES (1, 'c1');
 INSERT INTO tb_forced (pk_forced, name) VALUES (1, 'f1'), (2, 'f2');
 INSERT INTO tb_lost (pk_lost, title) VALUES (1, 'l1');
@@ -49,6 +55,8 @@ INSERT INTO tb_rls (pk_rls, title) VALUES (1, 'r1');
 
 SELECT pg_tviews_create('tv_kept', $$
     SELECT pk_kept, id, jsonb_build_object('title', title) AS data FROM tb_kept $$);
+SELECT pg_tviews_create('tv_part', $$
+    SELECT pk_part, id, jsonb_build_object('title', title) AS data FROM tb_part_eu $$);
 -- name is copied (a patch), note is read by nothing (a skip).
 SELECT pg_tviews_create('tv_forced', $$
     SELECT pk_forced, id, jsonb_build_object('name', name) AS data FROM tb_forced $$);

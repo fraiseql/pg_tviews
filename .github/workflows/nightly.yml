@@ -99,6 +99,13 @@ jobs:
           GEN_COVERAGE="$RUNNER_TEMP/gen-coverage.txt" MODES="$MODES_ALL" \
             ./test/sql/differential/gen/run.sh 20 "${day}1 ${day}2 ${day}3" 60
 
+      # DDL between the writes (a replaced view or function, a retype, a dropped
+      # unique index): every TVIEW is followed in the statement.
+      - name: Generated shapes with DDL steps
+        run: |
+          day="$(date -u +%Y%m%d)"
+          GEN_FEATURES=ddl ./test/sql/differential/gen/run.sh 20 "${day}4 ${day}5" 60
+
       # Every production of docs/reference/dialect.toml the generator draws is reached:
       # created, or refused with its SQLSTATE. Fixed seeds known to reach each, with
       # the night's seeds above.

@@ -1,0 +1,147 @@
+Parsed test spec with 2 sessions
+
+starting permutation: m_begin m_move r_begin r_rename m_commit r_commit r_check
+step m_begin: BEGIN;
+step m_move: SELECT tviews.pg_tviews_move_settled('tv_order');
+pg_tviews_move_settled
+----------------------
+                     1
+(1 row)
+
+step r_begin: BEGIN;
+step r_rename: UPDATE tb_customer SET name = 'ada!' WHERE pk_customer = 1; <waiting ...>
+step m_commit: COMMIT;
+step r_rename: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|c   |t    
+(1 row)
+
+
+starting permutation: m_begin m_move r_begin r_total m_commit r_commit r_check
+step m_begin: BEGIN;
+step m_move: SELECT tviews.pg_tviews_move_settled('tv_order');
+pg_tviews_move_settled
+----------------------
+                     1
+(1 row)
+
+step r_begin: BEGIN;
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1; <waiting ...>
+step m_commit: COMMIT;
+step r_total: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|c   |t    
+(1 row)
+
+
+starting permutation: m_begin m_move r_begin r_recompute r_total m_commit r_commit r_check
+step m_begin: BEGIN;
+step m_move: SELECT tviews.pg_tviews_move_settled('tv_order');
+pg_tviews_move_settled
+----------------------
+                     1
+(1 row)
+
+step r_begin: BEGIN;
+step r_recompute: SET LOCAL pg_tviews.direct_patch_enabled = off;
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1; <waiting ...>
+step m_commit: COMMIT;
+step r_total: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|c   |t    
+(1 row)
+
+
+starting permutation: r_begin r_total m_begin m_move r_commit m_commit r_check
+step r_begin: BEGIN;
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1;
+step m_begin: BEGIN;
+step m_move: SELECT tviews.pg_tviews_move_settled('tv_order');
+pg_tviews_move_settled
+----------------------
+                     0
+(1 row)
+
+step r_commit: COMMIT;
+step m_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|h   |t    
+(1 row)
+
+
+starting permutation: m_begin m_move r_begin r_t04 r_rename m_commit r_commit r_check
+step m_begin: BEGIN;
+step m_move: SELECT tviews.pg_tviews_move_settled('tv_order');
+pg_tviews_move_settled
+----------------------
+                     1
+(1 row)
+
+step r_begin: BEGIN;
+step r_t04: SET LOCAL pg_tviews.test_mutant = 'T04';
+step r_rename: UPDATE tb_customer SET name = 'ada!' WHERE pk_customer = 1; <waiting ...>
+step m_commit: COMMIT;
+step r_rename: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|c   |f    
+(1 row)
+
+
+starting permutation: m_begin m_move r_begin r_t04 r_total m_commit r_commit r_check
+step m_begin: BEGIN;
+step m_move: SELECT tviews.pg_tviews_move_settled('tv_order');
+pg_tviews_move_settled
+----------------------
+                     1
+(1 row)
+
+step r_begin: BEGIN;
+step r_t04: SET LOCAL pg_tviews.test_mutant = 'T04';
+step r_total: UPDATE tb_order SET total = 11 WHERE pk_order = 1; <waiting ...>
+step m_commit: COMMIT;
+step r_total: <... completed>
+step r_commit: COMMIT;
+step r_check: 
+  SELECT coalesce(t.pk_order, v.pk_order) AS pk_order, t.tviews_tier AS tier,
+         t.data = v.data AS fresh
+  FROM tv_order t FULL JOIN tviews.public__tv_order v USING (pk_order) ORDER BY 1;
+
+pk_order|tier|fresh
+--------+----+-----
+       1|c   |f    
+(1 row)
+

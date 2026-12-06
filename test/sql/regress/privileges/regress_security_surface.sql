@@ -83,6 +83,8 @@ INSERT INTO public.maintenance VALUES
     -- suspending refresh: an operator's (E1-06)
     ('tviews.pg_tviews_suspend_triggers()'),
     ('tviews.pg_tviews_resume_triggers()'),
+    -- the move of settled rows to the cold tier: an operator's (ADR 0318)
+    ('tviews.pg_tviews_move_settled(text,integer)'),
     -- a value lock's tag: superusers only
     ('tviews.pg_tviews_value_lock_tag(regclass,text,text)');
 DO $$
@@ -122,7 +124,7 @@ BEGIN
            'tviews.pg_tviews_create(text,text,jsonb)',
            'tviews.pg_tviews_create_or_replace(text,text,jsonb)',
            'tviews.pg_tviews_drop(text,boolean,boolean)', 'tviews.pg_tviews_refresh(text)',
-           'tviews.pg_tviews_reregister(text)',
+           'tviews.pg_tviews_reregister(text)', 'tviews.pg_tviews_verify(text)',
            'tviews.pg_tviews_refresh_time_dependent(text)', 'tviews.pg_tviews_time_boundary()',
            'tviews.pg_tviews_ensure_propagation_indexes(text,boolean)',
            'tviews.pg_tviews_reset_stats(text)',
@@ -130,8 +132,6 @@ BEGIN
            'tviews.pg_tviews_show_mapping_query(text,oid)',
            'tviews.pg_tviews_show_read_sets(text,oid)',
            'tviews.pg_tviews_handle_dropped(text)',
-           -- a base table's rows, UPDATE on the table checked
-           'tviews.pg_tviews_resync(regclass,bigint[])',
            -- triggers and event triggers
            'tviews.pg_tview_trigger_handler()', 'tviews.pg_tview_delta_trigger()',
            'tviews.pg_tview_flush_trigger()', 'tviews.pg_tview_truncate_trigger()',

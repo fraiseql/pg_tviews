@@ -83,19 +83,19 @@ SELECT must((SELECT count(*) FROM tv_post) = 0, 'rebuild_all() refilled the trus
 SELECT assert_fresh('tv_user', 'pk_user', 'tv_user after rebuild_all');
 SELECT pg_tviews_refresh('post');
 
--- 4b. The health check's `contents` probes a trusted UNLOGGED TVIEW like a
---     LOGGED one, and lists a reset one as not checked: its refill is pending.
+-- 4b. The health check's `freshness` compares a trusted UNLOGGED TVIEW like a
+--     LOGGED one, and lists a reset one as not compared: its refill is pending.
 TRUNCATE tv_post;
-SELECT must(status = 'WARNING' AND message LIKE 'empty while their definition yields rows: public.tv_post%',
-            'contents on an emptied trusted UNLOGGED TVIEW: ' || status || ' ' || message)
-FROM pg_tviews_check_health() WHERE component = 'contents';
+SELECT must(status = 'ERROR' AND message LIKE 'stored rows differ from their definition: public.tv_post%',
+            'freshness on an emptied trusted UNLOGGED TVIEW: ' || status || ' ' || message)
+FROM pg_tviews_check_health() WHERE component = 'freshness';
 DELETE FROM tviews.pg_tview_valid WHERE entity = 'post';
-SELECT must(status = 'WARNING' AND message LIKE 'not checked: public.tv_post (unlogged, refill pending)%',
-            'contents on a reset UNLOGGED TVIEW: ' || status || ' ' || message)
-FROM pg_tviews_check_health() WHERE component = 'contents';
+SELECT must(status = 'OK' AND message LIKE '%not compared: public.tv_post (unlogged, refill pending)%',
+            'freshness on a reset UNLOGGED TVIEW: ' || status || ' ' || message)
+FROM pg_tviews_check_health() WHERE component = 'freshness';
 SELECT pg_tviews_refresh('post');
-SELECT must(status = 'OK', 'contents after the refill: ' || message)
-FROM pg_tviews_check_health() WHERE component = 'contents';
+SELECT must(status = 'OK', 'freshness after the refill: ' || message)
+FROM pg_tviews_check_health() WHERE component = 'freshness';
 
 -- 5. A LOGGED TVIEW has no row and is never refilled; switching persistence
 --    keeps the rows right, and switching a reset TVIEW to LOGGED fills it first.
@@ -107,18 +107,22 @@ SELECT must(EXISTS (SELECT 1 FROM tviews.pg_tview_valid WHERE entity = 'user'),
             'a TVIEW switched to UNLOGGED has no row');
 TRUNCATE tv_post;
 DELETE FROM tviews.pg_tview_valid WHERE entity = 'post';
+-- (A LOGGED TVIEW may not read an UNLOGGED one: tv_user first.)
+ALTER TABLE tv_user SET LOGGED;
 ALTER TABLE tv_post SET LOGGED;
 SELECT assert_fresh('tv_post', 'pk_post', 'a reset TVIEW switched to LOGGED');
 ALTER TABLE tv_post SET UNLOGGED;
+ALTER TABLE tv_user SET UNLOGGED;
 
 -- 6. The row follows the TVIEW's table: created with it, gone with it.
 SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 2, 'not one row per UNLOGGED TVIEW');
 SELECT pg_tviews_drop('tv_post');
 SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 1, 'a dropped TVIEW kept its row');
+ALTER TABLE tv_user SET LOGGED;
 SELECT pg_tviews_create('tv_post', $$
     SELECT p.pk_post, p.id, p.fk_user, jsonb_build_object('title', p.title, 'author', u.data) AS data
     FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user $$);
-SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 1, 'a LOGGED TVIEW got a row');
+SELECT must((SELECT count(*) FROM tviews.pg_tview_valid) = 0, 'a LOGGED TVIEW got a row');
 
 -- 7. Only pg_tviews writes the rows.
 SELECT must(NOT has_table_privilege('public', 'tviews.pg_tview_valid', 'INSERT, DELETE, UPDATE'),

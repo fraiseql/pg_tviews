@@ -94,26 +94,86 @@ pub(super) fn suspended() -> bool {
     crate::suspend::is_suspended()
 }
 
+/// Whether `rel`, a partition a row was written to, carries `pg_tviews`' delta
+/// triggers: its tree maps statements from transition tables (#341), not rows.
+///
+/// SAFETY: `rel` is the relation of a firing trigger, valid for the call.
+pub unsafe fn maps_statements(rel: pg_sys::Relation) -> bool {
+    // SAFETY: per the contract; `numtriggers` bounds the `triggers` array.
+    unsafe {
+        let desc = (*rel).trigdesc;
+        if desc.is_null() || !(*desc).trig_insert_new_table {
+            return false;
+        }
+        let count = usize::try_from((*desc).numtriggers).unwrap_or(0);
+        (0..count).any(|i| is_delta_function((*(*desc).triggers.add(i)).tgfoid))
+    }
+}
+
+thread_local! {
+    static DELTA_FUNCTION: std::cell::Cell<pg_sys::Oid> =
+        const { std::cell::Cell::new(pg_sys::InvalidOid) };
+}
+
+/// Whether `function` is `pg_tviews`' delta trigger function, in the extension's
+/// schema: a function of that name elsewhere is not.
+fn is_delta_function(function: pg_sys::Oid) -> bool {
+    if DELTA_FUNCTION.get() == function {
+        return true;
+    }
+    // SAFETY: syscache lookups by OID; null when the function or schema is gone.
+    let found = unsafe {
+        let name = pg_sys::get_func_name(function);
+        if name.is_null() {
+            return false;
+        }
+        let same = std::ffi::CStr::from_ptr(name) == c"pg_tview_delta_trigger";
+        pg_sys::pfree(name.cast());
+        same && {
+            let schema = pg_sys::get_namespace_name(pg_sys::get_func_namespace(function));
+            !schema.is_null() && {
+                let ours =
+                    std::ffi::CStr::from_ptr(schema).to_str() == Ok(crate::utils::ext_schema());
+                pg_sys::pfree(schema.cast());
+                ours
+            }
+        }
+    };
+    if found {
+        DELTA_FUNCTION.set(function);
+    }
+    found
+}
+
 /// Statement-level trigger over the transition tables of a `mapped` or
-/// `all_keys` table: one per event and table, mapping the statement's rows for
-/// every TVIEW the table's delta triggers serve.
+/// `all_keys` table, or of a member of its partition tree: one per event and
+/// table, mapping the statement's rows for every TVIEW the table's delta
+/// triggers serve.
 #[pg_trigger]
 #[allow(clippy::unnecessary_wraps)] // Reason: pgrx #[pg_trigger] requires a Result return type
 fn pg_tview_delta_trigger<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     crate::revision::check();
     crate::concurrency::require_read_committed();
     require_level(trigger, false);
     require_table_trigger(trigger);
-    let table_oid = match trigger.relation() {
+    let named = match trigger.relation() {
         Ok(rel) => rel.oid(),
         Err(e) => crate::TViewError::TriggerMisused {
             reason: format!("pg_tviews: delta trigger without a relation: {e}"),
         }
         .raise(),
     };
+    // A statement naming a member of a partition tree: what the plans read is the
+    // tree's root, its columns numbered as the root numbers them.
+    let table_oid = crate::catalog::partition_root(named)
+        .unwrap_or_else(|e| e.raise_in("pg_tviews: could not resolve the partition root"));
     let readers = crate::catalog::table_readers(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not read the propagation plans"));
     let entities: Vec<&str> = readers.delta().collect();
@@ -175,6 +235,10 @@ fn pg_tview_truncate_trigger<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     crate::revision::check();
     crate::concurrency::require_read_committed();
     require_table_trigger(trigger);

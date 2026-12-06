@@ -4,6 +4,40 @@ A release updates from the release before it, with one `ALTER EXTENSION pg_tview
 UPDATE`. Between installing the new package and running that update, pg_tviews refuses
 every write to the TVIEWs' base tables: plan a short write outage per database.
 
+The SQL on this page runs in order in a fresh database, on these TVIEWs:
+
+```sql
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_user (
+    pk_user bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    name    text NOT NULL
+);
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    fk_user bigint NOT NULL REFERENCES tb_user,
+    title   text NOT NULL
+);
+CREATE TABLE tb_lost (
+    pk_lost bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid()
+);
+SELECT tviews.pg_tviews_create('tv_user', $$
+    SELECT pk_user, id, jsonb_build_object('id', id, 'name', name) AS data FROM tb_user
+$$);
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT p.pk_post, p.id, p.fk_user,
+           jsonb_build_object('id', p.id, 'title', p.title, 'author', u.data) AS data
+    FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+$$);
+SELECT tviews.pg_tviews_create('tv_lost', $$
+    SELECT pk_lost, id, jsonb_build_object('id', id) AS data FROM tb_lost
+$$);
+```
+
 ## Why the window refuses writes
 
 The library and each database's catalog carry a catalog revision. A library swapped in
@@ -63,7 +97,8 @@ Do it in each database that has the extension.
    ```sql
    SELECT * FROM tviews.pg_tviews_check_health() WHERE status <> 'OK';
    ```
-   The `reregister` component names every TVIEW the update left to re-register.
+   The `reregister` component (an `ERROR`) names every TVIEW the update left to
+   re-register; the `invalid` component names them too, as refusing reads.
 
 ### What the update leaves behind
 
@@ -74,17 +109,16 @@ update's WARNING names it with the first line of its error:
 WARNING:  pg_tviews: 2 TVIEW(s) could not be re-derived and need re-registration: tv_lost: Failed to re-register TVIEW lost: the roles reading for it may no longer read what they read: tv_lost (app_owner lacks SELECT on public.tb_lost); …; tv_rls: Failed to re-register TVIEW rls: row security applies to role app_owner on table public.tb_rls, which tv_rls reads
 ```
 
-Until it is fixed and re-registered:
+Until it is fixed and re-registered, it is marked invalid (`refused`, see
+[the invalid state](../reference/api.md#the-invalid-state)):
 
-- its plan is the earlier release's, and nothing it says is trusted: every write to a
-  table it reads refreshes its rows from its backing view, with no column skipped and
-  nothing patched;
-- a refresh still fails where its definition no longer holds: `42501` when a role
-  reading for it may no longer read a relation, `42P16` when row security applies to
-  such a role on a table it reads ([security](security.md#row-security-on-the-tables-a-tview-reads)).
-  The writing statement fails; the TVIEW's rows stay those of the last refresh;
-- `pg_tviews_check_health()` names it (component `reregister`), with why when this
-  release's checks know.
+- a read of it fails (`55000`), the error naming the TVIEW and the hint its repair;
+  a TVIEW embedding it is refused its reads too;
+- writes to the tables it reads go through and refresh nothing of it, but for row
+  security applying to a role it reads as, which still fails the writing statement
+  (`42P16`, [security](security.md#row-security-on-the-tables-a-tview-reads));
+- `pg_tviews_check_health()` names it as an `ERROR` (components `reregister`, with
+  why when this release's checks know, and `invalid`).
 
 The usual causes, and the fix: a role reading for the TVIEW lost a privilege (grant it
 again; the health check's `owner_reads` names it); row security applies on a table it
@@ -96,8 +130,13 @@ refuses (restore it, or replace the TVIEW). Then:
 SELECT tviews.pg_tviews_reregister('tv_lost');   -- or pg_tviews_reregister_all()
 ```
 
-Or drop the TVIEW. A TVIEW left behind blocks nothing else: the other TVIEWs, and
-writes to tables it does not read, work as usual.
+A re-registration that passes rebuilds the TVIEW's rows, and those of the TVIEWs
+reading it, and clears the mark. A definition this release refuses (one reading a
+partition directly, say) is fixed by replacing the TVIEW with
+`pg_tviews_create_or_replace()`, which repairs it the same way.
+
+Or drop the TVIEW. A TVIEW left behind blocks nothing else: the other TVIEWs that do
+not read it, and writes to tables it does not read, work as usual.
 
 ### Pre-check
 
@@ -164,6 +203,15 @@ JOIN pg_catalog.pg_depend d
 JOIN pg_catalog.pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
 WHERE NOT pg_catalog.has_column_privilege(v.relowner, d.refobjid, d.refobjsubid::pg_catalog.int2, 'SELECT')
 ORDER BY 1, 2, 3, 4;
+
+-- What 0.1.0-beta.43 also refuses: a definition that reads a partition directly
+-- rather than its partitioned table.
+SELECT DISTINCT m.table_oid::pg_catalog.regclass AS tview,
+       r.relid::pg_catalog.regclass AS partition
+FROM tviews.reads r
+JOIN tviews.pg_tview_meta m ON m.entity = r.entity
+JOIN pg_catalog.pg_class c ON c.oid = r.relid AND c.relispartition
+ORDER BY 1, 2;
 ```
 <!-- upgrade-precheck:end -->
 

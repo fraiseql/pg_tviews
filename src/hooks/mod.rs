@@ -13,9 +13,13 @@ use pgrx::prelude::*;
 use std::ffi::CStr;
 
 mod ctas;
+mod definitions;
 mod indexes;
 mod statements;
 mod tables;
+mod tablespaces;
+mod tiers;
+mod triggers;
 
 use ctas::{
     CTAS_HINT, Ctas, CtasTarget, create_tview_from_ctas, inspect_create_table_as, skipped_or_raise,
@@ -30,6 +34,10 @@ use statements::{
     value_rewrite_of,
 };
 use tables::handle_drop_table;
+use triggers::{
+    SubscriptionDdl, TriggerDdl, UnboundCopy, replica_writes_of, subscription_ddl_of,
+    trigger_ddl_of, unbound_copy_of,
+};
 
 use crate::TViewError;
 use crate::ddl::drop_tview;
@@ -166,6 +174,10 @@ unsafe extern "C-unwind" fn tview_process_utility_hook(
         return;
     }
 
+    // Whether pg_tviews issued the statement in its own work (a backing view
+    // replaced by pg_tviews_create_or_replace): read before the guards below
+    // open pg_tviews' own frame.
+    let ours = crate::owner::in_extension_work();
     let pass_through = {
         let _internal = crate::internal_ddl::InternalDdl::begin();
         // What pg_tviews does about the statement resolves nothing on the caller's
@@ -173,7 +185,7 @@ unsafe extern "C-unwind" fn tview_process_utility_hook(
         let _path = crate::owner::CatalogPath::pin();
         flush_before_transaction_end(call);
         // SAFETY: the hook's statement.
-        let follow_ups = unsafe { FollowUps::of(call.pstmt) };
+        let follow_ups = unsafe { FollowUps::of(call.pstmt, ours) };
         let pass_through = handle(decide(call).unwrap_or_else(|e| e.raise()), &mut call);
         pass_through.then(|| {
             follow_ups.prepare();
@@ -506,6 +518,9 @@ struct FollowUps {
     /// Partitions dropped, detached or truncated: their rows leave the TVIEWs over
     /// the tree.
     leaving_partitions: Vec<(pg_sys::Oid, bool)>,
+    /// The roots of the foreign partitions among them: a tree without one maps
+    /// statements, its triggers made again after the statement (#341).
+    foreign_leaving_roots: Vec<pg_sys::Oid>,
     /// A TVIEW's table renamed or moved: its backing view's name follows.
     table_move: Option<pg_sys::Oid>,
     /// GRANT / REVOKE or an owner change: the backing views follow.
@@ -529,16 +544,38 @@ struct FollowUps {
     /// table as: the TVIEWs refused before it; it is refused when it makes
     /// another one so.
     row_security_before: Option<Vec<String>>,
+    /// `pg_tviews`' triggers disabled, switched or dropped by hand.
+    trigger_ddl: Option<TriggerDdl>,
+    /// Tables a `COPY FROM` or a `TRUNCATE` writes in replica mode.
+    replica_writes: Vec<(pg_sys::Oid, &'static str)>,
+    /// Relations moved to another tablespace.
+    tablespace_move: Option<tablespaces::TablespaceMove>,
+    /// A tiered TVIEW's partitions added, removed, renamed or moved.
+    tier_ddl: Option<tiers::TierDdl>,
+    /// A subscription created or given publications.
+    subscription_ddl: Option<SubscriptionDdl>,
+    /// A catalog load the rebind trigger does not see.
+    unbound_copy: Option<UnboundCopy>,
+    /// A view or function a TVIEW reaches, replaced or altered.
+    definition_change: Option<definitions::DefinitionChange>,
+    /// DDL that may leave a LOGGED TVIEW reading an UNLOGGED relation: `SET
+    /// UNLOGGED` of what it reads, `SET LOGGED` of the TVIEW, a partition
+    /// created or attached.
+    may_unlog_source: bool,
 }
 
 impl FollowUps {
+    /// `ours`: `pg_tviews` issued the statement in its own work; a definition it
+    /// changes there is its own to follow.
+    ///
     /// SAFETY: `pstmt` is null or the hook's valid statement.
-    unsafe fn of(pstmt: *mut pg_sys::PlannedStmt) -> Self {
+    unsafe fn of(pstmt: *mut pg_sys::PlannedStmt, ours: bool) -> Self {
         if !extension_installed() {
             return Self {
                 column_rename: None,
                 partition_ddl: None,
                 leaving_partitions: Vec::new(),
+                foreign_leaving_roots: Vec::new(),
                 table_move: None,
                 privileges_change: None,
                 extension_drop: None,
@@ -547,6 +584,14 @@ impl FollowUps {
                 persistence_change: None,
                 value_rewrite: None,
                 row_security_before: None,
+                trigger_ddl: None,
+                replica_writes: Vec::new(),
+                tablespace_move: None,
+                tier_ddl: None,
+                subscription_ddl: None,
+                unbound_copy: None,
+                definition_change: None,
+                may_unlog_source: false,
             };
         }
         // SAFETY: as above.
@@ -556,11 +601,25 @@ impl FollowUps {
             })
         });
         // SAFETY: as above.
+        let leaving_partitions = unsafe { leaving_partitions_of(pstmt) };
+        let foreign_leaving_roots = leaving_partitions
+            .iter()
+            // SAFETY: a syscache lookup by OID.
+            .filter(|&&(partition, _)| unsafe { pg_sys::get_rel_relkind(partition) }
+                == pg_sys::RELKIND_FOREIGN_TABLE.cast_signed())
+            .map(|&(partition, _)| {
+                crate::catalog::partition_root(partition).unwrap_or_else(|e| {
+                    e.raise_in("pg_tviews: could not resolve the partition root")
+                })
+            })
+            .collect();
+        // SAFETY: as above.
         unsafe {
             Self {
                 column_rename: column_rename_of(pstmt),
                 partition_ddl: partition_ddl_of(pstmt),
-                leaving_partitions: leaving_partitions_of(pstmt),
+                leaving_partitions,
+                foreign_leaving_roots,
                 table_move: table_move_of(pstmt),
                 privileges_change: privileges_change_of(pstmt),
                 extension_drop,
@@ -584,12 +643,63 @@ impl FollowUps {
                         .map(|(entity, _)| entity)
                         .collect()
                 }),
+                trigger_ddl: (!crate::revision::in_own_script())
+                    .then(|| trigger_ddl_of(pstmt))
+                    .flatten(),
+                replica_writes: replica_writes_of(pstmt),
+                // A replace moves a TVIEW's relations itself.
+                tablespace_move: (!ours && !crate::revision::in_own_script())
+                    .then(|| tablespaces::tablespace_move_of(pstmt))
+                    .flatten(),
+                // A replace, a drop and a rename create, drop and rename them.
+                tier_ddl: if ours || crate::revision::in_own_script() || test_allow_tier_ddl() {
+                    None
+                } else {
+                    tiers::tier_ddl_of(pstmt).unwrap_or_else(|e| e.raise())
+                },
+                subscription_ddl: subscription_ddl_of(pstmt).unwrap_or_else(|e| e.raise()),
+                unbound_copy: unbound_copy_of(pstmt).unwrap_or_else(|e| e.raise()),
+                definition_change: if ours {
+                    None
+                } else {
+                    definitions::definition_change_of(pstmt).unwrap_or_else(|e| e.raise())
+                },
+                may_unlog_source: !crate::revision::in_own_script()
+                    && (persistence_change_of(pstmt).is_some()
+                        || partition_ddl_of(pstmt)
+                            .is_some_and(|d| !d.tables.is_empty() || !d.attached.is_empty())),
             }
         }
     }
 
     /// What must happen before `PostgreSQL` runs the statement.
     fn prepare(&self) {
+        for &(relid, what) in &self.replica_writes {
+            if let Err(e) = crate::replica_role::refuse_write(relid, what) {
+                e.raise();
+            }
+        }
+        if let Some(ddl) = &self.trigger_ddl
+            && let Err(e) = ddl.refuse()
+        {
+            e.raise();
+        }
+        if let Some(moved) = &self.tablespace_move
+            && let Err(e) = moved.refuse()
+        {
+            e.raise();
+        }
+        if let Some(ddl) = &self.tier_ddl
+            && let Err(e) = ddl.refuse()
+        {
+            e.raise();
+        }
+        if let Some(ddl) = &self.partition_ddl {
+            // SAFETY: the statement's parse tree outlives the statement.
+            if let Err(e) = unsafe { ddl.refuse_attaching_read() } {
+                e.raise();
+            }
+        }
         for &(partition, lock_parent) in &self.leaving_partitions {
             if let Err(e) = crate::delta::map_leaving_partition(partition, lock_parent) {
                 e.raise_in("pg_tviews: could not map the rows of a partition leaving its tree");
@@ -605,6 +715,33 @@ impl FollowUps {
     /// Follow what the statement changed. SPI errors abort the statement rather
     /// than leave a TVIEW with stale metadata.
     fn run(self) {
+        if self.may_unlog_source
+            && let Err(e) = crate::ddl::create::refuse_unlogged_reads(None)
+        {
+            e.raise();
+        }
+        if let Some(change) = &self.definition_change
+            && let Err(e) = change.follow()
+        {
+            e.raise();
+        }
+        if let Some(copy) = &self.unbound_copy
+            && let Err(e) = copy.follow()
+        {
+            e.raise_in("pg_tviews: could not mark the TVIEWs a catalog load left unbound");
+        }
+        if let Some(ddl) = &self.subscription_ddl
+            && let Err(e) = ddl.follow()
+        {
+            e.raise();
+        }
+        if let Some(ddl) = &self.trigger_ddl
+            && let Err(e) = ddl.mark_readers()
+        {
+            e.raise_in(
+                "pg_tviews: could not mark the TVIEWs reading a table whose triggers were disabled",
+            );
+        }
         if let Some((relid, old_name, new_name)) =
             self.column_rename.and_then(ColumnRename::resolve)
             && let Err(e) = crate::ddl::rename::handle_column_rename(relid, &old_name, &new_name)
@@ -621,10 +758,7 @@ impl FollowUps {
                 "pg_tviews: could not refresh the TVIEWs over a dropped or detached partition",
             );
         }
-        if let Some(ddl) = self.partition_ddl
-            // SAFETY: the RangeVars come from the parse tree, which outlives the statement.
-            && let Err(e) = unsafe { ddl.apply() }
-        {
+        if let Err(e) = follow_partitions(self.partition_ddl, &self.foreign_leaving_roots) {
             e.raise_in("pg_tviews: could not update the triggers of a partition");
         }
         if let Some(table) = self.table_move
@@ -768,4 +902,34 @@ unsafe fn call_prev_hook_or_standard(
             }
         }
     }
+}
+
+/// Test builds: whether DDL on tier partitions goes through
+/// (`pg_tviews.test_allow_tier_ddl`).
+#[cfg(feature = "test-hooks")]
+fn test_allow_tier_ddl() -> bool {
+    crate::config::test_allow_tier_ddl()
+}
+
+/// Never outside a test build.
+#[cfg(not(feature = "test-hooks"))]
+const fn test_allow_tier_ddl() -> bool {
+    false
+}
+
+/// Give each added partition the triggers its tree's TVIEWs need, take ours off
+/// each removed one, and make the triggers of each tree of `foreign_roots`
+/// again: a foreign partition left it, and without one the tree maps statements
+/// (#341).
+fn follow_partitions(
+    ddl: Option<PartitionDdl>,
+    foreign_roots: &[pg_sys::Oid],
+) -> crate::TViewResult<()> {
+    if !foreign_roots.is_empty() {
+        // Partition roots and table readers are cached per backend.
+        crate::cache::invalidate_all();
+        crate::dependency::sync_tables(foreign_roots)?;
+    }
+    // SAFETY: the RangeVars come from the parse tree, which outlives the statement.
+    ddl.map_or(Ok(()), |ddl| unsafe { ddl.apply() })
 }

@@ -67,8 +67,15 @@ pub fn recompute(
     let qi_key = crate::utils::ident::quoted(key_col);
     let qi_pk = crate::utils::ident::quoted(meta.key_column());
     let any_key = format!("ANY({})", super::key_cast(key_type, "$1", true));
+    // A tiered TVIEW's rows are keyed with their tier: the upsert writes each row
+    // in the tier it gets (`run_counted_upsert`), never changing it (ADR 0318).
+    let tier_key = if meta.tiers.is_some() {
+        format!(", {}", super::tiers::tier_column())
+    } else {
+        String::new()
+    };
     let conflict = format!(
-        "ON CONFLICT ({qi_key}) {}",
+        "ON CONFLICT ({qi_key}{tier_key}) {}",
         super::upsert_conflict_action(&qi_tv, col_names, key_col)
     );
 

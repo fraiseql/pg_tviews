@@ -2,7 +2,8 @@
 # The documentation states no guarantee the code no longer gives: backing views are
 # owner-only (no grant on the table reaches them), value-lock tags are keyed with a
 # server secret, and some pg_tviews locks do block readers. The security docs state
-# the control file's superuser flag, and name no placeholder contact (E1-11).
+# the control file's superuser flag, and name no placeholder contact (E1-11). The
+# source paths they name exist.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,6 +28,22 @@ flag=$(sed -nE 's/^superuser[[:space:]]*=[[:space:]]*(true|false).*/\1/p' pg_tvi
 if ! grep -qF "\`pg_tviews.control\` sets \`superuser = $flag\`" docs/security/architecture.md; then
   bad+="docs/security/architecture.md: does not say \`pg_tviews.control\` sets \`superuser = $flag\`"$'\n'
 fi
+
+# Every source path a page names exists: a file (`src/refresh/mod.rs`, with or
+# without `:line`) or a module directory (`src/delta/`). ADRs record decisions
+# as taken and keep the paths of their time; the release notes and changelog too.
+while IFS= read -r hit; do
+  file=${hit%%:*} rest=${hit#*:}; line=${rest%%:*} path=${rest#*:}
+  [[ -e $path ]] || bad+="$file:$line: names $path, which does not exist"$'\n'
+done < <(grep -rnoE '\bsrc/[A-Za-z0-9_/]+(\.rs|/)' architecture.md docs --include='*.md' \
+           | grep -vE '^docs/(adr/|release-notes|CHANGELOG)' || true)
+
+# The source tree drawn in docs/development.md: each entry under `src/` exists.
+while IFS=: read -r line name; do
+  [[ -e src/$name ]] || bad+="docs/development.md:$line: the src/ tree shows $name, which does not exist"$'\n'
+done < <(awk '/^src\/$/ { t = 1; next } t && !/^[├└│]/ { t = 0 }
+  t { sub(/[ \t]+#.*/, ""); sub(/^[├└│─ ]+/, ""); n = split($0, a, /, */)
+      for (i = 1; i <= n; i++) if (a[i] != "") print NR ":" a[i] }' docs/development.md)
 
 if [[ -n "$bad" ]]; then
   echo "Stale documentation claims:"

@@ -141,7 +141,32 @@ impl ManagedIndex {
         if taken == Some(true) {
             return Ok(None);
         }
-        let ddl = self.ddl(schema_name, tview_name);
+        // In the tablespace of the table's primary key (option `index_tablespace`).
+        let table = crate::utils::spi::one::<pg_sys::Oid>(
+            "SELECT c.oid FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relname = $1 AND n.nspname = $2",
+            &[
+                crate::utils::spi::text(tview_name),
+                crate::utils::spi::text(schema_name),
+            ],
+        )?
+        .unwrap_or(pg_sys::InvalidOid);
+        // A partitioned table's index in the database's default takes no clause.
+        // SAFETY: a syscache lookup by OID.
+        let partitioned = unsafe { pg_sys::get_rel_relkind(table) }
+            == pg_sys::RELKIND_PARTITIONED_TABLE.cast_signed();
+        let placed = super::index_tablespace_of(table)?;
+        let ddl = format!(
+            "{}{}",
+            self.ddl(schema_name, tview_name),
+            if partitioned {
+                super::partitioned_clause(placed)?
+            } else {
+                super::tablespace_clause(placed)?
+            }
+        );
+        let _placed = crate::owner::DefaultTablespace::pin();
         crate::utils::spi::run_ddl(&ddl).map_err(|e| TViewError::SpiError {
             query: ddl.clone(),
             error: e.to_string(),

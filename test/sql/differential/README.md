@@ -69,8 +69,8 @@ a TVIEW back: the read must see fresh rows).
   embedding one) is compared on its keys. Functions a definition calls keep their own
   rights. The tenant choices draw from their own random stream: a seed's shapes and
   writes are those it drew before.
-- `GEN_SELFTEST=1` writes with `session_replication_role = replica`, so no pg_tviews
-  trigger fires: every case must then diverge. It proves the oracle sees a refresh
+- `GEN_SELFTEST=1` writes with `pg_tviews.test_skip_capture` (test builds), so no
+  pg_tviews trigger acts: every case must then diverge. It proves the oracle sees a refresh
   that does not happen. `GEN_SELFTEST=2` lets the oracle read in the session's
   settings (another time zone) instead of the frame's: a case rendering a
   timestamptz must then diverge, and one must. It proves the oracle reads in the
@@ -84,6 +84,11 @@ a TVIEW back: the read must see fresh rows).
   zeros). It also takes the name of any shape kind, which is then half the draws
   (`readset-checks.sh` weights `wholerow,syscol`). The kinds `wholerow`, `syscol` and
   `unordered` started as opt-in and are now in the default grammar.
+- `GEN_FEATURES=ddl` adds DDL steps between the writes, each followed by a check:
+  `CREATE OR REPLACE VIEW` of a view a TVIEW reads, `CREATE OR REPLACE FUNCTION` of
+  a function its definition calls (the shape kind `via` reads both), `ALTER COLUMN
+  … TYPE` of an integer column, and `DROP INDEX` of a unique index, created again.
+  pg_tviews follows each in its statement; the nightly runs them on its own seeds.
   The generator found #288 (an `UPDATE` of a
   referenced `pk_<entity>` left its children's fan-out unwritten) and #289 (a fan-out
   into the children of a parent a LEFT JOIN's `ON` filters out), both now in the

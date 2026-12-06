@@ -1,0 +1,72 @@
+Parsed test spec with 3 sessions
+
+starting permutation: a_begin a_create b_create a_commit b_count
+step a_begin: BEGIN;
+step a_create: SELECT tviews.pg_tviews_create('public.tv_a', 'SELECT pk_a, id, v FROM public.tb_a');
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_a created
+(1 row)
+
+step b_create: SELECT tviews.pg_tviews_create('public.tv_b', 'SELECT pk_b, id, v FROM public.tb_b'); <waiting ...>
+step a_commit: COMMIT;
+step b_create: <... completed>
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_b created
+(1 row)
+
+step b_count: SELECT count(*) AS tviews FROM tviews.registry;
+tviews
+------
+     2
+(1 row)
+
+
+starting permutation: a_begin a_create a2_create a_commit b_count
+step a_begin: BEGIN;
+step a_create: SELECT tviews.pg_tviews_create('public.tv_a', 'SELECT pk_a, id, v FROM public.tb_a');
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_a created
+(1 row)
+
+step a2_create: SELECT tviews.pg_tviews_create('public.tv_c', 'SELECT pk_c, id, v FROM public.tb_c'); <waiting ...>
+step a_commit: COMMIT;
+step a2_create: <... completed>
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_c created
+(1 row)
+
+step b_count: SELECT count(*) AS tviews FROM tviews.registry;
+tviews
+------
+     2
+(1 row)
+
+
+starting permutation: a_begin a_create_undone b_create a_commit b_count
+step a_begin: BEGIN;
+step a_create_undone: 
+  DO $$
+  BEGIN
+    PERFORM tviews.pg_tviews_create('public.tv_a', 'SELECT pk_a, id, v FROM public.tb_a');
+    RAISE EXCEPTION 'undo';
+  EXCEPTION WHEN raise_exception THEN
+    NULL;
+  END $$;
+
+step b_create: SELECT tviews.pg_tviews_create('public.tv_b', 'SELECT pk_b, id, v FROM public.tb_b');
+pg_tviews_create         
+-------------------------
+TVIEW public.tv_b created
+(1 row)
+
+step a_commit: COMMIT;
+step b_count: SELECT count(*) AS tviews FROM tviews.registry;
+tviews
+------
+     1
+(1 row)
+

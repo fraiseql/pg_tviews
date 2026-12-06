@@ -96,13 +96,7 @@ pub(crate) fn create_or_replace(
     let (normalized_sql, normalized) = create::normalize_definition(&entity, query)?;
     check_key(&entity, &normalized)?;
     let comparison = compare_definition(&entity, meta.view_oid, &normalized_sql)?;
-    let current = Declared {
-        storage: rebuild::current_storage(&entity, &declared.storage)?,
-        group_keys: create::stored_group_keys(&entity)?,
-        declarations: Declarations::of(&meta),
-        typename: crate::catalog::row::typename(&entity)?,
-        indexes: create::present_json_indexes(&entity, meta.tview_oid)?,
-    };
+    let current = current_options(&entity, &meta, &declared.storage)?;
     // Options other than the definition's own (storage, declarations, type name,
     // indexes) change in place.
     let alter = |current: &Declared| -> TViewResult<()> {
@@ -128,7 +122,8 @@ pub(crate) fn create_or_replace(
     // The user triggers on the TVIEW's table run in its refresh, as its owner,
     // as do the functions its definition calls.
     crate::catalog::function_paths::check(meta.view_oid, Some(meta.tview_oid))?;
-    if comparison.same_view && declared.group_keys == current.group_keys {
+    let rewrite = declared.rewrites(&current);
+    if comparison.same_view && declared.group_keys == current.group_keys && !rewrite {
         let retyped = retype_drifted_columns(&entity, &meta, &qualified_tv)?;
         let same_declarations = declared.declarations.stored() == current.declarations;
         if declared.storage == current.storage
@@ -161,7 +156,8 @@ pub(crate) fn create_or_replace(
         return Ok("altered");
     }
     declared.declarations.store(&entity)?;
-    if comparison.same_columns
+    if !rewrite
+        && comparison.same_columns
         && declared.group_keys == current.group_keys
         && same_table_key(meta.tview_oid, comparison.identity.as_deref())?
     {
@@ -182,6 +178,23 @@ pub(crate) fn create_or_replace(
     rebuild(&entity, &schema, &meta, query, declared)?;
     check_time_declared(&entity, declares_time)?;
     Ok("rebuilt")
+}
+
+/// `entity`'s options as they are. A TVIEW without a `data` column stores no
+/// document: its `data` settings are `declared`'s.
+fn current_options(
+    entity: &str,
+    meta: &TviewMeta,
+    declared: &create::Storage,
+) -> TViewResult<Declared> {
+    Ok(Declared {
+        storage: rebuild::current_storage(entity, declared)?,
+        group_keys: create::stored_group_keys(entity)?,
+        declarations: Declarations::of(meta),
+        typename: crate::catalog::row::typename(entity)?,
+        indexes: create::present_json_indexes(entity, meta.tview_oid)?,
+        tiers: create::current_tiers(entity, meta.tview_oid)?,
+    })
 }
 
 /// Refuse `time_refresh` passed for a TVIEW whose definition, as registered,
@@ -302,6 +315,7 @@ fn create_new(entity: &str, schema: &str, query: &str, declared: &Declared) -> T
             storage: declared.storage,
             declarations: Some(declared.declarations.clone()),
             typename: declared.typename.as_deref(),
+            tiers: declared.tiers.as_ref(),
             rebuilt_for: None,
         },
     )?;
@@ -347,8 +361,12 @@ fn same_table_key(table: pg_sys::Oid, key: Option<&str>) -> TViewResult<bool> {
         "SELECT a.attname::text FROM pg_catalog.pg_index i \
          JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
           AND a.attnum = ANY (i.indkey) \
-         WHERE i.indrelid = $1 AND i.indisprimary",
-        &[crate::utils::spi::oid(table)],
+         WHERE i.indrelid = $1 AND i.indisprimary \
+           AND NOT ($2 AND a.attname = 'tviews_tier')",
+        &[
+            crate::utils::spi::oid(table),
+            crate::utils::spi::boolean(crate::catalog::queries::is_tiered_table(table)?),
+        ],
     )?;
     Ok(key.is_some_and(|key| current == [key]))
 }
@@ -533,6 +551,17 @@ mod tests {
     fn test_parse_options_group_keys_null_is_plain() {
         let options = parse_options(&serde_json::json!({"group_keys": null})).unwrap();
         assert_eq!(options.group_keys, None);
+    }
+
+    #[test]
+    fn test_parse_options_tablespaces() {
+        let options =
+            parse_options(&serde_json::json!({"tablespace": "hdd", "index_tablespace": null}))
+                .unwrap();
+        assert_eq!(options.tablespace.as_deref(), Some("hdd"));
+        assert_eq!(options.index_tablespace, None);
+        assert!(parse_options(&serde_json::json!({"tablespace": ""})).is_err());
+        assert!(parse_options(&serde_json::json!({"index_tablespace": 1})).is_err());
     }
 
     #[test]

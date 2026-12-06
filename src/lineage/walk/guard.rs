@@ -1,7 +1,7 @@
 //! Conditions on one table's columns against constants: what its rows must meet to
 //! be read at all (#284).
 
-use super::{HashSet, Resolved, RteInfo, Sql, Walker, cstr, pg_sys, strip_relabel, tag};
+use super::{HashSet, Resolved, RteInfo, Sql, Walker, pg_sys, strip_relabel, tag};
 
 impl Walker<'_> {
     /// Record `qual` as a guard of the occurrence it filters when it compares one
@@ -28,14 +28,14 @@ impl Walker<'_> {
             let (var, list) = match tag(qual) {
                 Some(pg_sys::NodeTag::T_OpExpr) => {
                     let op = qual.cast::<pg_sys::OpExpr>();
-                    if cstr(pg_sys::get_opname((*op).opno)) != "=" {
+                    if !super::is_equality((*op).opno) {
                         return;
                     }
                     (constant_comparison(&super::elements((*op).args)), None)
                 }
                 Some(pg_sys::NodeTag::T_ScalarArrayOpExpr) => {
                     let op = qual.cast::<pg_sys::ScalarArrayOpExpr>();
-                    if !(*op).useOr || cstr(pg_sys::get_opname((*op).opno)) != "=" {
+                    if !(*op).useOr || !super::is_equality((*op).opno) {
                         return;
                     }
                     let [column, array] = super::elements::<pg_sys::Node>((*op).args)[..] else {
@@ -100,6 +100,7 @@ impl Walker<'_> {
                 (tag(node) == Some(pg_sys::NodeTag::T_Var)).then(|| term.clone())
             };
             let sql = match list {
+                // walk: n/a(not an IN list: the condition is written whole)
                 None => self.deparse(qual, &term_of, &mut || {}),
                 Some((left, array)) => self.in_list(qual.cast(), left, array.cast(), &term_of),
             };
@@ -124,6 +125,7 @@ impl Walker<'_> {
         unsafe {
             let name = self.operator_name((*op).opno);
             let mut sql = Sql::text("(");
+            // walk: U not written: the guard is dropped and the table refreshed more
             sql.push_sql(self.deparse(left, term_of, &mut || {})?);
             sql.push_text(&format!(" OPERATOR({name}) ANY (ARRAY["));
             for (i, element) in super::elements::<pg_sys::Node>((*array).elements)
@@ -133,6 +135,7 @@ impl Walker<'_> {
                 if i > 0 {
                     sql.push_text(", ");
                 }
+                // walk: U not written: the guard is dropped and the table refreshed more
                 sql.push_sql(self.deparse(element, term_of, &mut || {})?);
             }
             let ty = self.type_name((*array).array_typeid, pg_sys::exprTypmod(array.cast()));
@@ -151,8 +154,11 @@ impl Walker<'_> {
             if (*var).varlevelsup != 0 {
                 return None;
             }
+            // walk: n/a(a Var, level or entry out of range: never built)
             let rtindex = usize::try_from((*var).varno).ok()?;
+            // walk: n/a(a Var, level or entry out of range: never built)
             let level = self.levels.last()?;
+            // walk: n/a(a Var, level or entry out of range: never built)
             let occ = match level.rtes.get(rtindex.checked_sub(1)?)? {
                 RteInfo::Base(occ) | RteInfo::Tview { occ, .. } => *occ,
                 // walk: U not a guard: the table counts as unguarded and is refreshed more

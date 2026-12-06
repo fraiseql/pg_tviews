@@ -4,7 +4,8 @@
 //! `settings` option, never a session's (`owner::custom`). A setting read for a
 //! value (a label's locale) is reported at registration with that value. A
 //! setting that decides which rows the TVIEW holds (in a `WHERE`, `ON`, `HAVING`,
-//! `LIMIT` or `OFFSET`, or a set-returning function's arguments in `FROM`, of the
+//! `LIMIT` or `OFFSET`, a `GROUP BY` or `DISTINCT` key, an `ORDER BY` key under
+//! `LIMIT`, `OFFSET` or `DISTINCT ON`, or a set-returning function's arguments in `FROM`, of the
 //! definition or of a view or subquery it reads in `FROM`) is refused: a
 //! per-request setting such as a tenant would keep the rows of the server's value
 //! only.
@@ -66,6 +67,7 @@ pub fn reads(view_oid: Oid) -> TViewResult<Vec<SettingRead>> {
 pub fn check(view_oid: Oid) -> TViewResult<Vec<String>> {
     let reads = reads(view_oid)?;
     if let Some(read) = reads.iter().find(|r| r.decides_rows) {
+        // walk: n/a(a refusal message)
         let named = read.name.as_deref().map_or_else(
             || "a setting it names by an expression".to_string(),
             |n| format!("the setting {n}"),
@@ -73,7 +75,8 @@ pub fn check(view_oid: Oid) -> TViewResult<Vec<String>> {
         return Err(TViewError::DefinitionRefused {
             reason: format!(
                 "the definition decides which rows it holds on {named} (current_setting() \
-                 in a WHERE, ON, HAVING, LIMIT or a FROM function): every refresh runs as the \
+                 in a WHERE, ON, HAVING, LIMIT, a GROUP BY or DISTINCT key, an ORDER BY key \
+                 under LIMIT or DISTINCT ON, or a FROM function): every refresh runs as the \
                  TVIEW's owner, where a setting has the server's value, not a session's, so the \
                  TVIEW would hold the rows of that value only. Keep every row and filter where \
                  tv_* is read (a WHERE, or a row security policy on tv_*)"
@@ -81,6 +84,7 @@ pub fn check(view_oid: Oid) -> TViewResult<Vec<String>> {
         });
     }
     let mut names: Vec<String> = Vec::new();
+    // walk: n/a(one named by an expression is read in the frame, unreported)
     for name in reads.into_iter().filter_map(|r| r.name) {
         if !names.contains(&name) {
             names.push(name);
@@ -107,7 +111,33 @@ unsafe fn rows_of(query: *mut pg_sys::Query, walk: &mut Walk) -> TViewResult<()>
         for node in deciding {
             expressions(node, Mode::Rows, walk)?;
         }
-        expressions((*query).targetList.cast(), Mode::Value, walk)?;
+        // The keys of GROUP BY and DISTINCT decide which rows exist; an ORDER
+        // BY's, which rows a LIMIT, an OFFSET or DISTINCT ON keeps.
+        let ordered_cut = !(*query).limitCount.is_null()
+            || !(*query).limitOffset.is_null()
+            || (*query).hasDistinctOn;
+        let mut deciding_refs: Vec<u32> = Vec::new();
+        for (list, decides) in [
+            ((*query).groupClause, true),
+            ((*query).distinctClause, true),
+            ((*query).sortClause, ordered_cut),
+        ] {
+            if decides {
+                deciding_refs.extend(
+                    elements::<pg_sys::SortGroupClause>(list)
+                        .into_iter()
+                        .map(|c| (*c).tleSortGroupRef),
+                );
+            }
+        }
+        for te in elements::<pg_sys::TargetEntry>((*query).targetList) {
+            let mode = if deciding_refs.contains(&(*te).ressortgroupref) {
+                Mode::Rows
+            } else {
+                Mode::Value
+            };
+            expressions((*te).expr.cast(), mode, walk)?;
+        }
         expressions((*query).windowClause.cast(), Mode::Value, walk)?;
         for rte in elements::<pg_sys::RangeTblEntry>((*query).rtable) {
             match (*rte).rtekind {
@@ -128,6 +158,11 @@ unsafe fn rows_of(query: *mut pg_sys::Query, walk: &mut Walk) -> TViewResult<()>
                 }
                 pg_sys::RTEKind::RTE_VALUES => {
                     expressions((*rte).values_lists.cast(), Mode::Value, walk)?;
+                }
+                // The grouping expressions (PostgreSQL 18 keeps them here, the
+                // target list reading them through Vars): they decide the groups.
+                pg_sys::RTEKind::RTE_GROUP => {
+                    expressions((*rte).groupexprs.cast(), Mode::Rows, walk)?;
                 }
                 // walk: n/a(a join's or a CTE reference's expressions are walked
                 // where they are defined; the others hold none)
@@ -159,6 +194,7 @@ unsafe fn expressions(node: *mut pg_sys::Node, mode: Mode, walk: &mut Walk) -> T
     // SAFETY: `inner` outlives the walk, which only reads `node`.
     unsafe { walker(node, std::ptr::from_mut(&mut inner).cast()) };
     walk.reads.append(&mut inner.walk.reads);
+    // walk: n/a(the walk's own error, passed up)
     inner.error.map_or(Ok(()), Err)
 }
 
@@ -174,6 +210,7 @@ struct Inner {
 unsafe fn constant_name(args: *mut pg_sys::List) -> Option<String> {
     // SAFETY: a valid list; a Const of type text holds a text datum.
     unsafe {
+        // walk: n/a(a call of no argument: no name)
         let first = *elements::<pg_sys::Node>(args).first()?;
         if tag(first) != Some(pg_sys::NodeTag::T_Const) {
             return None;
@@ -198,6 +235,7 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
             return true;
         }
         match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
             None => false,
             Some(pg_sys::NodeTag::T_Query) => {
                 let query = node.cast::<pg_sys::Query>();

@@ -24,9 +24,11 @@ recovery ends.
 subscribe to it to read the TVIEW elsewhere. A TVIEW over a table a subscription
 writes is refused at create (`0A000`): the apply worker runs with
 `session_replication_role = replica` and fires row triggers only, never the statement
-triggers that apply a write's refresh, so such a TVIEW could not be kept fresh. A
-table subscribed after its TVIEW was created is reported by
-`pg_tviews_check_health()` (component `triggers`). Create the TVIEW on the publisher
+triggers that apply a write's refresh, so such a TVIEW could not be kept fresh. `ALTER
+SUBSCRIPTION … REFRESH`/`ADD`/`SET PUBLICATION` that would subscribe a table a TVIEW
+reads is refused too; `CREATE SUBSCRIPTION` of one (which cannot be undone without
+leaving its remote slot) marks the TVIEW invalid: its reads fail until the table leaves
+the subscription and `pg_tviews_refresh` repairs it. Create the TVIEW on the publisher
 and publish its table.
 
 ## Choosing LOGGED or UNLOGGED
@@ -38,7 +40,7 @@ its rows can be recomputed, and its write rate makes the WAL matter (see
 
 The `logged` option declares it, at creation or later:
 
-```sql
+```sql fragment
 -- A new UNLOGGED TVIEW
 SELECT pg_tviews_create('post', 'SELECT ... FROM v_post', '{"logged": false}');
 
@@ -63,8 +65,26 @@ whichever way it is switched: a LOGGED table is never checked again.
 
 ## Checking what a standby can serve
 
+With an UNLOGGED TVIEW to report on:
+
 ```sql
-SELECT * FROM pg_tviews_show_replication();
+CREATE EXTENSION jsonb_delta;
+CREATE EXTENSION pg_tviews;
+
+CREATE TABLE tb_post (
+    pk_post bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    title   text NOT NULL
+);
+INSERT INTO tb_post (title) VALUES ('Hello');
+SELECT tviews.pg_tviews_create('tv_post', $$
+    SELECT pk_post, id, jsonb_build_object('id', id, 'title', title) AS data
+    FROM tb_post
+$$, '{"logged": false}');
+```
+
+```sql
+SELECT * FROM tviews.pg_tviews_show_replication();
 --  entity | persistence | replica_readable | is_empty | needs_rebuild
 
 SELECT entity, options->'logged' AS logged FROM tviews.registry;
@@ -137,8 +157,8 @@ A transaction that filled one cannot be prepared: `PREPARE TRANSACTION` fails wi
 From deploy tooling after a failover or a restore:
 
 ```sql
-SELECT * FROM pg_tviews_rebuild_all();                    -- only reset UNLOGGED TVIEWs
-SELECT * FROM pg_tviews_rebuild_all(only_empty => false); -- every TVIEW
+SELECT * FROM tviews.pg_tviews_rebuild_all();                    -- only reset UNLOGGED TVIEWs
+SELECT * FROM tviews.pg_tviews_rebuild_all(only_empty => false); -- every TVIEW
 ```
 
 It returns each rebuilt entity with the rows it inserted (`rows_inserted`), in

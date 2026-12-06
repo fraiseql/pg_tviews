@@ -74,6 +74,8 @@ DECLARE trg text;
 BEGIN
     SELECT tgname INTO trg FROM pg_trigger
      WHERE tgrelid = 'tb_feel'::regclass AND tgname LIKE 'trg_tview_row_on_%';
+    -- pg_tviews refuses this; a test build lets it through for the report.
+    SET LOCAL pg_tviews.test_allow_trigger_ddl = on;
     EXECUTE format('ALTER TABLE tb_feel ENABLE REPLICA TRIGGER %I', trg);
 END $$;
 DO $$

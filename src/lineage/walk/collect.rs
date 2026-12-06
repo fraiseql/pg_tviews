@@ -27,6 +27,7 @@ pub(super) unsafe fn referenced_columns(
         unsafe {
             let refs = &mut *ctx.cast::<Refs>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     let var = node.cast::<pg_sys::Var>();
@@ -169,6 +170,7 @@ pub(super) unsafe fn column_read_counts(
         unsafe {
             let refs = &mut *ctx.cast::<Refs>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     let var = node.cast::<pg_sys::Var>();
@@ -338,6 +340,7 @@ pub(super) unsafe fn collect_vars(node: *mut pg_sys::Node, out: &mut Vec<*mut pg
         // SAFETY: `ctx` is the Vec passed below; `node` is valid.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Var) => {
                     (*ctx.cast::<Vec<*mut pg_sys::Var>>()).push(node.cast());
@@ -365,6 +368,7 @@ pub(super) unsafe fn collect_params(node: *mut pg_sys::Node, out: &mut Vec<*mut 
         // SAFETY: `ctx` is the Vec passed below; `node` is valid.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_Param) => {
                     (*ctx.cast::<Vec<*mut pg_sys::Param>>()).push(node.cast());
@@ -395,6 +399,7 @@ pub(super) unsafe fn collect_sublinks(
         // SAFETY: `ctx` is the Vec passed below; `node` is valid.
         unsafe {
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => false,
                 Some(pg_sys::NodeTag::T_SubLink) => {
                     (*ctx.cast::<Vec<*mut pg_sys::SubLink>>()).push(node.cast());
@@ -434,12 +439,21 @@ unsafe fn operator_function(opfuncid: Oid, opno: Oid) -> Oid {
 }
 
 /// The functions called by a query level's own expressions, not those of
-/// nested subqueries: function calls, the functions behind operators (also
-/// `IS DISTINCT FROM`, `NULLIF`, `= ANY`), aggregates and window functions
-/// (whose parts the caller adds), and the functions of `RTE_FUNCTION` entries.
+/// nested subqueries: every function `check_functions_in_node` reports (calls,
+/// operators, aggregates, window functions, I/O and row comparisons), plus those
+/// it does not: a domain's CHECK constraints, a container's subscripting
+/// handler, the comparison of `GREATEST`/`LEAST`, and the operators of the
+/// level's and its aggregates' `ORDER BY`, `GROUP BY`, `DISTINCT` and window
+/// clauses. The caller adds an aggregate's parts.
 ///
 /// SAFETY: `node` is a valid Query.
 pub(super) unsafe fn collect_functions(node: *mut pg_sys::Node, out: &mut Vec<Oid>) {
+    #[pg_guard]
+    unsafe extern "C-unwind" fn found(funcid: Oid, ctx: *mut std::ffi::c_void) -> bool {
+        // SAFETY: `ctx` is the Vec passed below.
+        unsafe { (*ctx.cast::<Vec<Oid>>()).push(funcid) };
+        false
+    }
     #[pg_guard]
     unsafe extern "C-unwind" fn walker(
         node: *mut pg_sys::Node,
@@ -449,44 +463,82 @@ pub(super) unsafe fn collect_functions(node: *mut pg_sys::Node, out: &mut Vec<Oi
         unsafe {
             let out = &mut *ctx.cast::<Vec<Oid>>();
             match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
                 None => return false,
-                Some(pg_sys::NodeTag::T_FuncExpr) => {
-                    out.push((*node.cast::<pg_sys::FuncExpr>()).funcid);
-                }
-                // `DistinctExpr` and `NullIfExpr` are `OpExpr`s.
-                Some(
-                    pg_sys::NodeTag::T_OpExpr
-                    | pg_sys::NodeTag::T_DistinctExpr
-                    | pg_sys::NodeTag::T_NullIfExpr,
-                ) => {
-                    let op = node.cast::<pg_sys::OpExpr>();
-                    out.push(operator_function((*op).opfuncid, (*op).opno));
-                }
-                Some(pg_sys::NodeTag::T_ScalarArrayOpExpr) => {
-                    let op = node.cast::<pg_sys::ScalarArrayOpExpr>();
-                    out.push(operator_function((*op).opfuncid, (*op).opno));
-                }
-                Some(pg_sys::NodeTag::T_Aggref) => {
-                    out.push((*node.cast::<pg_sys::Aggref>()).aggfnoid);
-                }
-                Some(pg_sys::NodeTag::T_WindowFunc) => {
-                    out.push((*node.cast::<pg_sys::WindowFunc>()).winfnoid);
-                }
                 Some(pg_sys::NodeTag::T_SubLink | pg_sys::NodeTag::T_Query) => return false,
-                // walk: leaf(descend) calls no function of its own: its children are walked
+                Some(pg_sys::NodeTag::T_SortGroupClause) => {
+                    let clause = node.cast::<pg_sys::SortGroupClause>();
+                    for op in [(*clause).eqop, (*clause).sortop] {
+                        if op != pg_sys::InvalidOid {
+                            out.push(operator_function(pg_sys::InvalidOid, op));
+                        }
+                    }
+                }
+                Some(pg_sys::NodeTag::T_CoerceToDomain) => {
+                    domain_checks((*node.cast::<pg_sys::CoerceToDomain>()).resulttype, ctx);
+                }
+                Some(pg_sys::NodeTag::T_SubscriptingRef) => {
+                    let container = (*node.cast::<pg_sys::SubscriptingRef>()).refcontainertype;
+                    let handler = pg_sys::get_typsubscript(container, std::ptr::null_mut());
+                    if handler != pg_sys::InvalidOid {
+                        out.push(handler);
+                    }
+                }
+                Some(pg_sys::NodeTag::T_MinMaxExpr) => {
+                    let ty = (*node.cast::<pg_sys::MinMaxExpr>()).minmaxtype;
+                    let entry =
+                        pg_sys::lookup_type_cache(ty, pg_sys::TYPECACHE_CMP_PROC.cast_signed());
+                    if !entry.is_null() && (*entry).cmp_proc != pg_sys::InvalidOid {
+                        out.push((*entry).cmp_proc);
+                    }
+                }
+                // walk: leaf(descend) its functions are reported below, then its children walked
                 Some(_) => {}
             }
+            pg_sys::check_functions_in_node(node, Some(found), ctx);
             pg_sys::expression_tree_walker(node, Some(walker), ctx)
         }
     }
-    // SAFETY: walk the level's expressions; QTW flags skip subqueries and range
-    // table subqueries (their own level records theirs).
+    /// The functions of the CHECK constraints of domain `ty` and of the domains
+    /// it is over.
+    ///
+    /// SAFETY: `ctx` is the Vec the walk collects into.
+    unsafe fn domain_checks(ty: Oid, ctx: *mut std::ffi::c_void) {
+        // SAFETY: the reference lives in a context of its own, deleted (its
+        // callback first) once its constraints are walked.
+        unsafe {
+            let context = pg_sys::AllocSetContextCreateExtended(
+                pg_sys::CurrentMemoryContext,
+                c"pg_tviews domain checks".as_ptr(),
+                pg_sys::ALLOCSET_SMALL_MINSIZE as usize,
+                pg_sys::ALLOCSET_SMALL_INITSIZE as usize,
+                pg_sys::ALLOCSET_SMALL_MAXSIZE as usize,
+            );
+            let reference = pg_sys::MemoryContextAllocZero(
+                context,
+                std::mem::size_of::<pg_sys::DomainConstraintRef>(),
+            )
+            .cast::<pg_sys::DomainConstraintRef>();
+            pg_sys::InitDomainConstraintRef(ty, reference, context, false);
+            for check in elements::<pg_sys::DomainConstraintState>((*reference).constraints) {
+                if !(*check).check_expr.is_null() {
+                    walker((*check).check_expr.cast(), ctx);
+                }
+            }
+            pg_sys::MemoryContextDelete(context);
+        }
+    }
+    // SAFETY: walk the level's expressions and sort/group clauses; QTW flags
+    // skip subqueries and range table subqueries (their own level records theirs).
     unsafe {
         pg_sys::query_tree_walker(
             node.cast(),
             Some(walker),
             std::ptr::from_mut(out).cast(),
-            (pg_sys::QTW_IGNORE_RT_SUBQUERIES | pg_sys::QTW_IGNORE_CTE_SUBQUERIES).cast_signed(),
+            (pg_sys::QTW_IGNORE_RT_SUBQUERIES
+                | pg_sys::QTW_IGNORE_CTE_SUBQUERIES
+                | pg_sys::QTW_EXAMINE_SORTGROUP)
+                .cast_signed(),
         );
     }
 }

@@ -23,6 +23,7 @@ impl Walker<'_> {
         unsafe {
             let tle = tles
                 .iter()
+                // walk: n/a(no data output: no shape to derive)
                 .find(|t| !(***t).resjunk && cstr((***t).resname) == "data")?;
             let mut shape = DataShape::default();
             let mut fields: Vec<(Vec<String>, *mut pg_sys::Var)> = Vec::new();
@@ -95,6 +96,7 @@ impl Walker<'_> {
             // field's expression, a filter…): a patch at its path is not all
             // that changes.
             let mut placed: HashMap<(usize, i16), usize> = HashMap::new();
+            // walk: n/a(an aggregated TVIEW reads no column: no copy of one to count)
             for read in shape.embeds.iter().filter_map(|e| e.read) {
                 *placed.entry(read).or_default() += 1;
             }
@@ -202,6 +204,7 @@ impl Walker<'_> {
                             only_in_data: true,
                             read: None,
                         }),
+                        // walk: U no TVIEW aggregated: the shape is opaque
                         None => shape.opaque = true,
                     }
                 }
@@ -233,6 +236,7 @@ impl Walker<'_> {
                             only_in_data: true,
                             read: None,
                         }),
+                        // walk: U no TVIEW aggregated: the shape is opaque
                         None => shape.opaque = true,
                     }
                 }
@@ -267,6 +271,7 @@ impl Walker<'_> {
             {
                 return None;
             }
+            // walk: U read through no table: no TVIEW, the shape is opaque
             let (varno, attno) = base_read(query, value.cast())?;
             self.tview_data(query, varno, attno)
         }
@@ -285,6 +290,7 @@ impl Walker<'_> {
         // SAFETY: fields of an RTE of `query`'s level.
         unsafe {
             let rte =
+                // walk: n/a(a Var, level or entry out of range: never built)
                 *elements::<pg_sys::RangeTblEntry>((*query).rtable).get(varno.checked_sub(1)?)?;
             if (*rte).rtekind != pg_sys::RTEKind::RTE_RELATION || attno <= 0 {
                 return None;
@@ -296,6 +302,7 @@ impl Walker<'_> {
             self.ctx
                 .tview_tables
                 .get(&relid)
+                // walk: n/a(its table or its backing view; neither: no TVIEW, opaque above)
                 .or_else(|| self.ctx.tview_views.get(&relid))
                 .cloned()
         }

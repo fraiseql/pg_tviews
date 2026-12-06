@@ -118,6 +118,10 @@ fn pg_tview_trigger_handler<'a>(
     trigger: &'a PgTrigger<'a>,
 ) -> Result<Option<PgHeapTuple<'a, AllocatedByPostgres>>, spi::Error> {
     let _path = crate::owner::CatalogPath::pin();
+    #[cfg(feature = "test-hooks")]
+    if crate::config::test_skip_capture() {
+        return Ok(None);
+    }
     crate::revision::check();
     crate::concurrency::require_read_committed();
     crate::delta::require_level(trigger, true);
@@ -134,10 +138,21 @@ fn pg_tview_trigger_handler<'a>(
         })
         .oid();
     // A row of a partition: what pg_tviews knows is its partitioned table.
+    let partition = table_oid;
     let table_oid = crate::catalog::partition_root(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not resolve the partition root"));
     let readers = crate::catalog::table_readers(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not read the propagation plans"));
+    // A partition carrying the delta triggers: they map the statement's rows for
+    // the TVIEWs reading the tree through a join (#341), this trigger the others.
+    // SAFETY: the firing trigger's relation, valid for the call.
+    let by_statement = partition != table_oid
+        && unsafe { crate::delta::maps_statements(trigger.trigger_data().tg_relation) };
+    let served_here: Vec<&str> = if partition == table_oid {
+        readers.row().collect()
+    } else {
+        readers.row_of_partition(by_statement).collect()
+    };
     let all_paths = crate::catalog::cascade_paths(table_oid)
         .unwrap_or_else(|e| e.raise_in("pg_tviews: could not read the propagation plans"));
     // The changed columns, compared datum by datum, once for every TVIEW: only
@@ -145,18 +160,22 @@ fn pg_tview_trigger_handler<'a>(
     let changed = (!all_paths.is_empty() || !crate::concurrency::links_changed())
         .then(|| changed_columns(trigger, table_oid))
         .flatten();
-    for served in readers.row() {
-        note_row_write(trigger, served, table_oid, changed.as_ref());
+    for &served in &served_here {
+        if let Err(e) = note_row_write(trigger, served, table_oid, changed.as_ref()) {
+            e.raise_in(&format!(
+                "pg_tviews: could not read the catalog row of tv_{served}"
+            ));
+        }
     }
     // If triggers are suspended, record the change instead of enqueuing
     if crate::suspend::is_suspended() {
-        for served in readers.row() {
+        for &served in &served_here {
             crate::suspend::record_change(served);
         }
         return Ok(None);
     }
 
-    for served in readers.row() {
+    for &served in &served_here {
         // Every TVIEW key this row holds, its TVIEW's own rows included (ADR 0169).
         let paths: Vec<&crate::lineage::plan::LocalPath> = all_paths
             .iter()
@@ -179,15 +198,17 @@ fn pg_tview_trigger_handler<'a>(
 /// Note whether the changed row changed a link of `served`'s rows (#263): an
 /// insert or a delete does; an update does when one of the columns of `table`
 /// (the partition tree's root) its rows are linked by is among `changed`.
+///
+/// # Errors
+/// The catalog row of `served` cannot be read: the row-security refusal is not
+/// skipped on an error.
 fn note_row_write(
     trigger: &PgTrigger<'_>,
     served: &str,
     table: pg_sys::Oid,
     changed: Option<&Changed>,
-) {
-    let meta = crate::catalog::TviewMeta::load_reaching(served, table)
-        .ok()
-        .flatten();
+) -> crate::TViewResult<()> {
+    let meta = crate::catalog::TviewMeta::load_reaching(served, table)?;
     // A refresh reads every row of the tables the TVIEW reads.
     if let Some(meta) = meta.as_deref()
         && let Err(e) = crate::catalog::stopgap::refuse_row_security(meta)
@@ -195,7 +216,7 @@ fn note_row_write(
         e.raise();
     }
     if crate::concurrency::links_changed() {
-        return;
+        return Ok(());
     }
     let event = match trigger.op() {
         Ok(PgTriggerOperation::Insert) => crate::queue::Event::Insert,
@@ -210,7 +231,7 @@ fn note_row_write(
         let env = crate::catalog::facts::env(meta, relid);
         if crate::decide::trusted_read_set(&read, env).is_none() {
             crate::concurrency::note_link_change();
-            return;
+            return Ok(());
         }
     }
     let mapping = meta.as_deref().and_then(|m| m.key_mapping(table, None));
@@ -225,6 +246,7 @@ fn note_row_write(
                 || unsafe { pg_sys::get_attname(table, attnum, true) }.is_null()
         })
     });
+    Ok(())
 }
 
 /// The new image of an UPDATE's row.
