@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pg_tviews UPDATE` re-derives every TVIEW, which narrows the stored read sets; the test
   builds now hold every read set to the planner's in both directions.
 
+### Documentation
+
+- **Bulk updates of base tables (#345).** [SSD and HDD
+  servers](docs/operations/ssd-hdd-servers.md#bulk-updates-of-base-tables) says which `tb_*`
+  tables to give a fillfactor below 100 and what it costs, measured: a 10,000-row `UPDATE`
+  at fillfactor 80 against 100 made a quarter of its updates in place, took a fifth less
+  time and wrote a fifth less WAL, for a quarter more table and a 15 % slower cold scan of
+  it. The 9,081 cold reads of the storage-tier measurement were from an SSD, not an HDD.
+- **The SQL of every operations page runs in CI (#343)**, indented blocks included; the
+  stale SQL that showed is fixed.
+
 ### Fixed
 
 - **pg_upgrade of a database with pg_tviews** failed restoring its schema (`relation

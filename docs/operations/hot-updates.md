@@ -95,6 +95,13 @@ gains nothing from free space. Fillfactor 85 costs about 15 % more heap in
 exchange for HOT updates, fewer index insertions, less VACUUM work and a stable
 visibility map, which only pays off when rows get refreshed.
 
+### Base tables
+
+These defaults cover the TVIEW tables only. The `tb_*` tables a TVIEW reads are yours and
+keep PostgreSQL's fillfactor of 100, so a bulk `UPDATE` of one is rarely HOT:
+[Bulk updates of base tables](ssd-hdd-servers.md#bulk-updates-of-base-tables) says when to
+lower it, with measurements.
+
 ## Indexes on `data`
 
 **Any** index whose key includes a column that refreshes rewrite (`data`, or an
