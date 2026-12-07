@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-beta.44] - 2026-12-07
+
 ### Added
 
 - **PostgreSQL 19.** pg_tviews builds and runs on PostgreSQL 18 and 19 from one source
@@ -3370,7 +3372,8 @@ First beta: a feature-complete transactional materialized JSONB view system.
 
 - Initial project structure on pgrx.
 
-[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.43...HEAD
+[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.44...HEAD
+[0.1.0-beta.44]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.43...v0.1.0-beta.44
 [0.1.0-beta.43]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.42...v0.1.0-beta.43
 [0.1.0-beta.42]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.41...v0.1.0-beta.42
 [0.1.0-beta.41]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.40...v0.1.0-beta.41
