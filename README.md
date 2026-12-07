@@ -393,6 +393,8 @@ shapes](docs/reference/shapes.md) lists each shape and what pg_tviews does with 
 # Prerequisites
 # - PostgreSQL 18 or 19 (the supported versions; CREATE EXTENSION refuses older ones)
 # - Rust toolchain (pinned in rust-toolchain.toml)
+# - clang, llvm and libclang (Debian/Ubuntu: apt install clang llvm libclang-dev), for pgrx
+# - jsonb_delta 0.3.0 or later (0.4.0 or later on PostgreSQL 19)
 
 # Install pgrx (must match project version)
 cargo install --locked cargo-pgrx --version 0.20.1
