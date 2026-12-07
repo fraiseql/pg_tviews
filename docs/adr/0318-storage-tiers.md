@@ -418,7 +418,9 @@ No transaction failed in any run.
   writes 4 to 10 times faster at p50. The prototype's gain carries over to the Rust build.
 - One 10,000-row bulk write, alone and from a cold cache: C 2.2 s, C′ 7.3 s, B′ 6.4 s. In
   C′ and B′, 4.7 to 4.8 s of it is the base `UPDATE` itself: most rows cannot be updated in
-  place (HOT), so each one adds an entry to the random `id` index, 9,081 HDD-cold reads.
+  place (HOT), so each one adds an entry to the random `id` index: 9,081 cold reads, from
+  the SSD, where `tb_order` and its indexes are (only `tb_order_body` is on the HDD; see
+  [SSD and HDD servers](../operations/ssd-hdd-servers.md#bulk-updates-of-base-tables)).
   pg_tviews' set-based patch of the TVIEW takes 1.6 to 2.6 s. Under load the bulk write
   takes 55 to 155 s in C′ and B′ alike.
 

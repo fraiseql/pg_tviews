@@ -31,7 +31,7 @@ fail=0
 run() {
   local log
   log="$(mktemp)"
-  GEN_PGOPTIONS="${1:+-c pg_tviews.test_mutant=$1}" "$here/gen/run.sh" "$shapes" "$seeds" >"$log" 2>&1
+  GEN_PGOPTIONS="${1:+-c pg_tviews.test_mutant=$1}" "$here/gen/run.sh" "${2:-$shapes}" "$seeds" >"$log" 2>&1
   local status=$?
   cat "$log"
   rm -f "$log"
@@ -61,7 +61,9 @@ if grep -q "that the plan does not read" <<<"$out"; then
 else
   echo "FAIL  W03: the planner check did not refuse"; fail=1
 fi
-out="$(run W04)"
+# W04 needs a subquery keeping rows by DISTINCT or GROUP BY: the kind `unused`
+# alone, half the draws, and at least 20 shapes draw some.
+out="$(GEN_FEATURES=unused run W04 $(( shapes < 20 ? 20 : shapes )))"
 if grep -q "Check the read sets of tv_" <<<"$out"; then
   echo "PASS  W04: the planner check refused a read set without an output that keeps rows"
 else
