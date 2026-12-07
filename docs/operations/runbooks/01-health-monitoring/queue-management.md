@@ -1,5 +1,7 @@
 # Refresh Queue Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Explain what the pg_tviews refresh queue is, how to observe it, and what to do when a
 write fails because of it.

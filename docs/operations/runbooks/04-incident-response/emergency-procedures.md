@@ -1,5 +1,7 @@
 # Emergency Procedures Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Restore service quickly when pg_tviews blocks writes, serves wrong data, or loads
 the database.

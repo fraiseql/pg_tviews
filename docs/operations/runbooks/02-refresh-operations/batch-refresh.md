@@ -1,5 +1,7 @@
 # Batch Refresh Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Load or change many base-table rows without overloading TVIEW refresh, and bring
 many TVIEWs up to date at once.
@@ -89,7 +91,7 @@ time a refresh in staging (`\timing` in psql, or `duration_ms` from
 `pg_tviews_refresh_all()`):
 
 ```sql
-SELECT entity, tview, rows_estimate,
+SELECT entity, schema, name, rows_estimate,
        pg_size_pretty(heap_bytes + index_bytes + toast_bytes) AS size
 FROM tviews.pg_tviews_profile()
 ORDER BY heap_bytes + index_bytes + toast_bytes DESC;

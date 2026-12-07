@@ -1,5 +1,7 @@
 # Table Analysis Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Inspect the size, statistics, indexes and query plans of TVIEW tables (`tv_*`), and of
 the refresh work that keeps them current.
@@ -25,7 +27,7 @@ ORDER BY schema, name;
 
 ### Step 2: Physical health per TVIEW
 ```sql
-SELECT entity, tview, persistence, rows_estimate,
+SELECT entity, schema, name, persistence, rows_estimate,
        pg_size_pretty(heap_bytes)  AS heap,
        pg_size_pretty(index_bytes) AS indexes,
        pg_size_pretty(toast_bytes) AS toast,
@@ -84,7 +86,7 @@ A refresh recomputes affected rows from its backing view (`tviews.<schema>__tv_<
 is the cost of that query:
 ```sql
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM public.v_post WHERE pk_post = 1;
+SELECT * FROM tviews.public__tv_post WHERE pk_post = 1;
 ```
 Sequential scans here usually mean a missing index on a base-table join or
 foreign-key column.
@@ -101,7 +103,7 @@ SELECT tviews.pg_tviews_show_queue();
 ```
 
 Statement timings, if `pg_stat_statements` is installed (PostgreSQL 13+ column names):
-```sql
+```sql fragment
 SELECT calls, round(mean_exec_time::numeric, 2) AS mean_ms,
        round(total_exec_time::numeric, 2) AS total_ms, left(query, 100) AS query
 FROM pg_stat_statements

@@ -1,5 +1,7 @@
 # Backup Frequency Guidelines
 
+<!-- doc-sql: fixture -->
+
 ## Overview
 
 Backup frequency must balance data protection needs with system performance impact and storage costs. This document provides guidelines for different backup types based on data criticality and change frequency.

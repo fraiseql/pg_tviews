@@ -1,5 +1,7 @@
 # Backup Testing Procedures
 
+<!-- doc-sql: fixture -->
+
 ## Overview
 
 A backup is only proven by restoring it. This page lists checks for backups of a
@@ -81,12 +83,7 @@ ORDER BY schema, name
 ### Step 3: Check that TVIEWs equal their views
 A TVIEW must equal its backing view. For each TVIEW (here `post`):
 ```sql
-SELECT count(*) AS differing_rows
-FROM (
-    (SELECT pk_post, data FROM public.v_post EXCEPT SELECT pk_post, data FROM public.tv_post)
-    UNION ALL
-    (SELECT pk_post, data FROM public.tv_post EXCEPT SELECT pk_post, data FROM public.v_post)
-) d;
+SELECT count(*) AS differing_rows FROM tviews.pg_tviews_verify('tv_post');
 ```
 
 ### Step 4: Check that propagation still works

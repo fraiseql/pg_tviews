@@ -1,5 +1,7 @@
 # Backup Types for pg_tviews
 
+<!-- doc-sql: fixture -->
+
 ## Overview
 
 pg_tviews needs no backup mechanism of its own: everything it stores is in ordinary

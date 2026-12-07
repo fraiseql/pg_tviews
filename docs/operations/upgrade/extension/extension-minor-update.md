@@ -1,5 +1,7 @@
 # pg_tviews Extension Update
 
+<!-- doc-sql: fixture -->
+
 ## Scope
 Updating pg_tviews to the next release on the same PostgreSQL major version. A release
 updates only from the release before it (`0.1.0-beta.42` to `0.1.0-beta.43`), with one

@@ -202,7 +202,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           ./test/docs/run_doc_sql.sh docs/getting-started/quickstart.md docs/concurrency.md \
-            docs/reference/*.md docs/user-guides/*.md docs/operations/*.md
+            docs/reference/*.md docs/user-guides/*.md $(find docs/operations -name '*.md' | sort)
 
       # A throwaway cluster restarted without shared_preload_libraries: CREATE
       # EXTENSION and every use of an installed catalog are refused (55000).

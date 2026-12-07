@@ -1,5 +1,7 @@
 # Upgrading to PostgreSQL 18
 
+<!-- doc-sql: fixture -->
+
 ## Scope
 pg_tviews supports PostgreSQL 18 only; on an older server
 `CREATE EXTENSION pg_tviews` fails with `pg_tviews requires PostgreSQL 18 or later`.

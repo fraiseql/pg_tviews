@@ -89,8 +89,7 @@ extension control file`)
    create the extensions:
    ```sql
    SHOW shared_preload_libraries;           -- must include pg_tviews
-   CREATE EXTENSION jsonb_delta;
-   CREATE EXTENSION pg_tviews CASCADE;
+   CREATE EXTENSION IF NOT EXISTS pg_tviews CASCADE;   -- creates jsonb_delta too
    ```
 
 ### Permission Denied

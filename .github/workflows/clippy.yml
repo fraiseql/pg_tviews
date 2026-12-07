@@ -62,6 +62,8 @@ jobs:
         run: scripts/check-isolation-schedule.sh
       - name: Check the isolation schedule check flags every defect it should
         run: test/scripts/check-isolation-schedule-test.sh
+      - name: The doc SQL runner extracts indented blocks
+        run: test/scripts/run-doc-sql-test.sh
       - name: Check the disclosure check accepts none and refuses empty, truncated or mixed files
         run: test/scripts/check-disclosure-test.sh
       - name: Check shapes.md is generated from dialect.toml, and its evidence exists

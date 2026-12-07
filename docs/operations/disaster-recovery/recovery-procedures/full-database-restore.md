@@ -1,5 +1,7 @@
 # Full Database Restore Procedure
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Restore a PostgreSQL database that uses pg_tviews from backup, after data loss,
 corruption, or to move it to new infrastructure.
@@ -114,12 +116,7 @@ ORDER BY schema, name;
 ### Step 2: TVIEW contents
 A TVIEW must equal its view. For each TVIEW (here `post`):
 ```sql
-SELECT count(*) AS differing_rows
-FROM (
-    (SELECT pk_post, data FROM public.v_post EXCEPT SELECT pk_post, data FROM public.tv_post)
-    UNION ALL
-    (SELECT pk_post, data FROM public.tv_post EXCEPT SELECT pk_post, data FROM public.v_post)
-) d;
+SELECT count(*) AS differing_rows FROM tviews.pg_tviews_verify('tv_post');
 ```
 If a TVIEW differs, rebuild it from its view:
 ```sql

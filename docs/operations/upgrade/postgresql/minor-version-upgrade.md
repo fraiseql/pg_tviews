@@ -1,5 +1,7 @@
 # PostgreSQL Minor Version Upgrade
 
+<!-- doc-sql: fixture -->
+
 ## Scope
 Upgrading PostgreSQL within the same major version (for example 18.0
 to 18.1). pg_tviews supports PostgreSQL 18.

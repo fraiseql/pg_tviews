@@ -1,5 +1,7 @@
 # Performance Monitoring Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Find out why writes to base tables, or reads of TVIEWs, got slower.
 
@@ -21,7 +23,7 @@ duration history; measure the writing statements themselves.
 ## Step 1: Physical health of each TVIEW
 
 ```sql
-SELECT entity, tview, persistence, rows_estimate,
+SELECT entity, schema, name, persistence, rows_estimate,
        pg_size_pretty(heap_bytes) AS heap,
        pg_size_pretty(index_bytes) AS indexes,
        round(hot_ratio::numeric, 2) AS hot_ratio,
@@ -53,7 +55,7 @@ Each row is a `CREATE INDEX` statement that would be run. Run it with `dry_run =
 
 ## Step 3: Time the writing statements
 
-```sql
+```sql fragment
 SELECT query, calls,
        round(total_exec_time::numeric, 1) AS total_ms,
        round(mean_exec_time::numeric, 2) AS mean_ms,

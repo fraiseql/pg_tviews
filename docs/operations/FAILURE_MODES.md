@@ -134,7 +134,7 @@ ERROR: TVIEW user does not exist
    ```
 2. If the TVIEW is gone, drop the orphaned triggers named by the health check, or
    recreate the TVIEW:
-   ```sql
+   ```sql fragment
    SELECT tviews.pg_tviews_create_or_replace('tv_user', '<the defining SELECT>');
    ```
 
@@ -167,7 +167,7 @@ prepared transaction keeps its locks until then.
    SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared;
    ```
 2. Finish each one:
-   ```sql
+   ```sql fragment
    COMMIT PREPARED 'gid';     -- or ROLLBACK PREPARED 'gid';
    ```
 
