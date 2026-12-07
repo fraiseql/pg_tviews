@@ -105,10 +105,6 @@ wget "https://github.com/sigstore/cosign/releases/download/v2.2.2/cosign-linux-a
 sudo mv cosign-linux-amd64 /usr/local/bin/cosign
 sudo chmod +x /usr/local/bin/cosign
 
-# GPG (traditional signing)
-# Usually pre-installed on Linux/macOS
-gpg --version
-
 # GitHub CLI (for attestations)
 # macOS
 brew install gh
@@ -121,7 +117,6 @@ sudo apt update && sudo apt install gh
 
 **Signing Standards Compliance:**
 - **Sigstore**: Keyless signing with transparency logs
-- **GPG**: OpenPGP standard for maintainer signatures
 - **SLSA Level 3**: Supply chain provenance
 - **ISO 27001**: Cryptographic signing requirements
 

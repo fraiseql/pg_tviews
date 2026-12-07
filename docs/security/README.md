@@ -93,32 +93,10 @@ Guide for building pg_tviews from source with verification.
 
 ## 🔑 Cryptographic Security
 
-### [Artifact Signing](signing.md)
-Cryptographic signing of all release artifacts.
-
-**Signing Methods:**
-- GPG maintainer signatures
-- Sigstore keyless signing
-- SHA256/SHA512 checksums
-- Multiple verification methods
-
 ### [Release Verification](verify-release.md)
-Step-by-step guide for verifying release integrity.
-
-**Verification Options:**
-- Sigstore keyless verification
-- GPG signature verification
-- Checksum validation
-- Automated verification scripts
-
-### [Maintainer Keys](maintainer-keys.md)
-GPG key management and verification procedures.
-
-**Key Information:**
-- Current maintainer keys
-- Key verification procedures
-- Key rotation policies
-- Trust model documentation
+What each release carries and how to check it: the SHA-256 checksums, the Sigstore
+(keyless) signature of each tarball and SBOM, and the build-provenance attestation.
+There is no GPG signature.
 
 ## 📊 Security Monitoring & Compliance
 
