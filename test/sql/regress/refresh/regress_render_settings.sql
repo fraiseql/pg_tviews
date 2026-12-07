@@ -138,13 +138,16 @@ DROP ROLE IF EXISTS regress_rs_writer;
 CREATE ROLE regress_rs_writer LOGIN;
 GRANT USAGE ON SCHEMA tviews TO regress_rs_writer;
 GRANT SELECT, UPDATE, INSERT ON tb_misc TO regress_rs_writer;
+-- PostgreSQL 19 has no escape_string_warning and only standard_conforming_strings = on.
+SELECT current_setting('server_version_num')::int >= 190000 AS pg19 \gset
 SELECT format('ALTER ROLE regress_rs_writer SET %s = %L', k, v) FROM (VALUES
     ('lc_monetary', :'loc'), ('lc_numeric', :'loc'), ('lc_time', :'loc'),
     ('timezone_abbreviations', 'India'), ('array_nulls', 'off'),
     ('quote_all_identifiers', 'on'), ('transform_null_equals', 'on'),
     ('standard_conforming_strings', 'off'), ('escape_string_warning', 'off'),
     ('default_text_search_config', 'pg_catalog.simple'),
-    ('TimeZone', 'Asia/Tokyo'), ('extra_float_digits', '-3')) s(k, v) \gexec
+    ('TimeZone', 'Asia/Tokyo'), ('extra_float_digits', '-3')) s(k, v)
+WHERE NOT (:'pg19'::boolean AND k IN ('standard_conforming_strings', 'escape_string_warning')) \gexec
 \c - regress_rs_writer
 UPDATE tb_misc SET n = n + 1;
 INSERT INTO tb_misc VALUES (2, default, 7, 7, '2026-01-31', 'jumped', 'Order', '{NULL}',
