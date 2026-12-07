@@ -552,12 +552,8 @@ mod tests {
         assert!(ops.iter().any(|op| matches!(op, Op::Value { .. })));
         let mut same = Pass::default();
         same.values(&by(1), Side::Refresh, &strings(&["c"]));
-        assert!(
-            plan(&same, &registry, 64, &|_| true, &TEST_KEY)
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        let found = plan(&same, &registry, 64, &|_| true, &TEST_KEY).unwrap().0;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -596,11 +592,7 @@ mod tests {
         let mut pass = Pass::default();
         pass.values(&target(10), Side::Writer, &strings(&["a"]));
         pass.values(&target(10), Side::Refresh, &strings(&["a"]));
-        assert!(
-            plan(&pass, &registry, 64, &|_| true, &TEST_KEY)
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        let found = plan(&pass, &registry, 64, &|_| true, &TEST_KEY).unwrap().0;
+        assert!(found.is_empty(), "{found:?}");
     }
 }

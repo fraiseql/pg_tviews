@@ -172,7 +172,7 @@ fn revision_schema() -> Option<String> {
         let schema = pg_sys::get_extension_schema(extension);
         let no_arguments = pg_sys::buildoidvector(std::ptr::null(), 0);
         let defined = pg_sys::SearchSysCacheExists(
-            pg_sys::SysCacheIdentifier::PROCNAMEARGSNSP.cast_signed(),
+            crate::pg_compat::syscache(pg_sys::SysCacheIdentifier::PROCNAMEARGSNSP),
             pg_sys::Datum::from(c"pg_tviews_catalog_revision".as_ptr()),
             pg_sys::Datum::from(no_arguments),
             pg_sys::Datum::from(schema),

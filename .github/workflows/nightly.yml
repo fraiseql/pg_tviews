@@ -1,7 +1,7 @@
 name: Nightly (assertions)
 
-# The regression, differential and isolation suites on a PostgreSQL 18 built
-# with --enable-cassert --enable-debug (what `cargo pgrx init ... download`
+# The regression, differential and isolation suites on PostgreSQL 18 and 19
+# built with --enable-cassert --enable-debug (what `cargo pgrx init ... download`
 # builds): an assertion in the server catches what a release build lets pass
 # silently (a lock or memory context misused by the extension). Then the
 # concurrent fuzzer, long: staleness it finds is transient, so only a long run
@@ -16,14 +16,21 @@ permissions:
   contents: read
 
 env:
-  PGRX_VERSION: "0.17.0"
+  PGRX_VERSION: "0.20.1"
   JSONB_DELTA_REPO: "https://github.com/evoludigit/jsonb_delta.git"
-  JSONB_DELTA_REF: "32e7fd6bc724ffec31350fc3d02dbf50050d832f"  # v0.3.2
+  JSONB_DELTA_REF: "39442afbcc879ef84b7ebfd98332d5cda3150290"  # v0.4.0
 
 jobs:
   cassert:
+    name: cassert (pg${{ matrix.pg }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["18", "19"]
+    env:
+      PG_MAJOR: ${{ matrix.pg }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -34,27 +41,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config bison flex libreadline-dev \
-            zlib1g-dev libssl-dev libxml2-dev libxslt1-dev libicu-dev clang libclang-dev
+            zlib1g-dev libssl-dev libxml2-dev libxslt1-dev libicu-dev clang llvm libclang-dev
 
-      - name: Build PostgreSQL 18 with assertions (pgrx)
+      - name: Build PostgreSQL ${{ matrix.pg }} with assertions (pgrx)
         run: |
           cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
           # The download is retried: postgresql.org sometimes drops the connection.
           for attempt in 1 2 3; do
-            cargo pgrx init --pg18 download && break
+            cargo pgrx init "--pg${PG_MAJOR}" download && break
             [ "$attempt" -lt 3 ] || exit 1
             sleep $((attempt * 30))
           done
           # pgrx names the build it registered; a glob on $HOME/.pgrx also matches
           # the leftover <version>_unpack directory.
-          pg_config="$(cargo pgrx info pg-config pg18)"
+          pg_config="$(cargo pgrx info pg-config "pg${PG_MAJOR}")"
           pgdir="$(dirname "$(dirname "$(dirname "$pg_config")")")/"
           # dblink and pg_stat_statements are used by the regression suite.
           make -C "${pgdir}contrib" -j"$(nproc)" install >/dev/null
           {
             echo "PG_CONFIG=${pgdir}pgrx-install/bin/pg_config"
             echo "PGHOST=localhost"
-            echo "PGPORT=28818"
+            echo "PGPORT=288${PG_MAJOR}"
           } >> "$GITHUB_ENV"
           echo "${pgdir}pgrx-install/bin" >> "$GITHUB_PATH"
 
@@ -62,18 +69,18 @@ jobs:
         run: |
           # test-mutants: pg_tviews.test_mutant for the skip mutants below; unset,
           # every switch is off.
-          cargo pgrx install --release --no-default-features --features "pg18 test-hooks test-mutants" --pg-config "$PG_CONFIG"
+          cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR} test-hooks test-mutants" --pg-config "$PG_CONFIG"
           git init -q /tmp/jsonb_delta && git -C /tmp/jsonb_delta fetch -q --depth 1 "${JSONB_DELTA_REPO}" "${JSONB_DELTA_REF}" && git -C /tmp/jsonb_delta checkout -q FETCH_HEAD
           (cd /tmp/jsonb_delta && cargo pgrx install --release --no-default-features \
-             --features pg18 --pg-config "$PG_CONFIG")
+             --features "pg${PG_MAJOR}" --pg-config "$PG_CONFIG")
 
       - name: Start the cluster with pg_tviews preloaded
         run: |
-          cargo pgrx start pg18
-          conf="$HOME/.pgrx/data-18/postgresql.conf"
+          cargo pgrx start "pg${PG_MAJOR}"
+          conf="$HOME/.pgrx/data-${PG_MAJOR}/postgresql.conf"
           echo "shared_preload_libraries = 'pg_tviews'" >> "$conf"
           echo "max_prepared_transactions = 10" >> "$conf"
-          cargo pgrx stop pg18 && cargo pgrx start pg18
+          cargo pgrx stop "pg${PG_MAJOR}" && cargo pgrx start "pg${PG_MAJOR}"
           # initdb's superuser is the runner's OS user; the suites run as postgres,
           # as in ci.yml.
           psql -d postgres -U "$USER" -qc "DO \$\$ BEGIN
@@ -151,8 +158,8 @@ jobs:
       - name: 21000 diagnostics
         if: ${{ !cancelled() }}
         run: |
-          echo "DIAG21000 lines in the server log: $(grep -c DIAG21000 "$HOME/.pgrx/18.log" || true)"
-          grep -A3 DIAG21000 "$HOME/.pgrx/18.log" || true
+          echo "DIAG21000 lines in the server log: $(grep -c DIAG21000 "$HOME/.pgrx/${PG_MAJOR}.log" || true)"
+          grep -A3 DIAG21000 "$HOME/.pgrx/${PG_MAJOR}.log" || true
 
       # #322: concurrent single-row saves reaching overlapping TVIEW rows through
       # different tables must never deadlock.
@@ -172,10 +179,49 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-kept
+          name: fuzz-kept-pg${{ matrix.pg }}
           path: fuzz-kept/
           if-no-files-found: ignore
 
       - name: Server log
         if: failure()
-        run: tail -200 "$HOME/.pgrx/18.log"
+        run: tail -200 "$HOME/.pgrx/${PG_MAJOR}.log"
+
+  # pg_upgrade from 18 to 19 with pg_tviews installed in both (the PGDG
+  # packages): the TVIEWs come out healthy, equal to their definitions and
+  # maintained.
+  pg-upgrade:
+    name: pg_upgrade (18 to 19)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install PostgreSQL 18 and 19 (PGDG)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 \
+            postgresql-19 postgresql-server-dev-19 clang llvm libclang-dev
+
+      - name: Build and install pg_tviews and jsonb_delta for both
+        run: |
+          cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
+          cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config \
+            --pg19 /usr/lib/postgresql/19/bin/pg_config
+          git init -q /tmp/jsonb_delta && git -C /tmp/jsonb_delta fetch -q --depth 1 "${JSONB_DELTA_REPO}" "${JSONB_DELTA_REF}" && git -C /tmp/jsonb_delta checkout -q FETCH_HEAD
+          for pg in 18 19; do
+            cargo pgrx install --release --no-default-features --features "pg${pg}" \
+              --pg-config "/usr/lib/postgresql/${pg}/bin/pg_config" --sudo
+            (cd /tmp/jsonb_delta && cargo pgrx install --release --no-default-features \
+              --features "pg${pg}" --pg-config "/usr/lib/postgresql/${pg}/bin/pg_config" --sudo)
+          done
+
+      - name: pg_upgrade 18 to 19
+        run: |
+          OLD_BIN=/usr/lib/postgresql/18/bin NEW_BIN=/usr/lib/postgresql/19/bin \
+            ./test/pg_upgrade/run.sh

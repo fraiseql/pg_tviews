@@ -1,5 +1,7 @@
 # Connection Management Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Monitor database connections and long transactions in a database that uses pg_tviews.
 
@@ -57,7 +59,7 @@ rolls the transaction back, including the TVIEW rows it refreshed; nothing needs
 repaired in pg_tviews afterwards.
 
 To prevent sessions from sitting idle in a transaction:
-```sql
+```sql fragment
 ALTER DATABASE mydb SET idle_in_transaction_session_timeout = '10min';
 ```
 

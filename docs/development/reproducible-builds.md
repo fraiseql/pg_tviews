@@ -10,14 +10,14 @@ the same bytes.
 
 | | |
 |---|---|
-| Base image | `rust:1.98-slim-bookworm` (the channel of `rust-toolchain.toml`) |
+| Base image | `rust:1.100-slim-bookworm` (the channel of `rust-toolchain.toml`) |
 | PostgreSQL | 18 (`postgresql-server-dev-18` from apt.postgresql.org) |
-| pgrx | `cargo-pgrx` 0.17.0, `--locked`; the crate pins `pgrx = "=0.17.0"` |
+| pgrx | `cargo-pgrx` 0.20.1, `--locked`; the crate pins `pgrx = "=0.20.1"` |
 | Dependencies | `Cargo.lock`, tracked: fetched with `cargo fetch --locked`, then built offline |
 | Flags | `SOURCE_DATE_EPOCH=1`; `RUSTFLAGS` with `opt-level=3`, no debug info, stripped symbols, PIC, RELRO + `BIND_NOW`, non-executable stack |
 
 The container runs `cargo pgrx package --no-default-features --features pg18` into
-`/out`. pg_tviews supports PostgreSQL 18 only.
+`/out`. The script builds for PostgreSQL 18; the release also builds for 19.
 
 ## Build
 
@@ -55,12 +55,12 @@ Both commands print nothing when the builds match.
 ## Relation to the official release
 
 The release tarball is built by `.github/workflows/release.yml` on a GitHub runner
-(PostgreSQL 18, `cargo pgrx package`), not by this script. Its integrity comes from:
+(PostgreSQL 18 and 19, `cargo pgrx package`), not by this script. Its integrity comes from:
 
 - a Sigstore keyless signature (`cosign sign-blob`) of the tarball and of each SBOM;
 - a build provenance attestation of the tarball, made by
   `actions/attest-build-provenance` in the same job, verifiable with
-  `gh attestation verify pg_tviews-v<version>.tar.gz --repo fraiseql/pg_tviews`.
+  `gh attestation verify pg_tviews-v<version>-pg18.tar.gz --repo fraiseql/pg_tviews`.
 
 See [../security/provenance.md](../security/provenance.md) and
 [../security/verify-release.md](../security/verify-release.md). The release job and this

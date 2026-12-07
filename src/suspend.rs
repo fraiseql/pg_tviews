@@ -116,7 +116,8 @@ mod tests {
         assert!(is_suspended());
         restore(before);
         assert!(!is_suspended());
-        assert!(get_changed_entities().is_empty());
+        let found = get_changed_entities();
+        assert!(found.is_empty(), "{found:?}");
 
         suspend();
         let suspended = snapshot();

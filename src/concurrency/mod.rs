@@ -649,9 +649,7 @@ pub fn lock_value(relid: u32, attnum: i16) -> crate::TViewResult<Option<LockValu
             cells.next().flatten(),
             cells.next().flatten(),
         );
-        let collate = collation
-            .map(|c| format!(" COLLATE {c}"))
-            .unwrap_or_default();
+        let collate = collation.map_or_default(|c| format!(" COLLATE {c}"));
         let (prefix, suffix) = match hash {
             Some(hash) => (
                 format!("{hash}(("),

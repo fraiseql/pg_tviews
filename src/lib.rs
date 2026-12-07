@@ -49,6 +49,7 @@ mod lineage;
 mod metrics;
 mod mutant;
 mod owner;
+mod pg_compat;
 mod propagate;
 mod publish;
 mod queue;

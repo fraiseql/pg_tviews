@@ -28,7 +28,7 @@ Reproduce it one of two ways:
 - **Local pgrx cluster** — see
   [docs/benchmarks/running-benchmarks.md](../docs/benchmarks/running-benchmarks.md).
 - **Fresh Ubuntu box** — `test/sql/real_benchmark/provision-ubuntu.sh` provisions
-  PostgreSQL 18 (PGDG) + pgrx 0.17.0 + both extensions, the exact stack behind
+  PostgreSQL 18 (PGDG) + pgrx 0.20.1 + both extensions, the exact stack behind
   [docs/benchmarks/results.md](../docs/benchmarks/results.md).
 
 > The previous `dockerfile-benchmarks` image and its helper scripts were removed:

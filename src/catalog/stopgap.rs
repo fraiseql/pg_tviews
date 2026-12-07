@@ -87,7 +87,7 @@ pub fn refuse_row_security(meta: &super::TviewMeta) -> TViewResult<()> {
 
 /// What a refresh of `meta`'s TVIEW is refused for, probed now: row security
 /// on a table it reads ([`check_row_security`]), or on its own table for its
-/// owner (D6, [`crate::guard::refuse_filtered_owner`]). The second is not
+/// owner (D6, [`refuse_filtered_owner`]). The second is not
 /// [`check_row_security`]'s: `FORCE ROW LEVEL SECURITY` on a TVIEW's table
 /// warns rather than fails, since `pg_restore` runs it before its policies.
 ///
@@ -95,7 +95,7 @@ pub fn refuse_row_security(meta: &super::TviewMeta) -> TViewResult<()> {
 /// As [`check_row_security`], or [`TViewError::WrongState`].
 pub fn check_refresh(meta: &super::TviewMeta) -> TViewResult<()> {
     check_row_security(meta)?;
-    crate::guard::refuse_filtered_owner(meta.tview_oid)
+    refuse_filtered_owner(meta.tview_oid)
 }
 
 /// [`refuse_row_security`], probed now: at `CREATE TVIEW`, at a re-derive, at a
@@ -303,6 +303,81 @@ pub fn reasons(meta: &super::TviewMeta, relid: u32) -> Vec<&'static str> {
         Err(_) => reasons.push("unwalked"),
     }
     reasons
+}
+
+/// Why row security can filter what `role` reads or writes of TVIEW table
+/// `relid`, `None` when it cannot: row security does not apply to the role (not
+/// enabled, or the role owns the table without `FORCE`, or holds
+/// `BYPASSRLS`), or a permissive `FOR ALL` policy applying to it reads and
+/// writes every row (`USING (true)`, `WITH CHECK` absent or `true`) and no
+/// restrictive policy applies to it. One syscache lookup when row security does
+/// not apply.
+///
+/// # Errors
+/// The policies cannot be read.
+pub fn owner_filtered(relid: pg_sys::Oid, role: pg_sys::Oid) -> TViewResult<Option<String>> {
+    // SAFETY: a syscache lookup by OID; `noError` reports instead of raising.
+    if unsafe { pg_sys::check_enable_rls(relid, role, true) }
+        != pg_sys::CheckEnableRlsResult::RLS_ENABLED.cast_signed()
+    {
+        return Ok(None);
+    }
+    crate::utils::spi::one::<String>(
+        "WITH applying AS ( \
+             SELECT p.polname, p.polpermissive, p.polcmd, \
+                    pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual, \
+                    pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS checks \
+             FROM pg_catalog.pg_policy p \
+             WHERE p.polrelid OPERATOR(pg_catalog.=) $1 \
+               AND (0::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (p.polroles) \
+                    OR EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) r \
+                               WHERE pg_catalog.pg_has_role($2, r, 'USAGE'))) \
+         ) \
+         SELECT CASE \
+             WHEN EXISTS (SELECT 1 FROM applying WHERE NOT polpermissive) THEN \
+                 pg_catalog.format('the restrictive policy %I applies to it', \
+                     (SELECT pg_catalog.min(polname) FROM applying WHERE NOT polpermissive)) \
+             WHEN NOT EXISTS (SELECT 1 FROM applying \
+                              WHERE polpermissive AND polcmd OPERATOR(pg_catalog.=) '*' \
+                                AND qual OPERATOR(pg_catalog.=) 'true' \
+                                AND (checks IS NULL OR checks OPERATOR(pg_catalog.=) 'true')) THEN \
+                 'no policy lets it read and write every row' \
+             END",
+        &[crate::utils::spi::oid(relid), crate::utils::spi::oid(role)],
+    )
+}
+
+/// Refuse to refresh TVIEW table `table`, whose owner row security can filter
+/// ([`owner_filtered`]): before a refresh reads it, since a filtered read
+/// writes nothing the guard would see.
+///
+/// # Errors
+/// [`TViewError::WrongState`] naming the table, its owner and the fix; an
+/// error reading the catalog.
+pub fn refuse_filtered_owner(table: pg_sys::Oid) -> TViewResult<()> {
+    let owner = crate::owner::relation_owner(table)?;
+    match owner_filtered(table, owner)? {
+        None => Ok(()),
+        Some(why) => Err(TViewError::WrongState {
+            reason: filtered_message(
+                &crate::utils::qualified_relname_from_oid(table)?,
+                owner,
+                &why,
+            ),
+        }),
+    }
+}
+
+/// Why `pg_tviews` refuses to write `table` as `role` ([`owner_filtered`]'s
+/// `why`), and the fix.
+pub fn filtered_message(table: &str, role: pg_sys::Oid, why: &str) -> String {
+    let owner = crate::owner::role_name(role);
+    format!(
+        "pg_tviews: row security applies to {owner}, the owner of {table}, and {why}: its \
+         refresh would miss the rows a policy hides from it. Give the owner a policy that \
+         filters nothing (CREATE POLICY tviews_owner ON {table} FOR ALL TO {owner} USING (true) \
+         WITH CHECK (true)), or ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"
+    )
 }
 
 #[cfg(test)]

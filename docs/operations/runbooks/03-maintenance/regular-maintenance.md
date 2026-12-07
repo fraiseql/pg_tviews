@@ -1,5 +1,7 @@
 # Regular Maintenance Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Routine checks and upkeep for a database that uses pg_tviews.
 
@@ -34,7 +36,7 @@ TVIEW tables are update-heavy: every refresh that changes a row writes a new row
 version. `pg_tviews_profile()` reports per TVIEW the HOT ratio, dead tuples, last
 (auto)vacuum and warnings.
 ```sql
-SELECT entity, tview, persistence, rows_estimate,
+SELECT entity, schema, name, persistence, rows_estimate,
        pg_size_pretty(heap_bytes) AS heap, pg_size_pretty(index_bytes) AS indexes,
        fillfactor, round(hot_ratio::numeric, 2) AS hot_ratio,
        n_dead_tup, last_vacuum, last_autovacuum, warnings
@@ -101,14 +103,10 @@ REINDEX TABLE CONCURRENTLY public.tv_post;
 ```
 
 ### Consistency spot check
-A TVIEW should equal its backing view. For one TVIEW (`data` compared as jsonb):
+A TVIEW should equal its definition. For one TVIEW (`pg_tviews_verify` evaluates the whole
+definition once and returns the keys whose stored row differs):
 ```sql
-SELECT count(*) AS differing_rows
-FROM (
-    (SELECT pk_post, data FROM public.v_post EXCEPT SELECT pk_post, data FROM public.tv_post)
-    UNION ALL
-    (SELECT pk_post, data FROM public.tv_post EXCEPT SELECT pk_post, data FROM public.v_post)
-) d;
+SELECT count(*) AS differing_rows FROM tviews.pg_tviews_verify('tv_post');
 ```
 A non-zero count means the TVIEW drifted (for example writes made while triggers were
 suspended and never resumed). Repair with `SELECT tviews.pg_tviews_refresh('post');`

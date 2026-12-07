@@ -5,8 +5,8 @@
 **Transactional Materialized Views with Incremental Refresh for PostgreSQL**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-blue.svg)](https://www.postgresql.org/)
-[![Rust](https://img.shields.io/badge/Rust-1.98-orange.svg)](https://www.rust-lang.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20%7C%2019-blue.svg)](https://www.postgresql.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.100-orange.svg)](https://www.rust-lang.org/)
 [![Version](https://img.shields.io/badge/version-0.1.0--beta.43-orange.svg)](https://github.com/fraiseql/pg_tviews/releases)
 [![Status](https://img.shields.io/badge/status-beta-blue.svg)](https://github.com/fraiseql/pg_tviews/releases)
 
@@ -391,11 +391,13 @@ shapes](docs/reference/shapes.md) lists each shape and what pg_tviews does with 
 
 ```bash
 # Prerequisites
-# - PostgreSQL 18 (the supported version; CREATE EXTENSION refuses older ones)
+# - PostgreSQL 18 or 19 (the supported versions; CREATE EXTENSION refuses older ones)
 # - Rust toolchain (pinned in rust-toolchain.toml)
+# - clang, llvm and libclang (Debian/Ubuntu: apt install clang llvm libclang-dev), for pgrx
+# - jsonb_delta 0.3.0 or later (0.4.0 or later on PostgreSQL 19)
 
 # Install pgrx (must match project version)
-cargo install --locked cargo-pgrx --version 0.17.0
+cargo install --locked cargo-pgrx --version 0.20.1
 
 # Initialize pgrx
 cargo pgrx init
@@ -403,7 +405,7 @@ cargo pgrx init
 # Clone and build
 git clone https://github.com/fraiseql/pg_tviews.git
 cd pg_tviews
-cargo pgrx install --release   # PostgreSQL 18
+cargo pgrx install --release   # PostgreSQL 18; on 19: --no-default-features --features pg19
 
 # Preload the library, then restart PostgreSQL
 #   postgresql.conf: shared_preload_libraries = 'pg_tviews'

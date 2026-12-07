@@ -13,7 +13,7 @@ fn pg_tviews_refresh_all() -> Result<pgrx::datum::JsonB, ErrorReport> {
     let _path = crate::owner::CatalogPath::pin();
     crate::revision::check();
     crate::owner::refuse_in_frame("pg_tviews_refresh_all")?;
-    crate::replica_role::refuse_maintenance("pg_tviews_refresh_all")?;
+    crate::utils::replica_mode::refuse_maintenance("pg_tviews_refresh_all")?;
     crate::concurrency::require_read_committed();
     if crate::suspend::is_suspended() {
         return Err(TViewError::WrongState {
@@ -45,7 +45,7 @@ fn pg_tviews_rebuild_all(
     let _path = crate::owner::CatalogPath::pin();
     crate::revision::check();
     crate::owner::refuse_in_frame("pg_tviews_rebuild_all")?;
-    crate::replica_role::refuse_maintenance("pg_tviews_rebuild_all")?;
+    crate::utils::replica_mode::refuse_maintenance("pg_tviews_rebuild_all")?;
     crate::concurrency::require_read_committed();
     Ok(TableIterator::new(crate::replication::rebuild_all(
         only_empty,
@@ -116,7 +116,7 @@ fn pg_tviews_move_settled(
     let _path = crate::owner::CatalogPath::pin();
     crate::revision::check();
     crate::owner::refuse_in_frame("pg_tviews_move_settled")?;
-    crate::replica_role::refuse_maintenance("pg_tviews_move_settled")?;
+    crate::utils::replica_mode::refuse_maintenance("pg_tviews_move_settled")?;
     crate::concurrency::require_read_committed();
     if max_rows < 1 {
         return Err(TViewError::InvalidInput {

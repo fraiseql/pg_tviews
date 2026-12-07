@@ -398,7 +398,7 @@ fn relation_exists(oid: Oid) -> bool {
     // SAFETY: a syscache lookup by OID, in a transaction (PRE_COMMIT).
     unsafe {
         pg_sys::SearchSysCacheExists(
-            pg_sys::SysCacheIdentifier::RELOID.cast_signed(),
+            crate::pg_compat::syscache(pg_sys::SysCacheIdentifier::RELOID),
             pg_sys::Datum::from(oid),
             pg_sys::Datum::from(0),
             pg_sys::Datum::from(0),

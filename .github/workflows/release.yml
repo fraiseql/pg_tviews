@@ -49,19 +49,21 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
-      - name: Install PostgreSQL 18 (PGDG)
+      - name: Install PostgreSQL 18 and 19 (PGDG)
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18 postgresql-server-dev-18
+          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 \
+            postgresql-19 postgresql-server-dev-19 clang llvm libclang-dev
 
       - name: Install pgrx
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           # `cargo pgrx package` needs an initialized PGRX_HOME; without this the
           # build fails with "$PGRX_HOME does not exist".
-          cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config
+          cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config \
+            --pg19 /usr/lib/postgresql/19/bin/pg_config
 
       - name: Name the release and check the tag matches it
         id: name
@@ -100,23 +102,27 @@ jobs:
           CARGO_NET_OFFLINE: "true"
           RELEASE: ${{ steps.name.outputs.release }}
         run: |
-          # default features already target pg18 (see Cargo.toml [features]).
-          PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
-          cargo pgrx package --pg-config "$PG_CONFIG"
-          # Documented layout (docs/development/extension-versioning.md):
+          # One tarball per PostgreSQL major. Documented layout
+          # (docs/development/extension-versioning.md):
           #   lib/pg_tviews.so       -> $(pg_config --pkglibdir)
           #   extension/pg_tviews.*  -> $(pg_config --sharedir)/extension
           # extension/ holds the control file, the install script and the upgrade
           # scripts from sql/.
-          pkg=target/release/pg_tviews-pg18
-          mkdir -p dist/lib dist/extension release
-          cp "${pkg}$("$PG_CONFIG" --pkglibdir)/pg_tviews.so" dist/lib/
-          cp "${pkg}$("$PG_CONFIG" --sharedir)"/extension/pg_tviews* dist/extension/
-          # Deterministic archive (as scripts/reproducible-build.sh writes it).
-          tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner \
-            -cf - -C dist lib extension | gzip -n > "release/pg_tviews-${RELEASE}.tar.gz"
-          tar tzf "release/pg_tviews-${RELEASE}.tar.gz"
-          (cd release && sha256sum "pg_tviews-${RELEASE}.tar.gz" > SHA256SUMS)
+          mkdir -p release
+          for pg in 18 19; do
+            PG_CONFIG="/usr/lib/postgresql/${pg}/bin/pg_config"
+            cargo pgrx package --no-default-features --features "pg${pg}" --pg-config "$PG_CONFIG"
+            pkg="target/release/pg_tviews-pg${pg}"
+            dist="dist-pg${pg}"
+            mkdir -p "$dist/lib" "$dist/extension"
+            cp "${pkg}$("$PG_CONFIG" --pkglibdir)/pg_tviews.so" "$dist/lib/"
+            cp "${pkg}$("$PG_CONFIG" --sharedir)"/extension/pg_tviews* "$dist/extension/"
+            # Deterministic archive (as scripts/reproducible-build.sh writes it).
+            tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner \
+              -cf - -C "$dist" lib extension | gzip -n > "release/pg_tviews-${RELEASE}-pg${pg}.tar.gz"
+            tar tzf "release/pg_tviews-${RELEASE}-pg${pg}.tar.gz"
+          done
+          (cd release && sha256sum pg_tviews-"${RELEASE}"-pg*.tar.gz > SHA256SUMS)
 
       - name: Install SBOM tools
         run: |
@@ -181,27 +187,32 @@ jobs:
       - name: Sign with Sigstore (keyless)
         working-directory: release
         run: |
-          for f in "pg_tviews-${RELEASE}.tar.gz" \
+          for f in "pg_tviews-${RELEASE}-pg18.tar.gz" \
+                   "pg_tviews-${RELEASE}-pg19.tar.gz" \
                    "sbom/pg_tviews-${RELEASE}.spdx.json" \
                    "sbom/pg_tviews-${RELEASE}.cyclonedx.json"; do
             cosign sign-blob --yes --bundle "${f}.sigstore" "$f"
           done
 
-      # Provenance of the tarball users download.
+      # Provenance of the tarballs users download.
       - name: Generate provenance
         if: needs.build.outputs.publish == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release/pg_tviews-${{ needs.build.outputs.release }}.tar.gz
+          subject-path: |
+            release/pg_tviews-${{ needs.build.outputs.release }}-pg18.tar.gz
+            release/pg_tviews-${{ needs.build.outputs.release }}-pg19.tar.gz
 
       - name: Create release
         if: needs.build.outputs.publish == 'true'
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
-            release/pg_tviews-${{ needs.build.outputs.release }}.tar.gz
+            release/pg_tviews-${{ needs.build.outputs.release }}-pg18.tar.gz
+            release/pg_tviews-${{ needs.build.outputs.release }}-pg18.tar.gz.sigstore
+            release/pg_tviews-${{ needs.build.outputs.release }}-pg19.tar.gz
+            release/pg_tviews-${{ needs.build.outputs.release }}-pg19.tar.gz.sigstore
             release/SHA256SUMS
-            release/pg_tviews-${{ needs.build.outputs.release }}.tar.gz.sigstore
             release/sbom/pg_tviews-${{ needs.build.outputs.release }}.spdx.json
             release/sbom/pg_tviews-${{ needs.build.outputs.release }}.spdx.json.sigstore
             release/sbom/pg_tviews-${{ needs.build.outputs.release }}.cyclonedx.json

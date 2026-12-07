@@ -1,5 +1,7 @@
 # TVIEW Health Check Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Check that pg_tviews is installed correctly, every TVIEW is registered with working
 triggers, and TVIEW contents match their backing views.
@@ -69,16 +71,11 @@ both for every TVIEW.
 The TVIEW should hold exactly what its view returns. Rows that differ:
 
 ```sql
-(SELECT pk_user, data FROM public.v_user
- EXCEPT
- SELECT pk_user, data FROM public.tv_user)
-UNION ALL
-(SELECT pk_user, data FROM public.tv_user
- EXCEPT
- SELECT pk_user, data FROM public.v_user);
+SELECT key, stored, defined FROM tviews.pg_tviews_verify('tv_user');
 ```
 
-Expected: no rows. This reads the whole view; run it off-peak on large TVIEWs.
+Expected: no rows (`stored` NULL: a key the TVIEW lacks; `defined` NULL: a row it should
+not hold). This evaluates the whole definition once; run it off-peak on large TVIEWs.
 If rows differ, rebuild the TVIEW (`SELECT tviews.pg_tviews_refresh('user');`) and
 report the case: it is a bug.
 

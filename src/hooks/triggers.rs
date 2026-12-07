@@ -256,7 +256,7 @@ fn is_watched_ours(table: pg_sys::Oid, trigger: &str) -> TViewResult<bool> {
 pub(super) unsafe fn replica_writes_of(
     pstmt: *const pg_sys::PlannedStmt,
 ) -> Vec<(pg_sys::Oid, &'static str)> {
-    if !crate::replica_role::is_replica() {
+    if !crate::utils::replica_mode::is_replica() {
         return Vec::new();
     }
     // SAFETY: every pointer is null-checked; a TRUNCATE's relations are RangeVars.
@@ -312,7 +312,6 @@ pub(super) struct SubscriptionDdl {
 pub(super) unsafe fn subscription_ddl_of(
     pstmt: *const pg_sys::PlannedStmt,
 ) -> TViewResult<Option<SubscriptionDdl>> {
-    use pg_sys::AlterSubscriptionType as K;
     // SAFETY: every pointer is null-checked.
     let create = unsafe {
         if pstmt.is_null() || (*pstmt).utilityStmt.is_null() {
@@ -325,12 +324,7 @@ pub(super) unsafe fn subscription_ddl_of(
                 #[allow(clippy::cast_ptr_alignment)]
                 // Reason: PostgreSQL Node* → AlterSubscriptionStmt* cast
                 let stmt = &*node.cast::<pg_sys::AlterSubscriptionStmt>();
-                if !matches!(
-                    stmt.kind,
-                    K::ALTER_SUBSCRIPTION_REFRESH
-                        | K::ALTER_SUBSCRIPTION_ADD_PUBLICATION
-                        | K::ALTER_SUBSCRIPTION_SET_PUBLICATION
-                ) {
+                if !crate::pg_compat::subscription_copies_rows(stmt.kind) {
                     return Ok(None);
                 }
                 false
@@ -447,8 +441,8 @@ pub(super) unsafe fn unbound_copy_of(
         .into_iter()
         .any(|enabled| match enabled.as_str() {
             "A" => true,
-            "O" => !crate::replica_role::is_replica(),
-            "R" => crate::replica_role::is_replica(),
+            "O" => !crate::utils::replica_mode::is_replica(),
+            "R" => crate::utils::replica_mode::is_replica(),
             _ => false,
         });
     if fires {

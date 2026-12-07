@@ -1,5 +1,7 @@
 # Post-Incident Review Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Analyse a pg_tviews incident to find its root cause, improve the response, and
 prevent it from recurring.

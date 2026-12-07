@@ -1,5 +1,7 @@
 # Incident Checklist Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 A step-by-step process for pg_tviews incidents, so each one is handled the same
 way and fully resolved.

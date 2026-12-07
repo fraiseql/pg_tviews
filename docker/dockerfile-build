@@ -1,6 +1,6 @@
 # Reproducible build environment for pg_tviews
 # The toolchain of rust-toolchain.toml.
-FROM rust:1.98-slim-bookworm
+FROM rust:1.100-slim-bookworm
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -16,13 +16,16 @@ RUN apt-get install -y \
     # PostgreSQL 18 (matches the extension's default target)
     postgresql-18 \
     postgresql-server-dev-18 \
-    # Essential build tools only
+    # Essential build tools only; pgrx builds C shims with clang and llvm-ar
     build-essential \
     pkg-config \
+    clang \
+    llvm \
+    libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Install pgrx pinned to the version the extension is built against.
-RUN cargo install --locked cargo-pgrx --version 0.17.0
+RUN cargo install --locked cargo-pgrx --version 0.20.1
 
 # Initialize pgrx with PostgreSQL 18
 RUN cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config

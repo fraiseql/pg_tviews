@@ -15,7 +15,7 @@ permissions:
 
 env:
   JSONB_DELTA_REPO: "https://github.com/evoludigit/jsonb_delta.git"
-  JSONB_DELTA_REF: "32e7fd6bc724ffec31350fc3d02dbf50050d832f"  # v0.3.2
+  JSONB_DELTA_REF: "39442afbcc879ef84b7ebfd98332d5cda3150290"  # v0.4.0
   SQL_COVERAGE_FLOOR: "91"
 
 jobs:
@@ -33,11 +33,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 mold
+          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 mold clang llvm libclang-dev
 
       - name: Install pgrx and cargo-llvm-cov
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           cargo install --locked cargo-llvm-cov --version 0.9.1
           cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config
 
@@ -82,11 +82,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 mold
+          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 mold clang llvm libclang-dev
 
       - name: Install pgrx and cargo-llvm-cov
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           cargo install --locked cargo-llvm-cov --version 0.9.1
           cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config
 

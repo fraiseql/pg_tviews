@@ -8,13 +8,11 @@
 //! And the other way, with `pg_tviews.test_plan_reads_both` (the differential
 //! and the generator): each column of a read set is read by the plan, at a scan
 //! of its table that prints what it reads. A column the walk resolved that the
-//! plan never reads (credited to the wrong table, or the wrong column) fails it
-//! too, for a table some query level reads in its own FROM. Not checked: a
-//! table read only inside a subquery, CTE or view in FROM (the walk counts
-//! every output of those, the planner drops the ones nothing reads), one the
-//! planner removed (a join to a unique key nothing reads) or scans whole (its
-//! physical target list); a virtual generated column is read through its
-//! inputs.
+//! plan never reads (credited to the wrong table, or the wrong column, or an
+//! output of a subquery, CTE or view nothing reads) fails it too. Not checked: a
+//! table the planner removed (a join to a unique key nothing reads) or scans
+//! whole (its physical target list); a virtual generated column is read through
+//! its inputs.
 
 use super::Lineage;
 use crate::error::{TViewError, TViewResult};
@@ -64,8 +62,7 @@ pub fn check(
             query: explain.clone(),
             error: e.to_string(),
         })?
-        .map(|j| j.0)
-        .unwrap_or_default();
+        .map_or_default(|j| j.0);
     let mut scans = Vec::new();
     collect_scans(&plan, &mut scans)?;
     if row_security_applies(&scans, view_oid)? {
@@ -157,15 +154,11 @@ pub fn check(
     }
     // The other direction, where the generated shapes turn it on: the planner
     // drops reads it proves useless (a condition folded to a constant), which a
-    // hand-written definition may hold. A column read only through a subquery,
-    // CTE or view in FROM may be one of its outputs no enclosing level reads:
-    // the walk counts it, the planner drops it. Only the tables a level reads
-    // in its own FROM are held to it.
+    // hand-written definition may hold.
     if !crate::config::test_plan_reads_both() {
         return Ok(());
     }
-    let direct = super::walk::direct_relations(view_oid)?;
-    for table in lineage.tables.iter().filter(|t| direct.contains(&t.relid)) {
+    for table in &lineage.tables {
         let (Some(read_set), Some(Some(read_by_plan))) =
             (&table.read_set, plan_reads.get(&table.relid))
         else {
@@ -380,8 +373,9 @@ fn collect_scans(node: &serde_json::Value, out: &mut Vec<Scan>) -> TViewResult<(
                     let output: Vec<&str> = map
                         .get("Output")
                         .and_then(serde_json::Value::as_array)
-                        .map(|o| o.iter().filter_map(serde_json::Value::as_str).collect())
-                        .unwrap_or_default();
+                        .map_or_default(|o| {
+                            o.iter().filter_map(serde_json::Value::as_str).collect()
+                        });
                     // An index-only scan's physical target list is its index's columns.
                     let whole = match (field("Node Type"), field("Index Name")) {
                         (Some("Index Only Scan"), Some(index)) => {

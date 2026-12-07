@@ -28,7 +28,7 @@ runs:
         sudo apt-get update
         sudo apt-get install -y postgresql-common
         sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-        sudo apt-get install -y "postgresql-${PG_MAJOR}" "postgresql-server-dev-${PG_MAJOR}"
+        sudo apt-get install -y "postgresql-${PG_MAJOR}" "postgresql-server-dev-${PG_MAJOR}" clang llvm libclang-dev
 
     - name: Configure and start PostgreSQL
       shell: bash

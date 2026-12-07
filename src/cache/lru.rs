@@ -157,9 +157,12 @@ mod tests {
     #[test]
     fn it_evicts_the_least_recently_used_first() {
         let mut lru = SizedLru::new(30);
-        assert!(lru.insert("a", 1, 10).is_empty());
-        assert!(lru.insert("b", 2, 10).is_empty());
-        assert!(lru.insert("c", 3, 10).is_empty());
+        let found = lru.insert("a", 1, 10);
+        assert!(found.is_empty(), "{found:?}");
+        let found = lru.insert("b", 2, 10);
+        assert!(found.is_empty(), "{found:?}");
+        let found = lru.insert("c", 3, 10);
+        assert!(found.is_empty(), "{found:?}");
         assert_eq!(lru.insert("d", 4, 10), vec![1]);
         assert_eq!(lru.get(&"a"), None);
         assert_eq!(lru.total(), 30);
@@ -229,7 +232,8 @@ mod tests {
         lru.insert("b", 2, 10);
         assert_eq!(lru.resize(&"b", 25), vec![1]);
         assert_eq!((lru.count(), lru.total()), (1, 25));
-        assert!(lru.resize(&"gone", 99).is_empty());
+        let found = lru.resize(&"gone", 99);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

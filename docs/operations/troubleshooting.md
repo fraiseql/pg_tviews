@@ -81,7 +81,8 @@ extension control file`)
    SELECT name, default_version, installed_version
    FROM pg_available_extensions WHERE name IN ('pg_tviews', 'jsonb_delta');
    ```
-2. **Install the build for this server's `pg_config`** (PostgreSQL 18):
+2. **Install the build for this server's `pg_config`** (PostgreSQL 18; on 19 add
+   `--no-default-features --features pg19`):
    ```bash
    cargo pgrx install --release --pg-config "$(which pg_config)"
    ```
@@ -89,8 +90,7 @@ extension control file`)
    create the extensions:
    ```sql
    SHOW shared_preload_libraries;           -- must include pg_tviews
-   CREATE EXTENSION jsonb_delta;
-   CREATE EXTENSION pg_tviews CASCADE;
+   CREATE EXTENSION IF NOT EXISTS pg_tviews CASCADE;   -- creates jsonb_delta too
    ```
 
 ### Permission Denied

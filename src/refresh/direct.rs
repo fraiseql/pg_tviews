@@ -447,7 +447,8 @@ mod tests {
     fn top_level_chain_builds_scalar_merge() {
         let (expr, paths) = build_direct_patch_expr("jd", &[entry(&[], "bio", "x")]);
         assert_eq!(expr, "jd.jsonb_smart_patch_scalar(t.data, f.v -> 0)");
-        assert!(paths.is_empty());
+        let found = paths;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

@@ -489,7 +489,8 @@ mod tests {
             [list("Post", &["\"p3\""]), list("User", &["\"u1\""])]
         );
         assert_eq!(deleted, [list("Post", &["\"p2\""])]);
-        assert!(types.is_empty());
+        let found = types;
+        assert!(found.is_empty(), "{found:?}");
         clear();
     }
 
@@ -509,7 +510,7 @@ mod tests {
         clear();
         add(Publish::Types, &r("User", 1, Some("u1"), Change::Updated));
         add(Publish::Types, &r("Post", 1, Some("p1"), Change::Deleted));
-        SET.with_borrow(|set| assert!(set.entries.is_empty()));
+        SET.with_borrow(|set| assert!(set.entries.is_empty(), "{:?}", set.entries));
         assert_eq!(snapshot().2, ["Post", "User"]);
         clear();
     }
@@ -542,7 +543,8 @@ mod tests {
         assert_eq!(types, ["Tag"]);
         rollback(outer);
         let (upserted, _, types) = snapshot();
-        assert!(types.is_empty());
+        let found = types;
+        assert!(found.is_empty(), "{found:?}");
         assert_eq!(upserted, [list("User", &["\"u1\""])]);
         assert!(!is_empty());
         clear();
@@ -654,14 +656,16 @@ mod tests {
             &child(1, Change::Deleted, &[(&post, "9", None)]),
         );
         settle_posts();
-        assert!(collections().is_empty());
+        let found = collections();
+        assert!(found.is_empty(), "{found:?}");
         assert!(snapshot().2.is_empty(), "a parent that is gone is no type");
         // Written outside a flush, never resolved: the child type by name.
         add(
             Publish::Rows,
             &child(2, Change::Updated, &[(&post, "2", None)]),
         );
-        assert!(collections().is_empty());
+        let found = collections();
+        assert!(found.is_empty(), "{found:?}");
         assert_eq!(snapshot().2, ["Comment"]);
         clear();
     }
@@ -675,7 +679,8 @@ mod tests {
             &child(1, Change::Updated, &[(&tag, "1", None)]),
         );
         settle_posts();
-        assert!(collections().is_empty());
+        let found = collections();
+        assert!(found.is_empty(), "{found:?}");
         assert_eq!(snapshot().2, ["Comment"]);
         clear();
     }
@@ -689,7 +694,8 @@ mod tests {
             &child(1, Change::Updated, &[(&post, "1", None)]),
         );
         settle_posts();
-        assert!(collections().is_empty());
+        let found = collections();
+        assert!(found.is_empty(), "{found:?}");
         clear();
     }
 

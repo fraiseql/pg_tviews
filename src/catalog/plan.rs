@@ -240,7 +240,8 @@ mod tests {
             );
         }
         let plan = TviewPlan::decode("post", serde_json::json!({"version": 3})).unwrap();
-        assert!(plan.references.is_empty());
+        let found = plan.references;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -308,7 +309,8 @@ mod tests {
             })),
         )
         .unwrap();
-        assert!(older.tables[0].reads.is_empty());
+        let found = &older.tables[0].reads;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// A plan stored by beta.39 or beta.40 has no read set: its tables and

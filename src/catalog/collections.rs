@@ -341,7 +341,8 @@ mod tests {
         assert_eq!(c[1].parent_id, None, "a parent without an id column");
         assert_eq!(&*c[1].parent_typename, "Article");
         assert!(!c[2].parent_keyed_by_pk, "a parent named by another column");
-        assert!(decode(&Rc::from("Comment"), None).is_empty());
+        let found = decode(&Rc::from("Comment"), None);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

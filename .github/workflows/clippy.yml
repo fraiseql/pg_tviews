@@ -62,6 +62,12 @@ jobs:
         run: scripts/check-isolation-schedule.sh
       - name: Check the isolation schedule check flags every defect it should
         run: test/scripts/check-isolation-schedule-test.sh
+      - name: Check only src/pg_compat.rs tests the PostgreSQL major
+        run: scripts/check-pg-cfg.sh
+      - name: Check the major check flags every test outside pg_compat.rs
+        run: test/scripts/check-pg-cfg-test.sh
+      - name: The doc SQL runner extracts indented blocks
+        run: test/scripts/run-doc-sql-test.sh
       - name: Check the disclosure check accepts none and refuses empty, truncated or mixed files
         run: test/scripts/check-disclosure-test.sh
       - name: Check shapes.md is generated from dialect.toml, and its evidence exists
@@ -88,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["18"]
+        pg: ["18", "19"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned Rust toolchain
@@ -98,10 +104,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}" mold
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}" mold clang llvm libclang-dev
       - name: Install pgrx
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           cargo pgrx init "--pg${{ matrix.pg }}" "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config"
       - name: Run pure-Rust unit tests
         run: |
@@ -133,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["18"]
+        pg: ["18", "19"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Toolchain version comes from rust-toolchain.toml (bump it in a dedicated PR).
@@ -144,10 +150,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}"
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}" clang llvm libclang-dev
       - name: Install pgrx
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           cargo pgrx init "--pg${{ matrix.pg }}" "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config"
       - name: Run strict clippy
         run: |

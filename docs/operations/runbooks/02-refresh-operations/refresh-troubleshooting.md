@@ -1,5 +1,7 @@
 # Refresh Troubleshooting Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Diagnose writes that fail because of TVIEW refresh, TVIEWs whose rows are stale,
 and refreshes that are slow.
@@ -54,7 +56,7 @@ limit:
 Reproduce outside the write by querying the view for the affected key:
 
 ```sql
-SELECT * FROM public.v_user WHERE pk_user = 1;
+SELECT * FROM tviews.public__tv_user WHERE pk_user = 1;
 ```
 
 To unblock writers while the cause is fixed, a session can suspend refresh
@@ -65,16 +67,13 @@ afterwards.
 
 **Symptoms**: a TVIEW row does not match its view.
 
-**Diagnosis**: compare the TVIEW with its view. For every TVIEW, run step 4 of
+**Diagnosis**: compare the TVIEW with its definition. For every TVIEW, run step 4 of
 [post-upgrade-validation.sql](../../upgrade/scripts/post-upgrade-validation.sql);
 for one TVIEW:
 
 ```sql
-(SELECT 'only in tv' AS side, pk_user, data FROM public.tv_user
- EXCEPT SELECT 'only in tv', pk_user, data FROM public.v_user)
-UNION ALL
-(SELECT 'only in view', pk_user, data FROM public.v_user
- EXCEPT SELECT 'only in view', pk_user, data FROM public.tv_user);
+-- stored NULL: only in the definition; defined NULL: only in the TVIEW
+SELECT key, stored, defined FROM tviews.pg_tviews_verify('tv_user');
 ```
 
 Then find why the write was not mapped:
@@ -126,7 +125,7 @@ embed it, or `SELECT tviews.pg_tviews_refresh_all();` ([Manual Refresh](manual-r
 SELECT tviews.pg_tviews_show_queue();
 
 -- Plan of one key's refresh
-EXPLAIN ANALYZE SELECT * FROM public.v_post WHERE pk_post = 1;
+EXPLAIN ANALYZE SELECT * FROM tviews.public__tv_post WHERE pk_post = 1;
 
 -- Physical state: HOT ratio, dead tuples, unused/missing indexes, fan-out, warnings
 SELECT entity, hot_ratio, n_dead_tup, unused_indexes, missing_propagation_indexes,

@@ -261,7 +261,8 @@ mod tests {
 
     #[test]
     fn a_column_without_a_constraint_is_no_reference() {
-        assert!(references(&columns(), &comment(vec![])).is_empty());
+        let found = references(&columns(), &comment(vec![]));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -275,7 +276,8 @@ mod tests {
                 &["a", "b"],
             )]),
         );
-        assert!(refs.is_empty());
+        let found = refs;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

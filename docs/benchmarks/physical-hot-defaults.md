@@ -73,3 +73,7 @@ through and the rest spill to new pages:
   (option `fillfactor: 70`), at the cost of more heap.
   Most refresh traffic (single rows and fan-outs up to tens of thousands of rows)
   is already 96–100 % HOT at 85.
+
+These defaults are the TVIEW tables'. The base `tb_*` tables keep PostgreSQL's fillfactor
+of 100: a bulk `UPDATE` of one then misses HOT the same way, measured in
+[Bulk updates of base tables](../operations/ssd-hdd-servers.md#bulk-updates-of-base-tables).

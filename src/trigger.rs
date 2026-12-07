@@ -59,7 +59,7 @@ unsafe fn tuple_key(
             tuple,
             i32::try_from(attnum).unwrap_or(i32::MAX),
             tupdesc.as_ptr(),
-            &mut isnull,
+            &raw mut isnull,
         );
         if isnull {
             return KeyExtraction::Null;
@@ -494,8 +494,10 @@ fn changed_columns(trigger: &PgTrigger, table: pg_sys::Oid) -> Option<Changed> {
             let attnum = i32::try_from(i + 1).ok()?;
             let mut old_isnull = false;
             let mut new_isnull = false;
-            let old_datum = pg_sys::heap_getattr(old_tuple, attnum, tupdesc_ptr, &mut old_isnull);
-            let new_datum = pg_sys::heap_getattr(new_tuple, attnum, tupdesc_ptr, &mut new_isnull);
+            let old_datum =
+                pg_sys::heap_getattr(old_tuple, attnum, tupdesc_ptr, &raw mut old_isnull);
+            let new_datum =
+                pg_sys::heap_getattr(new_tuple, attnum, tupdesc_ptr, &raw mut new_isnull);
 
             let differs = if old_isnull != new_isnull {
                 true

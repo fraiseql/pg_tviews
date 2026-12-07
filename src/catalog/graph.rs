@@ -306,7 +306,8 @@ mod tests {
             graph.lookup_columns("user", "post"),
             ["author_pk".to_string()]
         );
-        assert!(graph.lookup_columns("user", "feed").is_empty());
+        let found = graph.lookup_columns("user", "feed");
+        assert!(found.is_empty(), "{found:?}");
         assert!(
             graph
                 .document_edges

@@ -642,13 +642,12 @@ impl TviewMeta {
 fn frame_settings(stored: Option<&serde_json::Value>) -> Vec<(String, String)> {
     let mut settings: Vec<(String, String)> = stored
         .and_then(serde_json::Value::as_object)
-        .map(|object| {
+        .map_or_default(|object| {
             object
                 .iter()
                 .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     settings.sort();
     settings
 }

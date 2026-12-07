@@ -14,8 +14,8 @@ replacement.
 | | |
 |---|---|
 | PostgreSQL | 18 |
-| pgrx | 0.17.0 |
-| Rust | 1.98 (`rust-toolchain.toml`), to build from source |
+| pgrx | 0.20.1 |
+| Rust | 1.100 (`rust-toolchain.toml`), to build from source |
 | jsonb_delta | optional: without it rows are recomputed, never patched |
 
 The library must be in `shared_preload_libraries`
@@ -25,10 +25,11 @@ The library must be in `shared_preload_libraries`
 
 A release (`.github/workflows/release.yml`, run on a `v*` tag) publishes:
 
-- `pg_tviews-v<version>.tar.gz`, built for PostgreSQL 18: `lib/pg_tviews.so` goes to
+- `pg_tviews-v<version>-pg18.tar.gz` and `pg_tviews-v<version>-pg19.tar.gz`, one per
+  PostgreSQL major: `lib/pg_tviews.so` goes to
   `$(pg_config --pkglibdir)`, `extension/pg_tviews*` (control file, install script and
   the update script from the previous release) to `$(pg_config --sharedir)/extension`;
-- a Sigstore bundle for the tarball and for each SBOM (SPDX, CycloneDX);
+- a Sigstore bundle for each tarball and for each SBOM (SPDX, CycloneDX);
 - a build provenance attestation for the tarball, from
   `actions/attest-build-provenance`.
 

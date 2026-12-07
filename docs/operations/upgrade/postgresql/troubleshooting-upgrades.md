@@ -1,5 +1,7 @@
 # Troubleshooting Upgrade Issues
 
+<!-- doc-sql: fixture -->
+
 ## Overview
 Problems seen when upgrading PostgreSQL or pg_tviews, by the message you get. Start with
 the health check, which reports most of them without raising:

@@ -20,7 +20,7 @@ source ~/.cargo/env
 ### Install pgrx
 
 ```bash
-cargo install --locked cargo-pgrx --version 0.17.0
+cargo install --locked cargo-pgrx --version 0.20.1
 cargo pgrx init
 ```
 

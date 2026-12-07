@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **PostgreSQL 19.** pg_tviews builds and runs on PostgreSQL 18 and 19 from one source
+  (feature `pg19`; `pg18` stays the default). CI runs every suite on both, the nightly
+  assertion build runs on both, and a release ships one tarball per major
+  (`pg_tviews-v<version>-pg18.tar.gz`, `-pg19.tar.gz`). On 19, `ALTER SUBSCRIPTION …
+  REFRESH SEQUENCES` copies no table row and is not refused. Moving a server from 18 to
+  19: [To PostgreSQL 19](docs/operations/upgrade/postgresql/to-pg19.md); a nightly job
+  runs pg_upgrade from 18 to 19 (`test/pg_upgrade/run.sh`).
+
+### Changed
+
+- **Toolchain.** Rust 1.100, pgrx 0.20.1 (`cargo install --locked cargo-pgrx --version
+  0.20.1`); building now needs clang, llvm and libclang. CI builds against jsonb_delta
+  0.4.0, the first with a PostgreSQL 19 build (0.3.0 remains the minimum on 18).
+- **Narrower read sets (#344).** A column that only an output of a subquery, CTE or view
+  in `FROM` carries, an output no enclosing level reads, is no longer in the TVIEW's read
+  set: a write to it skips the TVIEW instead of refreshing its rows. The output still
+  counts when it keeps or drops rows (a `DISTINCT`, `GROUP BY` or `ORDER BY` key, a
+  set-returning or volatile expression, an output of `UNION`/`INTERSECT`/`EXCEPT`), and
+  every output of a CTE PostgreSQL materializes counts, as in its plan. `ALTER EXTENSION
+  pg_tviews UPDATE` re-derives every TVIEW, which narrows the stored read sets; the test
+  builds now hold every read set to the planner's in both directions.
+
+### Documentation
+
+- **Bulk updates of base tables (#345).** [SSD and HDD
+  servers](docs/operations/ssd-hdd-servers.md#bulk-updates-of-base-tables) says which `tb_*`
+  tables to give a fillfactor below 100 and what it costs, measured: a 10,000-row `UPDATE`
+  at fillfactor 80 against 100 made a quarter of its updates in place, took a fifth less
+  time and wrote a fifth less WAL, for a quarter more table and a 15 % slower cold scan of
+  it. The 9,081 cold reads of the storage-tier measurement were from an SSD, not an HDD.
+- **The SQL of every operations page runs in CI (#343)**, indented blocks included; the
+  stale SQL that showed is fixed.
+
+### Fixed
+
+- **pg_upgrade of a database with pg_tviews** failed restoring its schema (`relation
+  "tviews.pg_tview_meta" does not exist` at `ALTER TABLE … OWNER`): the restore runs
+  before pg_tviews' catalog exists, and pg_tviews now leaves it alone. Seen on
+  0.1.0-beta.43; a pg_upgrade from a release before this one fails the same way, so
+  move such a server with pg_dump / pg_restore, or update pg_tviews first.
+
 ## [0.1.0-beta.43] - 2026-12-06
 
 ### Breaking

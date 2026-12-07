@@ -39,7 +39,7 @@ Security-critical and tightly-coupled dependencies are pinned to exact versions:
 
 ```toml
 # Tightly coupled to PostgreSQL internals: exact version
-pgrx = "=0.17.0"
+pgrx = "=0.20.1"
 ```
 
 **Rationale**: pgrx is tightly coupled to PostgreSQL internals and ABI compatibility is critical.

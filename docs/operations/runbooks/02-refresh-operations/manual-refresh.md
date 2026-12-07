@@ -1,5 +1,7 @@
 # Manual Refresh Runbook
 
+<!-- doc-sql: fixture -->
+
 ## Purpose
 Bring one TVIEW back in line with its backing view by hand.
 
@@ -31,11 +33,7 @@ If `needs_reregister` is true, re-register first:
 
 ### Step 2: Check how far it differs
 ```sql
-SELECT count(*) AS rows_differing FROM (
-    (SELECT pk_user, data FROM public.tv_user EXCEPT SELECT pk_user, data FROM public.v_user)
-    UNION ALL
-    (SELECT pk_user, data FROM public.v_user EXCEPT SELECT pk_user, data FROM public.tv_user)
-) d;
+SELECT count(*) AS rows_differing FROM tviews.pg_tviews_verify('tv_user');
 ```
 
 ### Step 3: Refresh
@@ -81,7 +79,7 @@ on the rows it writes until commit. For large TVIEWs, run it at low traffic and 
 the view's plan first:
 
 ```sql
-EXPLAIN SELECT * FROM public.v_user;
+EXPLAIN SELECT * FROM tviews.public__tv_user;
 ```
 
 ## Error Handling

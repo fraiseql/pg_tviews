@@ -389,15 +389,12 @@ pub(crate) fn run_counted_upsert(
         } else {
             Change::Updated
         };
-        let references: Vec<Option<String>> = row[3]
-            .as_array()
-            .map(|values| {
-                values
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let references: Vec<Option<String>> = row[3].as_array().map_or_default(|values| {
+            values
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect()
+        });
         let held = old.and_then(|o| o.get(&pk)).map(Vec::as_slice);
         record(Recorded::of(meta, pk, id, change, &references, held));
     }

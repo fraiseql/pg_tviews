@@ -1,8 +1,10 @@
 # PostgreSQL Minor Version Upgrade
 
+<!-- doc-sql: fixture -->
+
 ## Scope
 Upgrading PostgreSQL within the same major version (for example 18.0
-to 18.1). pg_tviews supports PostgreSQL 18.
+to 18.1). pg_tviews supports PostgreSQL 18 and 19.
 
 ## What it means for pg_tviews
 - A minor upgrade replaces the server binaries and restarts the server. The data

@@ -415,7 +415,7 @@ pub fn register_name_callbacks() {
             pg_sys::SysCacheIdentifier::TYPENAMENSP,
         ] {
             pg_sys::CacheRegisterSyscacheCallback(
-                cache.cast_signed(),
+                crate::pg_compat::syscache(cache),
                 Some(names_changed),
                 pg_sys::Datum::from(0),
             );
@@ -1043,17 +1043,17 @@ mod custom {
         let text = unsafe {
             match (*record).vartype {
                 pg_sys::config_type::PGC_BOOL => {
-                    let on = (*record.cast::<pg_sys::config_bool>()).boot_val;
+                    let on = (*crate::pg_compat::guc::bool_part(record)).boot_val;
                     (if on { "on" } else { "off" }).to_string()
                 }
-                pg_sys::config_type::PGC_INT => {
-                    (*record.cast::<pg_sys::config_int>()).boot_val.to_string()
-                }
-                pg_sys::config_type::PGC_REAL => {
-                    (*record.cast::<pg_sys::config_real>()).boot_val.to_string()
-                }
+                pg_sys::config_type::PGC_INT => (*crate::pg_compat::guc::int_part(record))
+                    .boot_val
+                    .to_string(),
+                pg_sys::config_type::PGC_REAL => (*crate::pg_compat::guc::real_part(record))
+                    .boot_val
+                    .to_string(),
                 pg_sys::config_type::PGC_STRING => {
-                    let boot = (*record.cast::<pg_sys::config_string>()).boot_val;
+                    let boot = (*crate::pg_compat::guc::string_part(record)).boot_val;
                     if boot.is_null() {
                         String::new()
                     } else {
@@ -1061,8 +1061,8 @@ mod custom {
                     }
                 }
                 _ => {
-                    let record = record.cast::<pg_sys::config_enum>();
-                    let name = pg_sys::config_enum_lookup_by_value(record, (*record).boot_val);
+                    let boot = (*crate::pg_compat::guc::enum_part(record)).boot_val;
+                    let name = crate::pg_compat::guc::enum_name(record, boot);
                     if name.is_null() {
                         String::new()
                     } else {
@@ -1448,15 +1448,15 @@ mod planner {
         unsafe {
             let value = match (*record).vartype {
                 pg_sys::config_type::PGC_BOOL => {
-                    Value::Bool((*record.cast::<pg_sys::config_bool>()).reset_val)
+                    Value::Bool((*crate::pg_compat::guc::bool_part(record)).reset_val)
                 }
                 pg_sys::config_type::PGC_INT => {
-                    Value::Int((*record.cast::<pg_sys::config_int>()).reset_val)
+                    Value::Int((*crate::pg_compat::guc::int_part(record)).reset_val)
                 }
                 pg_sys::config_type::PGC_REAL => {
-                    Value::Real((*record.cast::<pg_sys::config_real>()).reset_val)
+                    Value::Real((*crate::pg_compat::guc::real_part(record)).reset_val)
                 }
-                _ => Value::Enum((*record.cast::<pg_sys::config_enum>()).reset_val),
+                _ => Value::Enum((*crate::pg_compat::guc::enum_part(record)).reset_val),
             };
             ((*record).reset_source, value)
         }
@@ -1468,15 +1468,15 @@ mod planner {
         unsafe {
             match (*record).vartype {
                 pg_sys::config_type::PGC_BOOL => {
-                    Value::Bool(*(*record.cast::<pg_sys::config_bool>()).variable)
+                    Value::Bool(*(*crate::pg_compat::guc::bool_part(record)).variable)
                 }
                 pg_sys::config_type::PGC_INT => {
-                    Value::Int(*(*record.cast::<pg_sys::config_int>()).variable)
+                    Value::Int(*(*crate::pg_compat::guc::int_part(record)).variable)
                 }
                 pg_sys::config_type::PGC_REAL => {
-                    Value::Real(*(*record.cast::<pg_sys::config_real>()).variable)
+                    Value::Real(*(*crate::pg_compat::guc::real_part(record)).variable)
                 }
-                _ => Value::Enum(*(*record.cast::<pg_sys::config_enum>()).variable),
+                _ => Value::Enum(*(*crate::pg_compat::guc::enum_part(record)).variable),
             }
         }
     }
@@ -1506,12 +1506,8 @@ mod planner {
                 }
                 _ => {
                     let mut n = 0;
-                    pg_sys::config_enum_lookup_by_name(
-                        record.cast::<pg_sys::config_enum>(),
-                        text.as_ptr(),
-                        &raw mut n,
-                    )
-                    .then_some(Value::Enum(n))
+                    crate::pg_compat::guc::enum_value(record, text.as_ptr(), &raw mut n)
+                        .then_some(Value::Enum(n))
                 }
             }
         }
@@ -1525,21 +1521,20 @@ mod planner {
         let (value, text) = unsafe {
             match (*record).vartype {
                 pg_sys::config_type::PGC_BOOL => {
-                    let on = (*record.cast::<pg_sys::config_bool>()).boot_val;
+                    let on = (*crate::pg_compat::guc::bool_part(record)).boot_val;
                     (Value::Bool(on), (if on { "on" } else { "off" }).to_string())
                 }
                 pg_sys::config_type::PGC_INT => {
-                    let n = (*record.cast::<pg_sys::config_int>()).boot_val;
+                    let n = (*crate::pg_compat::guc::int_part(record)).boot_val;
                     (Value::Int(n), n.to_string())
                 }
                 pg_sys::config_type::PGC_REAL => {
-                    let x = (*record.cast::<pg_sys::config_real>()).boot_val;
+                    let x = (*crate::pg_compat::guc::real_part(record)).boot_val;
                     (Value::Real(x), x.to_string())
                 }
                 _ => {
-                    let record = record.cast::<pg_sys::config_enum>();
-                    let n = (*record).boot_val;
-                    let name = pg_sys::config_enum_lookup_by_value(record, n);
+                    let n = (*crate::pg_compat::guc::enum_part(record)).boot_val;
+                    let name = crate::pg_compat::guc::enum_name(record, n);
                     let text = if name.is_null() {
                         String::new()
                     } else {
@@ -1650,7 +1645,7 @@ mod fixed {
             match pin.value {
                 Some(value) => current_of(record) == value,
                 None if (*record).vartype == pg_sys::config_type::PGC_STRING => {
-                    let current = *(*record.cast::<pg_sys::config_string>()).variable;
+                    let current = *(*crate::pg_compat::guc::string_part(record)).variable;
                     !current.is_null() && CStr::from_ptr(current) == pin.text
                 }
                 None => false,
@@ -1721,7 +1716,7 @@ pub fn relation_owner(table: Oid) -> TViewResult<Oid> {
     // fixed part is a FormData_pg_class, and it is released before returning.
     let owner = unsafe {
         let tuple = pg_sys::SearchSysCache1(
-            pg_sys::SysCacheIdentifier::RELOID.cast_signed(),
+            crate::pg_compat::syscache(pg_sys::SysCacheIdentifier::RELOID),
             pg_sys::Datum::from(table),
         );
         if tuple.is_null() {

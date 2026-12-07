@@ -32,7 +32,7 @@ cat > dist/build-info.json <<EOF
   "builder": "docker",
   "rust_version": "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)",
   "postgres_version": "18",
-  "pgrx_version": "0.17.0",
+  "pgrx_version": "0.20.1",
   "commit": "$(git rev-parse HEAD)",
   "build_environment": "debian-bookworm-slim",
   "reproducible": true

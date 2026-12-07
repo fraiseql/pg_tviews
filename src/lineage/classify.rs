@@ -135,8 +135,7 @@ impl QueryGraph {
             let via = o
                 .via_view
                 .as_ref()
-                .map(|view| format!(", read through view {view}"))
-                .unwrap_or_default();
+                .map_or_default(|view| format!(", read through view {view}"));
             return Kind::AllKeys(format!("{}{via}", unwatched.reason()));
         }
         let roots = self.roots_of(occ);

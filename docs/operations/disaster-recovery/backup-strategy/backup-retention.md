@@ -1,5 +1,7 @@
 # Backup Retention Policy
 
+<!-- doc-sql: fixture -->
+
 ## Overview
 
 Backup retention balances data protection requirements with storage costs and compliance obligations. This policy defines how long different types of backups are retained based on business needs, regulatory requirements, and technical constraints.
@@ -189,15 +191,14 @@ $$ LANGUAGE plpgsql;
 -- Calculate backup storage costs
 SELECT
     'backup_storage_costs' as metric,
-    SUM(pg_size_pretty(size_bytes)) as total_size,
+    pg_size_pretty(SUM(size_bytes)) as total_size,
     COUNT(*) as backup_count,
     ROUND(AVG(size_bytes) / 1024 / 1024 / 1024, 2) as avg_gb_per_backup,
     '$' || ROUND(SUM(size_bytes) * 0.02 / 1024 / 1024 / 1024 / 1024, 2) as monthly_cost_estimate
 FROM (
     SELECT
-        (SELECT size FROM pg_stat_file((settings.setting || '/' || name)) LIMIT 1) as size_bytes
-    FROM pg_ls_dir('/backups') AS files(name)
-    CROSS JOIN (SELECT setting FROM pg_settings WHERE name = 'data_directory') as settings
+        (pg_stat_file('/backups/' || name)).size as size_bytes
+    FROM pg_ls_dir('/backups', true, false) AS files(name)   -- missing directory: no rows
     WHERE name LIKE '%.dump' OR name LIKE '%.backup'
 ) as backup_sizes;
 ```

@@ -108,7 +108,7 @@ fn databases_accepting_connections() -> Vec<String> {
             if tuple.is_null() {
                 break;
             }
-            let row = &*pg_sys::heap_tuple_get_struct::<pg_sys::FormData_pg_database>(tuple);
+            let row = &*pg_sys::GETSTRUCT(tuple).cast::<pg_sys::FormData_pg_database>();
             if row.datallowconn && !row.datistemplate {
                 names.push(
                     std::ffi::CStr::from_ptr(row.datname.data.as_ptr())

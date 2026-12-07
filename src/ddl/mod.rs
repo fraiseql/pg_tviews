@@ -43,18 +43,16 @@ pub(crate) fn backing_view_name(schema: &str, table: &str) -> (String, String) {
 /// table as ([`crate::catalog::stopgap::check_row_security`]), with the refusal.
 /// A catalog that cannot be read lists none: the refresh entry points refuse.
 pub(crate) fn row_security_refusals() -> Vec<(String, TViewError)> {
-    crate::catalog::plans()
-        .map(|plans| {
-            plans
-                .iter()
-                .filter_map(|entry| {
-                    create::check_row_security(&entry.entity)
-                        .err()
-                        .map(|e| (entry.entity.clone(), e))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::catalog::plans().map_or_default(|plans| {
+        plans
+            .iter()
+            .filter_map(|entry| {
+                create::check_row_security(&entry.entity)
+                    .err()
+                    .map(|e| (entry.entity.clone(), e))
+            })
+            .collect()
+    })
 }
 
 /// After a statement that may make row security apply to a role a TVIEW reads a
