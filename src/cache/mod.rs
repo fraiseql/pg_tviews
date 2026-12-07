@@ -341,7 +341,7 @@ pub fn register_relcache_callback() {
     unsafe {
         pg_sys::CacheRegisterRelcacheCallback(Some(relcache_callback), pg_sys::Datum::from(0));
         pg_sys::CacheRegisterSyscacheCallback(
-            pg_sys::SysCacheIdentifier::NAMESPACEOID.cast_signed(),
+            crate::pg_compat::syscache(pg_sys::SysCacheIdentifier::NAMESPACEOID),
             Some(namespace_callback),
             pg_sys::Datum::from(0),
         );

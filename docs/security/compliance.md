@@ -20,7 +20,7 @@ pg_tviews implements comprehensive compliance with industry standards and regula
 
 **Evidence**:
 - Build provenance: `actions/attest-build-provenance` in `.github/workflows/release.yml`
-  attests the released tarball itself (`gh attestation verify pg_tviews-<tag>.tar.gz -R fraiseql/pg_tviews`)
+  attests the released tarballs themselves (`gh attestation verify pg_tviews-<tag>-pg18.tar.gz -R fraiseql/pg_tviews`)
 - Build provenance docs: `docs/security/provenance.md`
 - Reproducible builds: `scripts/reproducible-build.sh`
 

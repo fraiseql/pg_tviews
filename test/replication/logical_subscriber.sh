@@ -84,6 +84,15 @@ grep -q 'tv_note' <<<"$out" || fail "the refusal does not name the TVIEW: $out"
 [[ "$(sql -d sub -c "SELECT count(*) FROM pg_subscription_rel WHERE srrelid = 'tb_note'::regclass")" == 0 ]] \
     || fail "the refused refresh subscribed tb_note"
 
+# PostgreSQL 19's REFRESH SEQUENCES copies no table row: it goes through, while
+# tb_note waits in the publication.
+if [[ "$(sql -d sub -c "SHOW server_version_num")" -ge 190000 ]]; then
+    sql -d sub -c "ALTER SUBSCRIPTION tviews_sub REFRESH SEQUENCES" \
+        || fail "REFRESH SEQUENCES was refused"
+    [[ "$(sql -d sub -c "SELECT count(*) FROM pg_subscription_rel WHERE srrelid = 'tb_note'::regclass")" == 0 ]] \
+        || fail "REFRESH SEQUENCES subscribed tb_note"
+fi
+
 # CREATE SUBSCRIPTION is not rolled back (its remote slot would be left): the
 # TVIEW reading the table is marked invalid, its reads raise until the table
 # leaves the subscription and pg_tviews_refresh repairs it.

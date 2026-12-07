@@ -417,7 +417,9 @@ pub(crate) fn populate_initial_data(
     settings: &[(String, String)],
     tiers: Option<&super::Tiers>,
 ) -> TViewResult<u64> {
-    crate::replica_role::refuse_maintenance(&format!("the fill of {schema_name}.{tview_name}"))?;
+    crate::utils::replica_mode::refuse_maintenance(&format!(
+        "the fill of {schema_name}.{tview_name}"
+    ))?;
     // Get actual column names from the backing view (like pg_tviews_refresh does)
     // This ensures consistency and handles any discrepancies between inferred schema and actual view
     let view = crate::utils::qualified_relname_from_oid(view_oid)?;

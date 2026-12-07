@@ -27,12 +27,12 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # PostgreSQL 18, the one supported version, runs every suite. A second run
-      # loads another library's executor and utility hooks before pg_tviews',
-      # so errors raised under a foreign hook are exercised (pg_stat_statements
-      # ships with the server packages).
+      # PostgreSQL 18 and 19, the supported versions, run every suite. A third
+      # run (18) loads another library's executor and utility hooks before
+      # pg_tviews', so errors raised under a foreign hook are exercised
+      # (pg_stat_statements ships with the server packages).
       matrix:
-        pg: ["18"]
+        pg: ["18", "19"]
         preload: [""]
         include:
           - pg: "18"

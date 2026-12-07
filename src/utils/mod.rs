@@ -2,6 +2,7 @@ use pgrx::pg_sys;
 
 pub mod ident;
 pub mod lexer;
+pub mod replica_mode;
 pub mod shmem;
 pub mod spi;
 

@@ -7,7 +7,8 @@ Building pg_tviews from source, enabling it in a database, upgrading and removin
 pg_tviews is a compiled extension that PostgreSQL must preload
 (`shared_preload_libraries`). It runs where you install the server software yourself:
 
-- **self-hosted PostgreSQL** 18 (build from source, or the release tarball);
+- **self-hosted PostgreSQL** 18 or 19 (build from source, or the release tarball for the
+  server's major);
 - **Kubernetes**: the operator mounts the extension's files into the PostgreSQL image
   (CloudNativePG 1.27+ image-volume extensions on PostgreSQL 18, with
   `extension_control_path`; a custom operand image otherwise) and preloads the library.
@@ -20,14 +21,14 @@ queries over plain views. Why, and what a SQL-only edition would cost:
 
 ## Requirements
 
-- **PostgreSQL** 18, with its server development files (`pg_config`);
+- **PostgreSQL** 18 or 19, with its server development files (`pg_config`);
   `CREATE EXTENSION` refuses older versions
 - **Rust**: the toolchain pinned in `rust-toolchain.toml` (rustup installs it on the
   first build)
 - **cargo-pgrx** 0.20.1, the version the extension is built with
 - **clang**, **llvm** and **libclang** (Debian/Ubuntu: `apt install clang llvm
   libclang-dev`): pgrx compiles small C shims with them
-- **jsonb_delta** 0.3.0 or later: required (below); `CREATE EXTENSION pg_tviews CASCADE`
+- **jsonb_delta** 0.3.0 or later (0.4.0 or later on PostgreSQL 19): required (below); `CREATE EXTENSION pg_tviews CASCADE`
   installs it when its files are on the server
 
 ## 1. Build and install
@@ -40,13 +41,14 @@ source ~/.cargo/env
 # pgrx, at the version pg_tviews uses
 cargo install --locked cargo-pgrx --version 0.20.1
 
-# Point pgrx at the PostgreSQL you install into
+# Point pgrx at the PostgreSQL you install into (--pg19 for PostgreSQL 19)
 cargo pgrx init --pg18 "$(command -v pg_config)"
 
 # Build and install into that PostgreSQL
 git clone https://github.com/fraiseql/pg_tviews.git
 cd pg_tviews
 cargo pgrx install --release --pg-config "$(command -v pg_config)"
+# PostgreSQL 19: add --no-default-features --features pg19
 ```
 
 Pass `--pg-config`
@@ -57,9 +59,9 @@ The server development files come from your distribution:
 
 | Platform | Package |
 |---|---|
-| Debian, Ubuntu (PGDG) | `postgresql-server-dev-18` |
-| RHEL, Rocky (PGDG) | `postgresql18-devel` |
-| macOS (Homebrew) | `postgresql@18` |
+| Debian, Ubuntu (PGDG) | `postgresql-server-dev-18`, `postgresql-server-dev-19` |
+| RHEL, Rocky (PGDG) | `postgresql18-devel`, `postgresql19-devel` |
+| macOS (Homebrew) | `postgresql@18`, `postgresql@19` |
 
 ## 2. Load the library
 

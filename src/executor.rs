@@ -464,7 +464,7 @@ unsafe fn has_flush_trigger(desc: *const pg_sys::TriggerDesc) -> bool {
 /// `PostgreSQL` decides it (`ALTER TABLE … DISABLE TRIGGER`,
 /// `session_replication_role`).
 pub(crate) fn fires(enabled: u8) -> bool {
-    let replica = crate::replica_role::is_replica();
+    let replica = crate::utils::replica_mode::is_replica();
     match enabled {
         pg_sys::TRIGGER_DISABLED => false,
         pg_sys::TRIGGER_FIRES_ON_ORIGIN => !replica,

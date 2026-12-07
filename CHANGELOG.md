@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **PostgreSQL 19.** pg_tviews builds and runs on PostgreSQL 18 and 19 from one source
+  (feature `pg19`; `pg18` stays the default). CI runs every suite on both, the nightly
+  assertion build runs on both, and a release ships one tarball per major
+  (`pg_tviews-v<version>-pg18.tar.gz`, `-pg19.tar.gz`). On 19, `ALTER SUBSCRIPTION …
+  REFRESH SEQUENCES` copies no table row and is not refused. Moving a server from 18 to
+  19: [To PostgreSQL 19](docs/operations/upgrade/postgresql/to-pg19.md); a nightly job
+  runs pg_upgrade from 18 to 19 (`test/pg_upgrade/run.sh`).
+
+### Changed
+
+- **Toolchain.** Rust 1.100, pgrx 0.20.1 (`cargo install --locked cargo-pgrx --version
+  0.20.1`); building now needs clang, llvm and libclang. CI builds against jsonb_delta
+  0.4.0, the first with a PostgreSQL 19 build (0.3.0 remains the minimum on 18).
+
+### Fixed
+
+- **pg_upgrade of a database with pg_tviews** failed restoring its schema (`relation
+  "tviews.pg_tview_meta" does not exist` at `ALTER TABLE … OWNER`): the restore runs
+  before pg_tviews' catalog exists, and pg_tviews now leaves it alone.
+
 ## [0.1.0-beta.43] - 2026-12-06
 
 ### Breaking

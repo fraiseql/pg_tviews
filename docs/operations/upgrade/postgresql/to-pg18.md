@@ -3,7 +3,7 @@
 <!-- doc-sql: fixture -->
 
 ## Scope
-pg_tviews supports PostgreSQL 18 only; on an older server
+pg_tviews supports PostgreSQL 18 and 19 ([To PostgreSQL 19](to-pg19.md)); on an older server
 `CREATE EXTENSION pg_tviews` fails with `pg_tviews requires PostgreSQL 18 or later`.
 Releases up to `0.1.0-beta.37` also run on PostgreSQL 16 and 17 (and up to
 `0.1.0-beta.20` on 15). A database that runs pg_tviews on one of those majors must move

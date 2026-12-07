@@ -26,6 +26,7 @@ uuid = { version = "1.19", default-features = false, features = ["v5"] }
 [features]
 default = ["pg18"]
 pg18 = ["pgrx/pg18"]
+pg19 = ["pgrx/pg19"]
 # Test builds only: pg_tviews.test_skip_ctas_intercept (regress_missed_interception).
 test-hooks = []
 # Test builds only: pg_tviews.test_mutant, one wrong skip decision (src/mutant.rs).

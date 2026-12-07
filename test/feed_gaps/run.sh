@@ -42,12 +42,14 @@ SELECT tviews.pg_tviews_create('tv_tag', $$
     SELECT t.pk_tag, t.id, jsonb_build_object('name', t.name) AS data FROM tb_tag t $$);
 SQL
 
-# The listener: LISTEN, then stay idle in a transaction, reading nothing.
+# The listener: LISTEN (to the filler channel too: PostgreSQL 19 queues no
+# notification for a channel nobody listens to), then stay idle in a
+# transaction, reading nothing.
 mkfifo "$dir/listener"
 "$PGBIN/psql" -X -q -h "$dir" -p "$PORT" -U postgres -d postgres < "$dir/listener" >/dev/null 2>&1 &
 listener=$!
 exec 3>"$dir/listener"
-echo "LISTEN tviews_changes; BEGIN; SELECT 1;" >&3
+echo "LISTEN tviews_changes; LISTEN filler; BEGIN; SELECT 1;" >&3
 for _ in $(seq 50); do
     [[ "$(sql -c "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'")" == 1 ]] && break
     sleep 0.1

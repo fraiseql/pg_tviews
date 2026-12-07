@@ -151,7 +151,7 @@ test/upgrade/upgrade_check.sh after update      # or, from an older release: aft
 
 ## Release tarball
 
-`pg_tviews-v<version>.tar.gz` holds:
+`pg_tviews-v<version>-pg<major>.tar.gz` (one per PostgreSQL major, 18 and 19) holds:
 
 ```
 lib/pg_tviews.so              -> $(pg_config --pkglibdir)/

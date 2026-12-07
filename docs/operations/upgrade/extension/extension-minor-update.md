@@ -60,7 +60,8 @@ pg_dump -Fc -f /backups/mydb-before-pg_tviews-update.dump mydb
 Stop the application, workers and scheduled jobs that write. Readers may stay.
 
 ### Step 2: Install the new package and restart
-From a release tarball (`pg_tviews-v<version>.tar.gz`):
+From the release tarball for the server's major (`pg_tviews-v<version>-pg18.tar.gz` or
+`-pg19.tar.gz`):
 ```bash
 cp lib/pg_tviews.so            "$(pg_config --pkglibdir)/"
 cp extension/pg_tviews.control "$(pg_config --sharedir)/extension/"

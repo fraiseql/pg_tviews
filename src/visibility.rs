@@ -63,7 +63,7 @@ pub fn schema_usable(relid: Oid, user: Oid) -> bool {
         let schema = pg_sys::get_rel_namespace(relid);
         schema != pg_sys::InvalidOid
             && pg_sys::SearchSysCacheExists(
-                pg_sys::SysCacheIdentifier::NAMESPACEOID.cast_signed(),
+                crate::pg_compat::syscache(pg_sys::SysCacheIdentifier::NAMESPACEOID),
                 pg_sys::Datum::from(schema),
                 pg_sys::Datum::from(0),
                 pg_sys::Datum::from(0),
