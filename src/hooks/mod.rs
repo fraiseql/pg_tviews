@@ -142,6 +142,15 @@ unsafe extern "C-unwind" fn tview_process_utility_hook(
         qc,
     };
 
+    // pg_upgrade's restore recreates the schema as it was, before pg_tviews'
+    // catalog exists (its rows come with the copied data files): there is
+    // nothing to intercept or follow.
+    // SAFETY: backend state.
+    if unsafe { pg_sys::IsBinaryUpgrade } {
+        call.pass_through();
+        return;
+    }
+
     // Number every TRUNCATE, nested ones included, so its truncate triggers
     // refresh each TVIEW once (one fires per truncated partition).
     if call.tag() == Some(pg_sys::NodeTag::T_TruncateStmt) {
