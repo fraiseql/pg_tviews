@@ -135,7 +135,7 @@ pg_tviews implements comprehensive compliance with industry standards and regula
 **Evidence**:
 - Security policies: Complete documentation suite
 - Access control: PostgreSQL RBAC implementation
-- Cryptography: Sigstore and GPG signing
+- Cryptography: Sigstore (keyless) signing and build-provenance attestations
 - Operations security: CI/CD security practices
 
 #### NIST Cybersecurity Framework

@@ -219,8 +219,7 @@ require for the same effect.
   files against the build's digests and compiles nothing; crates.io publishing waits
   for the owner's approval of the `crates-io` environment and uses a short-lived
   trusted-publishing token, never a stored one. See
-  [signing.md](signing.md), [provenance.md](provenance.md),
-  [verify-release.md](verify-release.md) and
+  [provenance.md](provenance.md), [verify-release.md](verify-release.md) and
   [../development/reproducible-builds.md](../development/reproducible-builds.md).
 - Audit logging of create, refresh and drop goes to `tviews.pg_tview_audit_log` while
   `pg_tviews.audit_enabled` is on (off by default).

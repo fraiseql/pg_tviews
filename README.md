@@ -211,7 +211,7 @@ JOIN tb_user u ON p.fk_user = u.pk_user;
 ### Compliance & Security
 
 - **📋 SBOM Generation**: Automated Software Bill of Materials in SPDX 2.3 and CycloneDX 1.5 formats
-- **🔐 Cryptographic Signing**: Sigstore keyless + GPG maintainer signatures for all releases
+- **🔐 Cryptographic Signing**: every release tarball and SBOM signed with Sigstore (keyless), with a build-provenance attestation
 - **🛡️ Dependency Security**: Automated vulnerability and license checks with cargo-audit and cargo-deny
 - **🔄 Automated Updates**: Dependabot integration for security patches and updates
 - **🏗️ Reproducible Builds**: Docker-based build environment with locked dependencies

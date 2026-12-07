@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The documentation states no guarantee the code no longer gives: backing views are
 # owner-only (no grant on the table reaches them), value-lock tags are keyed with a
-# server secret, and some pg_tviews locks do block readers. The security docs state
+# server secret, and some pg_tviews locks do block readers. No release carries a GPG
+# signature: they are signed by Sigstore only (docs/security/verify-release.md). The security docs state
 # the control file's superuser flag, and name no placeholder contact (E1-11). The
 # source paths they name exist.
 set -euo pipefail
@@ -15,6 +16,11 @@ stale=(
   "Readers are never blocked"
   "your-org/"
   "your-domain"
+  "GPG maintainer signature"
+  "GPG signature verification"
+  "GPG signing"
+  "Maintainer GPG Keys"
+  "tar.gz.asc"
 )
 
 bad=""
