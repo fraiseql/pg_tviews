@@ -4,13 +4,13 @@ Each GitHub release of pg_tviews carries, for tag `v<version>`:
 
 | Asset | What it is |
 |---|---|
-| `pg_tviews-v<version>.tar.gz` | The extension: `lib/pg_tviews.so` and `extension/pg_tviews*` (control file, install script and the update script from the previous release) |
-| `pg_tviews-v<version>.tar.gz.sigstore` | Sigstore bundle: keyless signature of the tarball by the release workflow |
-| `SHA256SUMS` | SHA-256 of the tarball |
+| `pg_tviews-v<version>-pg18.tar.gz`, `pg_tviews-v<version>-pg19.tar.gz` | The extension for one PostgreSQL major: `lib/pg_tviews.so` and `extension/pg_tviews*` (control file, install script and the update script from the previous release) |
+| `pg_tviews-v<version>-pg<major>.tar.gz.sigstore` | Sigstore bundle: keyless signature of that tarball by the release workflow |
+| `SHA256SUMS` | SHA-256 of each tarball |
 | `pg_tviews-v<version>.spdx.json`, `.cyclonedx.json`, `.sbom.txt` | SBOMs, the first two with `.sigstore` bundles |
 
-The tarball also has a GitHub build-provenance attestation, made by
-`actions/attest-build-provenance` where the tarball is built
+Each tarball also has a GitHub build-provenance attestation, made by
+`actions/attest-build-provenance` where the tarballs are built
 (`.github/workflows/release.yml`). There is no GPG signature.
 
 ## Tools
@@ -21,21 +21,21 @@ The tarball also has a GitHub build-provenance attestation, made by
 ## Checksum
 
 ```console
-$ VERSION=v0.1.0-beta.27
-$ gh release download "$VERSION" -R fraiseql/pg_tviews -p "pg_tviews-$VERSION.tar.gz" -p SHA256SUMS
-$ sha256sum -c SHA256SUMS
-pg_tviews-v0.1.0-beta.27.tar.gz: OK
+$ VERSION=v0.1.0-beta.44 PG=18
+$ gh release download "$VERSION" -R fraiseql/pg_tviews -p "pg_tviews-$VERSION-pg$PG.tar.gz" -p SHA256SUMS
+$ sha256sum --ignore-missing -c SHA256SUMS
+pg_tviews-v0.1.0-beta.44-pg18.tar.gz: OK
 ```
 
 ## Signature (Sigstore)
 
 ```console
-$ gh release download "$VERSION" -R fraiseql/pg_tviews -p "pg_tviews-$VERSION.tar.gz.sigstore"
+$ gh release download "$VERSION" -R fraiseql/pg_tviews -p "pg_tviews-$VERSION-pg$PG.tar.gz.sigstore"
 $ cosign verify-blob \
-    --bundle "pg_tviews-$VERSION.tar.gz.sigstore" \
+    --bundle "pg_tviews-$VERSION-pg$PG.tar.gz.sigstore" \
     --certificate-identity-regexp '^https://github.com/fraiseql/pg_tviews/\.github/workflows/release\.yml@' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-    "pg_tviews-$VERSION.tar.gz"
+    "pg_tviews-$VERSION-pg$PG.tar.gz"
 Verified OK
 ```
 
@@ -44,7 +44,7 @@ The SBOM files verify the same way with their own `.sigstore` bundles.
 ## Build provenance
 
 ```console
-$ gh attestation verify "pg_tviews-$VERSION.tar.gz" -R fraiseql/pg_tviews
+$ gh attestation verify "pg_tviews-$VERSION-pg$PG.tar.gz" -R fraiseql/pg_tviews
 ```
 
 It checks that the tarball was built by this repository's release workflow from the

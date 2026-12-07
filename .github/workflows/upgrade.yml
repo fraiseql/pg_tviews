@@ -54,10 +54,16 @@ jobs:
           else
             tag="${{ matrix.from }}"
           fi
+          # A release ships one tarball per major since 0.1.0-beta.44; one before
+          # it ships a single PostgreSQL 18 tarball.
+          tarball="pg_tviews-${tag}-pg${PG_MAJOR}.tar.gz"
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
+                 -q '.assets[].name' | grep -qxF "$tarball"; then
+            tarball="pg_tviews-${tag}.tar.gz"
+          fi
           mkdir -p /tmp/previous
-          gh release download "$tag" -R "$GITHUB_REPOSITORY" \
-            -p "pg_tviews-${tag}.tar.gz" -D /tmp/previous
-          tar xzf "/tmp/previous/pg_tviews-${tag}.tar.gz" -C /tmp/previous
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$tarball" -D /tmp/previous
+          tar xzf "/tmp/previous/${tarball}" -C /tmp/previous
           prev="$(sed -n "s/^default_version = '\(.*\)'/\1/p" /tmp/previous/extension/pg_tviews.control)"
           cur="$(grep '^version' Cargo.toml | sed 's/.*version = "\(.*\)".*/\1/')"
           if [ "$prev" = "$cur" ]; then
