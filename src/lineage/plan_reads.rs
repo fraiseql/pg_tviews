@@ -64,8 +64,7 @@ pub fn check(
             query: explain.clone(),
             error: e.to_string(),
         })?
-        .map(|j| j.0)
-        .unwrap_or_default();
+        .map_or_default(|j| j.0);
     let mut scans = Vec::new();
     collect_scans(&plan, &mut scans)?;
     if row_security_applies(&scans, view_oid)? {
@@ -380,8 +379,9 @@ fn collect_scans(node: &serde_json::Value, out: &mut Vec<Scan>) -> TViewResult<(
                     let output: Vec<&str> = map
                         .get("Output")
                         .and_then(serde_json::Value::as_array)
-                        .map(|o| o.iter().filter_map(serde_json::Value::as_str).collect())
-                        .unwrap_or_default();
+                        .map_or_default(|o| {
+                            o.iter().filter_map(serde_json::Value::as_str).collect()
+                        });
                     // An index-only scan's physical target list is its index's columns.
                     let whole = match (field("Node Type"), field("Index Name")) {
                         (Some("Index Only Scan"), Some(index)) => {

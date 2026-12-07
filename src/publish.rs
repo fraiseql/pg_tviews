@@ -311,7 +311,7 @@ pub fn encode(folded: &Folded<'_>, publish: Publish) -> Vec<String> {
 fn types_only(types: &BTreeSet<&str>) -> Vec<String> {
     let mut messages = vec![Message::new()];
     for typename in types {
-        let mut with = messages.last().map(|m| m.types.clone()).unwrap_or_default();
+        let mut with = messages.last().map_or_default(|m| m.types.clone());
         with.insert(typename);
         if EMPTY_LEN + types_len(&with) > MESSAGE_BYTES {
             messages.push(Message::new());
@@ -487,7 +487,8 @@ mod tests {
             encode(&folded(&[], &[("Post", &["\"p\""])], &[]), Publish::Rows),
             [r#"{"v":2,"d":{"Post":["p"]}}"#]
         );
-        assert!(encode(&Folded::default(), Publish::Rows).is_empty());
+        let found = encode(&Folded::default(), Publish::Rows);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

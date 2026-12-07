@@ -221,7 +221,8 @@ fn distinct_on_list_splits_top_level_commas() {
         distinct_on_list(" SELECT DISTINCT ON (o.id) o.id"),
         vec!["o.id"]
     );
-    assert!(distinct_on_list(" SELECT o.id FROM t").is_empty());
+    let found = distinct_on_list(" SELECT o.id FROM t");
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
@@ -283,7 +284,8 @@ fn virtual_reads_name_the_virtual_columns_read_and_their_inputs() {
         (5, vec![("other".to_string(), 4)]),
     ];
     assert_eq!(virtual_reads(&read, &virtual_inputs), vec!["code", "name"]);
-    assert!(virtual_reads(&read, &[]).is_empty());
+    let found = virtual_reads(&read, &[]);
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

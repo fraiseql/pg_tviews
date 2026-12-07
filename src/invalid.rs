@@ -684,8 +684,7 @@ fn parse_marks(datum: pg_sys::Datum) -> BTreeSet<Mark> {
     };
     json.0
         .as_object()
-        .map(|o| o.keys().filter_map(|k| Mark::parse(k)).collect())
-        .unwrap_or_default()
+        .map_or_default(|o| o.keys().filter_map(|k| Mark::parse(k)).collect())
 }
 
 // ── marking and clearing ────────────────────────────────────────────────────

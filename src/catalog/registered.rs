@@ -33,14 +33,13 @@ pub fn all() -> TViewResult<Vec<Registered>> {
         let mapped = row
             .get::<pgrx::JsonB>(4)?
             .and_then(|j| crate::lineage::plan::TviewPlan::decode(&entity, j.0).ok())
-            .map(|plan| {
+            .map_or_default(|plan| {
                 plan.tables
                     .iter()
                     .filter(|t| t.kind != crate::lineage::MappingKind::AllKeys)
                     .map(|t| t.relid)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let full_refresh = row
             .get::<Vec<Oid>>(5)?
             .unwrap_or_default()

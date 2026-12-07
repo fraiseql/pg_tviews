@@ -326,7 +326,8 @@ fn the_changed_side_of_a_lookup_needs_no_index() {
     let tables = g.tables(NONE);
     let node = tables.iter().find(|t| t.relname == "tb_node").unwrap();
     let ancestor = tables.iter().find(|t| t.relname == "tb_ancestor").unwrap();
-    assert!(node.index_hints.is_empty());
+    let found = &node.index_hints;
+    assert!(found.is_empty(), "{found:?}");
     assert_eq!(ancestor.index_hints.len(), 1);
 }
 

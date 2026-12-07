@@ -751,8 +751,7 @@ pub fn large_seq_scans(
             query: explain.clone(),
             error: e.to_string(),
         })?
-        .map(|j| j.0)
-        .unwrap_or_default();
+        .map_or_default(|j| j.0);
     let mut scans = Vec::new();
     seq_scans(&plan, &mut scans);
     // Once per relation: the changed rows of a self-join scan it too.

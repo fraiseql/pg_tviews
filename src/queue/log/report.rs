@@ -374,7 +374,8 @@ mod tests {
         push(2);
         rollback(m);
         assert_eq!(report(true), [1]);
-        assert!(report(false).is_empty());
+        let found = report(false);
+        assert!(found.is_empty(), "{found:?}");
         clear();
     }
 
@@ -386,7 +387,8 @@ mod tests {
         let inner = mark();
         assert_eq!(report(true), [1]);
         release(inner);
-        assert!(report(false).is_empty());
+        let found = report(false);
+        assert!(found.is_empty(), "{found:?}");
         rollback(outer);
         assert_eq!(report(false), [1]);
         clear();
@@ -401,7 +403,7 @@ mod tests {
         release(m);
         push(2);
         assert_eq!(report(true), [2]);
-        JOURNAL.with(|j| assert!(j.borrow().entries.is_empty()));
+        JOURNAL.with(|j| assert!(j.borrow().entries.is_empty(), "{:?}", j.borrow().entries));
         clear();
     }
 

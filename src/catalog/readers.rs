@@ -229,11 +229,8 @@ mod tests {
             TableReaders::from_plans(&plans, Oid::from(20), false).readers,
             vec![reader("author", TriggerSet::TviewDelta)]
         );
-        assert!(
-            TableReaders::from_plans(&plans, Oid::from(40), false)
-                .readers
-                .is_empty()
-        );
+        let found = TableReaders::from_plans(&plans, Oid::from(40), false).readers;
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

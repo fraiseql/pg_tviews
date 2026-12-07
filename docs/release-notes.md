@@ -15,7 +15,7 @@ replacement.
 |---|---|
 | PostgreSQL | 18 |
 | pgrx | 0.17.0 |
-| Rust | 1.98 (`rust-toolchain.toml`), to build from source |
+| Rust | 1.100 (`rust-toolchain.toml`), to build from source |
 | jsonb_delta | optional: without it rows are recomputed, never patched |
 
 The library must be in `shared_preload_libraries`

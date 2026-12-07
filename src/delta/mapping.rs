@@ -181,8 +181,7 @@ fn route(
     }
     // The pair filter (S12): the columns a row's two images are compared on.
     let compared: Vec<i16> = crate::decide::pair_filter(decide_event(event), &read, env)
-        .map(|r| r.iter().collect())
-        .unwrap_or_default();
+        .map_or_default(|r| r.iter().collect());
     let attnums: &[i16] = &compared;
     let delta = || {
         delta_sql(
