@@ -18,7 +18,7 @@ check && { echo "passes with utils naming hooks"; rc=1; }
 copy; sed -i 's/^mod visibility;$/mod visibility;\nmod unlisted;/' "$scratch/src/lib.rs"
 check && { echo "passes with a module missing from the list"; rc=1; }
 
-copy; grep -rl 'crate::guard' "$scratch/src/catalog" | xargs sed -i 's/crate::guard/crate::utils/g'
+copy; grep -rl 'crate::invalid' "$scratch/src/refresh" | xargs sed -i 's/crate::invalid/crate::utils/g'
 check && { echo "passes with an allowance whose edge is gone"; rc=1; }
 
 [[ $rc == 0 ]] && echo "check-module-layers flags every defect and passes the crate"
