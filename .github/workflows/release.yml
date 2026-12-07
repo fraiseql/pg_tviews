@@ -54,11 +54,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18 postgresql-server-dev-18
+          sudo apt-get install -y postgresql-18 postgresql-server-dev-18 clang llvm libclang-dev
 
       - name: Install pgrx
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           # `cargo pgrx package` needs an initialized PGRX_HOME; without this the
           # build fails with "$PGRX_HOME does not exist".
           cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config

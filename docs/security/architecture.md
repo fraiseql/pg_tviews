@@ -206,7 +206,7 @@ require for the same effect.
 ## Supply chain and releases
 
 - Dependencies are checked by `cargo deny` (licenses, sources, RustSec advisories) and `cargo audit` on every pull request and daily.
-- The toolchain is pinned (`rust-toolchain.toml`, Rust 1.100) and pgrx is `=0.17.0`.
+- The toolchain is pinned (`rust-toolchain.toml`, Rust 1.100) and pgrx is `=0.20.1`.
 - Release builds link with RELRO, `BIND_NOW` and a non-executable stack
   (`.cargo/config.toml`).
 - Shared memory is set up under `AddinShmemInitLock` only after checking, on the

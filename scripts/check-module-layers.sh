@@ -21,7 +21,7 @@ LAYERS=(decide suspend internal_ddl config mutant error cache metrics utils vali
   concurrency time_drain boundary refresh propagate flush guard dependency install_sql 
   invalid lifecycle replica_role ddl admin replication report rebuild_worker executor 
   delta trigger hooks health api)
-ALLOWED=(catalog:guard executor:trigger flush:executor flush:invalid flush:lifecycle
+ALLOWED=(executor:trigger flush:executor flush:invalid flush:lifecycle
   publish:queue refresh:invalid refresh:lifecycle refresh:replica_role suspend:admin
   time_drain:flush)
 python3 - "$SRC" "${LAYERS[*]}" "${ALLOWED[*]}" <<'PY'

@@ -12,13 +12,13 @@ permissions:
   contents: read
 
 env:
-  PGRX_VERSION: "0.17.0"
-  # jsonb_delta v0.3.2 (pgrx 0.17.0) builds for pg18 and ships 0.3.2 as its
-  # default_version. Its install SQL is byte-identical to 0.3.0, the documented
-  # minimum, which is a SQL drop-in over the 0.1.0/0.2.0 contract pg_tviews is
-  # built against: detection is by extension presence only (no version pin).
+  PGRX_VERSION: "0.20.1"
+  # jsonb_delta v0.4.0 (pgrx 0.20.1) builds for pg15-19 and ships 0.4.0 as its
+  # default_version. Its SQL contract (jsonb_smart_patch_scalar) is that of 0.3.0,
+  # the documented minimum on PostgreSQL 18; 0.4.0 is the first with a pg19
+  # build. Detection is by extension presence only (no version pin).
   JSONB_DELTA_REPO: "https://github.com/evoludigit/jsonb_delta.git"
-  JSONB_DELTA_REF: "32e7fd6bc724ffec31350fc3d02dbf50050d832f"  # v0.3.2
+  JSONB_DELTA_REF: "39442afbcc879ef84b7ebfd98332d5cda3150290"  # v0.4.0
 
 jobs:
   test:
@@ -53,7 +53,7 @@ jobs:
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y \
-            "postgresql-${PG_MAJOR}" "postgresql-server-dev-${PG_MAJOR}"
+            "postgresql-${PG_MAJOR}" "postgresql-server-dev-${PG_MAJOR}" clang llvm libclang-dev
 
       - name: Configure and start PostgreSQL
         run: |
@@ -91,7 +91,7 @@ jobs:
           cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR} test-hooks test-mutants" \
             --pg-config "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config" --sudo
 
-      - name: Build and install jsonb_delta (real extension, 0.3.2)
+      - name: Build and install jsonb_delta (real extension, 0.4.0)
         run: |
           git init -q /tmp/jsonb_delta && git -C /tmp/jsonb_delta fetch -q --depth 1 "${JSONB_DELTA_REPO}" "${JSONB_DELTA_REF}" && git -C /tmp/jsonb_delta checkout -q FETCH_HEAD
           cd /tmp/jsonb_delta
@@ -121,11 +121,11 @@ jobs:
             n="$(psql -d postgres -tAc "SELECT count(*) FROM pg_available_extensions WHERE name='$ext'")"
             test "$n" = "1" || { echo "FATAL: extension '$ext' not available in the cluster"; exit 1; }
           done
-          # Prove the suites exercise the pinned jsonb_delta (0.3.2, whose SQL
-          # equals the documented minimum 0.3.0), since the test scripts
+          # Prove the suites exercise the pinned jsonb_delta (0.4.0, whose SQL
+          # contract equals the documented minimum 0.3.0), since the test scripts
           # CREATE EXTENSION at default_version.
           jd_ver="$(psql -d postgres -tAc "SELECT default_version FROM pg_available_extensions WHERE name='jsonb_delta'")"
-          test "$jd_ver" = "0.3.2" || { echo "FATAL: jsonb_delta default_version is '$jd_ver', expected 0.3.2"; exit 1; }
+          test "$jd_ver" = "0.4.0" || { echo "FATAL: jsonb_delta default_version is '$jd_ver', expected 0.4.0"; exit 1; }
           psql -d postgres -tAc "SHOW shared_preload_libraries" | grep -q pg_tviews \
             || { echo "FATAL: pg_tviews not in shared_preload_libraries"; exit 1; }
 
@@ -201,8 +201,9 @@ jobs:
       - name: Documentation SQL (test/docs/run_doc_sql.sh)
         if: ${{ !cancelled() }}
         run: |
+          mapfile -t operations < <(find docs/operations -name '*.md' | sort)
           ./test/docs/run_doc_sql.sh docs/getting-started/quickstart.md docs/concurrency.md \
-            docs/reference/*.md docs/user-guides/*.md $(find docs/operations -name '*.md' | sort)
+            docs/reference/*.md docs/user-guides/*.md "${operations[@]}"
 
       # A throwaway cluster restarted without shared_preload_libraries: CREATE
       # EXTENSION and every use of an installed catalog are refused (55000).

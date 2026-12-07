@@ -23,7 +23,7 @@ jobs:
           cargo install --locked cargo-cyclonedx --version 0.5.9
 
       - name: Install pgrx
-        run: cargo install --locked cargo-pgrx --version 0.17.0
+        run: cargo install --locked cargo-pgrx --version 0.20.1
 
       - name: Generate SBOM
         # Pass the ref name as the version so the generated filenames match the

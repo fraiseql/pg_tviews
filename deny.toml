@@ -9,9 +9,9 @@ features = ["pg18"]
 # Every RustSec advisory fails the check: vulnerabilities, unmaintained and
 # unsound crates and yanked versions alike, unless listed here with the reason.
 ignore = [
-    # serde_cbor is unmaintained, with no known vulnerability; pgrx 0.17 depends on
+    # serde_cbor is unmaintained, with no known vulnerability; pgrx 0.20 depends on
     # it, and the advisory goes when pgrx drops it.
-    { id = "RUSTSEC-2021-0127", reason = "transitive through pgrx 0.17; no vulnerability" },
+    { id = "RUSTSEC-2021-0127", reason = "transitive through pgrx 0.20; no vulnerability" },
 ]
 
 [licenses]

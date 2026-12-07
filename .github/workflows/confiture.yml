@@ -18,9 +18,9 @@ permissions:
 
 env:
   PG_MAJOR: "18"
-  PGRX_VERSION: "0.17.0"
+  PGRX_VERSION: "0.20.1"
   JSONB_DELTA_REPO: "https://github.com/evoludigit/jsonb_delta.git"
-  JSONB_DELTA_REF: "32e7fd6bc724ffec31350fc3d02dbf50050d832f"  # v0.3.2
+  JSONB_DELTA_REF: "39442afbcc879ef84b7ebfd98332d5cda3150290"  # v0.4.0
   CONFITURE_REPO: "https://github.com/fraiseql/confiture.git"
   # The confiture commit whose suites this release must pass (a full SHA: fetching
   # by commit needs all 40 characters). A release cannot be tagged while it is empty.

@@ -14,14 +14,10 @@ categories = ["database"]
 exclude = [".phases/", "test/", ".github/", "scripts/", "sbom/"]
 
 [lib]
-crate-type = ["cdylib", "lib"]
-
-[[bin]]
-name = "pgrx_embed_pg_tviews"
-path = "./src/bin/pgrx_embed.rs"
+crate-type = ["cdylib"]
 
 [dependencies]
-pgrx = "=0.17.0"
+pgrx = "=0.20.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 siphasher = { version = "1.0.4", default-features = false }

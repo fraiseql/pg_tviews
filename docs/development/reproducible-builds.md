@@ -12,7 +12,7 @@ the same bytes.
 |---|---|
 | Base image | `rust:1.100-slim-bookworm` (the channel of `rust-toolchain.toml`) |
 | PostgreSQL | 18 (`postgresql-server-dev-18` from apt.postgresql.org) |
-| pgrx | `cargo-pgrx` 0.17.0, `--locked`; the crate pins `pgrx = "=0.17.0"` |
+| pgrx | `cargo-pgrx` 0.20.1, `--locked`; the crate pins `pgrx = "=0.20.1"` |
 | Dependencies | `Cargo.lock`, tracked: fetched with `cargo fetch --locked`, then built offline |
 | Flags | `SOURCE_DATE_EPOCH=1`; `RUSTFLAGS` with `opt-level=3`, no debug info, stripped symbols, PIC, RELRO + `BIND_NOW`, non-executable stack |
 

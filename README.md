@@ -395,7 +395,7 @@ shapes](docs/reference/shapes.md) lists each shape and what pg_tviews does with 
 # - Rust toolchain (pinned in rust-toolchain.toml)
 
 # Install pgrx (must match project version)
-cargo install --locked cargo-pgrx --version 0.17.0
+cargo install --locked cargo-pgrx --version 0.20.1
 
 # Initialize pgrx
 cargo pgrx init

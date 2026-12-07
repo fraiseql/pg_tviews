@@ -24,7 +24,9 @@ queries over plain views. Why, and what a SQL-only edition would cost:
   `CREATE EXTENSION` refuses older versions
 - **Rust**: the toolchain pinned in `rust-toolchain.toml` (rustup installs it on the
   first build)
-- **cargo-pgrx** 0.17.0, the version the extension is built with
+- **cargo-pgrx** 0.20.1, the version the extension is built with
+- **clang**, **llvm** and **libclang** (Debian/Ubuntu: `apt install clang llvm
+  libclang-dev`): pgrx compiles small C shims with them
 - **jsonb_delta** 0.3.0 or later: required (below); `CREATE EXTENSION pg_tviews CASCADE`
   installs it when its files are on the server
 
@@ -36,7 +38,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source ~/.cargo/env
 
 # pgrx, at the version pg_tviews uses
-cargo install --locked cargo-pgrx --version 0.17.0
+cargo install --locked cargo-pgrx --version 0.20.1
 
 # Point pgrx at the PostgreSQL you install into
 cargo pgrx init --pg18 "$(command -v pg_config)"
@@ -169,7 +171,7 @@ empty after a crash or a promotion until a background worker refills it. See
 | `permission denied to create extension "pg_tviews"` | create it as a superuser |
 | `function pg_tviews_… does not exist` | qualify it (`tviews.pg_tviews_…`) or add `tviews` to the `search_path` |
 | permission denied (`42501`) on a maintenance function | it is not executable by `PUBLIC`: [Operator role](../user-guides/operators.md#operator-role) |
-| `cargo pgrx` version mismatch | `cargo install --locked cargo-pgrx --version 0.17.0 --force` |
+| `cargo pgrx` version mismatch | `cargo install --locked cargo-pgrx --version 0.20.1 --force` |
 
 ## Upgrading
 

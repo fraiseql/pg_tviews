@@ -41,12 +41,16 @@ extension_sql_file!(
     finalize
 );
 
-extension_sql_file!("../sql/install/07-audit.sql", name = "audit_table",);
+extension_sql_file!(
+    "../sql/install/07-audit.sql",
+    name = "audit_table",
+    requires = ["create_metadata_tables"],
+);
 
 extension_sql_file!(
     "../sql/install/08-profile.sql",
     name = "profile_function",
-    requires = ["create_metadata_tables"]
+    requires = ["create_metadata_tables", "plan_decoder"]
 );
 
 extension_sql_file!(

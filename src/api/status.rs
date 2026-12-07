@@ -165,5 +165,6 @@ COMMENT ON VIEW @extschema@.stats IS
 GRANT SELECT ON @extschema@.stats TO PUBLIC;
     ",
     name = "stats_view",
-    requires = [pg_tviews_stats_rows],
+    // GRANT goes through the ProcessUtility hook, which reads the catalog.
+    requires = [pg_tviews_stats_rows, "create_metadata_tables"],
 );

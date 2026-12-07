@@ -100,10 +100,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}" mold
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}" mold clang llvm libclang-dev
       - name: Install pgrx
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           cargo pgrx init "--pg${{ matrix.pg }}" "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config"
       - name: Run pure-Rust unit tests
         run: |
@@ -146,10 +146,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}"
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-server-dev-${{ matrix.pg }}" clang llvm libclang-dev
       - name: Install pgrx
         run: |
-          cargo install --locked cargo-pgrx --version 0.17.0
+          cargo install --locked cargo-pgrx --version 0.20.1
           cargo pgrx init "--pg${{ matrix.pg }}" "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config"
       - name: Run strict clippy
         run: |
