@@ -1,4 +1,4 @@
--- pg_tviews 0.1.0-beta.43 → 0.1.0-beta.44
+-- pg_tviews 0.1.0-beta.44 → 0.1.0-beta.45
 --
 -- Pending upgrade script: a pull request that changes the extension SQL adds its
 -- statements above the re-derivation (docs/development/extension-versioning.md).
