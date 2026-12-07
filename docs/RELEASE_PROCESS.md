@@ -40,8 +40,8 @@ and no job that compiles code holds a credential:
 1. the gates: the CI, the lints, the upgrade matrix and confiture's TVIEW suites on
    the tagged commit;
 2. `build` (read-only): checks that the tag matches `Cargo.toml` and that
-   `CHANGELOG.md` has the stamped heading, builds `pg_tviews-v<version>.tar.gz`
-   (`lib/`, `extension/`) and its SBOMs, checks the crate builds from its package,
+   `CHANGELOG.md` has the stamped heading, builds `pg_tviews-v<version>-pg18.tar.gz`
+   and `-pg19.tar.gz` (`lib/`, `extension/`) and its SBOMs, checks the crate builds from its package,
    and records the digest of every file;
 3. `sign-and-release` (no checkout, no cargo): checks the files against `build`'s
    digests, signs them with Sigstore, attests the tarball's build provenance, and
