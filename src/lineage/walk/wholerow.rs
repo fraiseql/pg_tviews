@@ -1,16 +1,23 @@
-//! What a definition reads of each table, from every Var of every query level
-//! of its view and of every view it reads: the columns it names (through join
-//! aliases and group entries), and whether it reads the table beyond them,
-//! through a whole-row reference (`to_jsonb(t)`, `f(t)`, `jsonb_agg(t)`,
-//! `t::text`, a join alias) or a system column (`xmin`, `ctid`; `tableoid` of a
-//! partitioned table, which changes with the partition key). A table read
-//! beyond its columns has no column read set: no write to it is skipped or
-//! patched (D1). `pg_depend` records the named columns too, and is checked
-//! against this walk when a TVIEW is registered.
+//! What a definition reads of each table, from the Vars of its view and of
+//! every view it reads: the columns it names (through join aliases and group
+//! entries), and whether it reads the table beyond them, through a whole-row
+//! reference (`to_jsonb(t)`, `f(t)`, `jsonb_agg(t)`, `t::text`, a join alias) or
+//! a system column (`xmin`, `ctid`; `tableoid` of a partitioned table, which
+//! changes with the partition key). A table read beyond its columns has no
+//! column read set: no write to it is skipped or patched (D1).
+//!
+//! Two walks. The full one visits every Var of every level: `pg_depend` records
+//! the named columns too, and is checked against it when a TVIEW is registered.
+//! The read set comes from the demand-driven one (#344): from the top level
+//! down, a subquery, CTE or view in `FROM` is walked for the outputs its level
+//! reads, and an output nothing reads that keeps no row ([`super::output_read`])
+//! is not walked, so the columns only it reads are not in the read set. The
+//! demand-driven walk reads a subset of what the full one does.
 
 use super::{HashSet, Oid, elements, index, pg_guard, pg_sys, tag, view_query};
 use crate::error::TViewResult;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CStr;
 
 /// How a definition reads a table beyond the columns it names.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -21,13 +28,45 @@ pub struct WholeRead {
     pub system_column: bool,
 }
 
+/// The outputs of a subquery, CTE or view read by the level above: `None`, all
+/// of them.
+type Wanted = Option<BTreeSet<i16>>;
+
+/// Output `attno` of an entry is read (0: the whole row, all of them).
+fn want(wanted: &mut Option<Wanted>, attno: i16) {
+    match wanted {
+        Some(None) => {}
+        Some(Some(outputs)) if attno > 0 => {
+            outputs.insert(attno);
+        }
+        // walk: n/a(the first output read of the entry)
+        _ if attno > 0 => *wanted = Some(Some(BTreeSet::from([attno]))),
+        // walk: n/a(a whole-row read, or a system column of a subquery: every output)
+        _ => *wanted = Some(None),
+    }
+}
+
+/// A query level the walk is in.
+struct Level {
+    query: *mut pg_sys::Query,
+    /// The demand-driven walk: the outputs read of each subquery and view entry,
+    /// by range-table index.
+    entries: BTreeMap<usize, Wanted>,
+    /// The demand-driven walk: the outputs read of each of the level's CTEs.
+    ctes: BTreeMap<Vec<u8>, Wanted>,
+}
+
 /// The walk's state: the query levels it is in, innermost last, what it found,
 /// and the views to walk next.
 struct Walk {
-    levels: Vec<*mut pg_sys::Query>,
+    /// Whether this is the demand-driven walk.
+    demand: bool,
+    levels: Vec<Level>,
     found: BTreeMap<u32, WholeRead>,
     columns: BTreeMap<u32, BTreeSet<i16>>,
     views: Vec<Oid>,
+    /// The demand-driven walk's views to walk, with the outputs read of each.
+    wanted_views: Vec<(Oid, Wanted)>,
     relations: BTreeSet<u32>,
 }
 
@@ -39,11 +78,12 @@ impl Walk {
         // SAFETY: a valid Var, and the range table of the level it names.
         unsafe {
             let up = index((*var).varlevelsup);
-            let Some(&query) = self
+            let Some(query) = self
                 .levels
                 .len()
                 .checked_sub(up + 1)
                 .and_then(|i| self.levels.get(i))
+                .map(|level| level.query)
             else {
                 // walk: n/a(a Var of a level the walk is in)
                 return;
@@ -72,6 +112,7 @@ impl Walk {
                 pg_sys::RTEKind::RTE_RELATION => {
                     let relkind = pg_sys::get_rel_relkind((*rte).relid).cast_unsigned();
                     if relkind == pg_sys::RELKIND_VIEW {
+                        self.want_entry(query, varno, attno);
                         return;
                     }
                     let relid = (*rte).relid.to_u32();
@@ -118,11 +159,158 @@ impl Walk {
                         }
                     }
                 }
-                // walk: leaf(walked-inside) a subquery, CTE or function entry: the walk visits
-                // every Var of its own level, read above or not
+                pg_sys::RTEKind::RTE_SUBQUERY => self.want_entry(query, varno, attno),
+                pg_sys::RTEKind::RTE_CTE => {
+                    let up = index((*rte).ctelevelsup);
+                    let name = CStr::from_ptr((*rte).ctename).to_bytes().to_vec();
+                    if self.demand
+                        && let Some(owner) = self
+                            .level_of(query)
+                            .and_then(|at| at.checked_sub(up))
+                            .and_then(|at| self.levels.get_mut(at))
+                    {
+                        let mut wanted = owner.ctes.remove(&name);
+                        want(&mut wanted, attno);
+                        owner.ctes.extend(wanted.map(|w| (name, w)));
+                    }
+                }
+                // walk: leaf(walked-inside) a function, VALUES or table function entry:
+                // the walk visits every Var of its expressions
                 _ => {}
             }
         }
+    }
+
+    /// The position of `query` among the levels the walk is in.
+    fn level_of(&self, query: *mut pg_sys::Query) -> Option<usize> {
+        self.levels.iter().rposition(|level| level.query == query)
+    }
+
+    /// The demand-driven walk: output `attno` of subquery or view entry `varno`
+    /// of `query` is read. The full walk walks every level whole.
+    fn want_entry(&mut self, query: *mut pg_sys::Query, varno: usize, attno: i16) {
+        if !self.demand {
+            return;
+        }
+        let Some(level) = self.level_of(query).and_then(|at| self.levels.get_mut(at)) else {
+            // walk: n/a(a Var of a level the walk is in)
+            return;
+        };
+        let mut wanted = level.entries.remove(&varno);
+        want(&mut wanted, attno);
+        level.entries.extend(wanted.map(|w| (varno, w)));
+    }
+
+    /// The demand-driven walk of `query`, of which the level above reads the
+    /// outputs `wanted`: the outputs read ([`super::output_read`]) and the rest
+    /// of the level but its subqueries and CTEs; then each subquery from the last
+    /// (a LATERAL one reads those before it), and each CTE from the last (one reads
+    /// those before it), for the outputs read of it. Views are walked after, for
+    /// the outputs read of them (`wanted_views`).
+    ///
+    /// SAFETY: `query` is a valid Query.
+    unsafe fn level(&mut self, query: *mut pg_sys::Query, wanted: &Wanted) {
+        crate::utils::guard_depth();
+        self.levels.push(Level {
+            query,
+            entries: BTreeMap::new(),
+            ctes: BTreeMap::new(),
+        });
+        let ctx = std::ptr::from_mut(self).cast::<std::ffi::c_void>();
+        // SAFETY: the fields of a valid Query, walked read-only.
+        unsafe {
+            for tle in elements::<pg_sys::TargetEntry>((*query).targetList) {
+                let read = wanted.as_ref().is_none_or(|w| w.contains(&(*tle).resno));
+                if super::output_read(query, tle, read) {
+                    demand_walker((*tle).expr.cast(), ctx);
+                }
+            }
+            // The rest of the level, as query_tree_walker visits it.
+            for node in [
+                (*query).withCheckOptions.cast::<pg_sys::Node>(),
+                (*query).onConflict.cast(),
+                (*query).mergeActionList.cast(),
+                (*query).mergeJoinCondition,
+                (*query).returningList.cast(),
+                (*query).jointree.cast(),
+                (*query).setOperations,
+                (*query).havingQual,
+                (*query).limitOffset,
+                (*query).limitCount,
+            ] {
+                demand_walker(node, ctx);
+            }
+            for window in elements::<pg_sys::WindowClause>((*query).windowClause) {
+                demand_walker((*window).startOffset, ctx);
+                demand_walker((*window).endOffset, ctx);
+            }
+            // The expressions of entries: functions, VALUES, table functions.
+            let flags = pg_sys::QTW_IGNORE_RT_SUBQUERIES
+                | pg_sys::QTW_IGNORE_JOINALIASES
+                | pg_sys::QTW_IGNORE_GROUPEXPRS;
+            pg_sys::range_table_walker(
+                (*query).rtable,
+                Some(demand_walker),
+                ctx,
+                flags.cast_signed(),
+            );
+            // A set operation reads every output of each branch.
+            let set_operation = !(*query).setOperations.is_null();
+            let rtable = elements::<pg_sys::RangeTblEntry>((*query).rtable);
+            for (i, &rte) in rtable.iter().enumerate().rev() {
+                let entry_wanted = |walk: &Self| -> Wanted {
+                    if set_operation {
+                        return None;
+                    }
+                    walk.levels
+                        .last()
+                        .and_then(|level| level.entries.get(&(i + 1)).cloned())
+                        // walk: n/a(an entry no output of which is read: its rows still count)
+                        .unwrap_or_else(|| Some(BTreeSet::new()))
+                };
+                match (*rte).rtekind {
+                    pg_sys::RTEKind::RTE_SUBQUERY => {
+                        let w = entry_wanted(self);
+                        self.level((*rte).subquery, &w);
+                    }
+                    pg_sys::RTEKind::RTE_RELATION
+                        if pg_sys::get_rel_relkind((*rte).relid).cast_unsigned()
+                            == pg_sys::RELKIND_VIEW =>
+                    {
+                        let w = entry_wanted(self);
+                        self.wanted_views.push(((*rte).relid, w));
+                    }
+                    // walk: n/a(a table, join, function or CTE entry: tables are read by
+                    // their Vars, the others' expressions are walked above or below)
+                    _ => {}
+                }
+            }
+            for cte in elements::<pg_sys::CommonTableExpr>((*query).cteList)
+                .into_iter()
+                .rev()
+            {
+                // A CTE the planner computes once (materialized: by request,
+                // referenced twice, recursive or volatile) computes every output.
+                let materialize = (*cte).ctematerialized;
+                let inlined = !(*cte).cterecursive
+                    && (materialize == pg_sys::CTEMaterialize::CTEMaterializeNever
+                        || (materialize == pg_sys::CTEMaterialize::CTEMaterializeDefault
+                            && (*cte).cterefcount == 1))
+                    && !pg_sys::contain_volatile_functions((*cte).ctequery);
+                let w = if inlined {
+                    let name = CStr::from_ptr((*cte).ctename).to_bytes();
+                    self.levels
+                        .last()
+                        .and_then(|level| level.ctes.get(name).cloned())
+                        // walk: n/a(a CTE nothing reads: it may still run, its rows unused)
+                        .unwrap_or_else(|| Some(BTreeSet::new()))
+                } else {
+                    None
+                };
+                self.level((*cte).ctequery.cast(), &w);
+            }
+        }
+        self.levels.pop();
     }
 }
 
@@ -188,7 +376,11 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
                         }
                     }
                 }
-                walk.levels.push(query);
+                walk.levels.push(Level {
+                    query,
+                    entries: BTreeMap::new(),
+                    ctes: BTreeMap::new(),
+                });
                 // Join aliases and GROUP entries hold every column under them,
                 // read or not: a Var naming one is resolved through them by
                 // `entry` instead.
@@ -203,33 +395,85 @@ unsafe extern "C-unwind" fn walker(node: *mut pg_sys::Node, ctx: *mut std::ffi::
     }
 }
 
+/// The demand-driven walk's expression walker: a Var is noted, a sub-select is
+/// a level of which every output is read.
+#[pg_guard]
+unsafe extern "C-unwind" fn demand_walker(
+    node: *mut pg_sys::Node,
+    ctx: *mut std::ffi::c_void,
+) -> bool {
+    crate::utils::guard_depth();
+    // SAFETY: `ctx` is the Walk passed by `Walk::level`; `node` is valid.
+    unsafe {
+        let walk = &mut *ctx.cast::<Walk>();
+        match tag(node) {
+            // walk: n/a(a null node: nothing to visit)
+            None => false,
+            Some(pg_sys::NodeTag::T_Var) => {
+                walk.note(node.cast::<pg_sys::Var>());
+                false
+            }
+            Some(pg_sys::NodeTag::T_Query) => {
+                walk.level(node.cast::<pg_sys::Query>(), &None);
+                false
+            }
+            // walk: leaf(descend) nothing of its own: its children are walked
+            Some(_) => pg_sys::expression_tree_walker(node, Some(demand_walker), ctx),
+        }
+    }
+}
+
 /// What a backing view reads of its tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WholeReads {
     /// The tables it reads whole or through a system column, by OID.
     pub tables: BTreeMap<u32, WholeRead>,
-    /// The columns it names of each table it reads, by OID: a table it reads
-    /// only whole, or only by its `tableoid`, has an empty set.
+    /// The columns it reads of each table, by OID: those the outputs it returns
+    /// and the rows it keeps depend on. A table it reads only whole, by its
+    /// `tableoid`, or only in outputs nothing reads, has an empty set.
     pub columns: BTreeMap<u32, BTreeSet<i16>>,
+    /// The columns it names of each table, by OID, read or not: what
+    /// `pg_depend` records. A superset of `columns`.
+    pub named: BTreeMap<u32, BTreeSet<i16>>,
     /// The views walked: itself and every view it reads.
     pub views: Vec<Oid>,
     /// Every other relation it or a view it reads names, by OID.
     pub relations: BTreeSet<u32>,
 }
 
-/// The tables backing view `view_oid` reads whole or through a system column,
-/// at any level of its query and of every view it reads.
+/// What backing view `view_oid` reads of its tables, at any level of its query
+/// and of every view it reads.
 ///
 /// # Errors
 /// Returns an error if a view it reads cannot be opened.
 pub fn whole_reads(view_oid: Oid) -> TViewResult<WholeReads> {
-    let mut walk = Walk {
+    let full = full_walk(view_oid)?;
+    let demand = demand_walk(view_oid)?;
+    Ok(WholeReads {
+        tables: demand.found,
+        columns: demand.columns,
+        named: full.columns,
+        views: full.views,
+        relations: full.relations,
+    })
+}
+
+fn new_walk(demand: bool, view_oid: Oid) -> Walk {
+    Walk {
+        demand,
         levels: Vec::new(),
         found: BTreeMap::new(),
         columns: BTreeMap::new(),
         views: vec![view_oid],
+        wanted_views: Vec::new(),
         relations: BTreeSet::new(),
-    };
+    }
+}
+
+/// Every Var of every level of `view_oid` and of the views it reads; `views`
+/// ends as the views walked.
+fn full_walk(view_oid: Oid) -> TViewResult<Walk> {
+    let mut walk = new_walk(false, view_oid);
     let mut seen: Vec<Oid> = Vec::new();
     while let Some(view) = walk.views.pop() {
         if seen.contains(&view) {
@@ -243,10 +487,26 @@ pub fn whole_reads(view_oid: Oid) -> TViewResult<WholeReads> {
             walker(query.cast(), std::ptr::from_mut(&mut walk).cast());
         }
     }
-    Ok(WholeReads {
-        tables: walk.found,
-        columns: walk.columns,
-        views: seen,
-        relations: walk.relations,
-    })
+    walk.views = seen;
+    Ok(walk)
+}
+
+/// The demand-driven walk of `view_oid`, all of whose outputs are read, and of
+/// each view it reads, once for each set of outputs read of it.
+fn demand_walk(view_oid: Oid) -> TViewResult<Walk> {
+    let mut walk = new_walk(true, view_oid);
+    walk.wanted_views.push((view_oid, None));
+    let mut seen: Vec<(Oid, Wanted)> = Vec::new();
+    while let Some((view, wanted)) = walk.wanted_views.pop() {
+        if seen.iter().any(|(v, w)| *v == view && *w == wanted) {
+            continue;
+        }
+        // SAFETY: as in `full_walk`.
+        unsafe {
+            let query = view_query(view)?;
+            walk.level(query, &wanted);
+        }
+        seen.push((view, wanted));
+    }
+    Ok(walk)
 }

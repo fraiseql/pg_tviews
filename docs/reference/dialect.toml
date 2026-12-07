@@ -12,7 +12,7 @@ visits = "PostgreSQL's expression_tree_walker descends into the node's children,
 
 [leaf.walked-inside]
 description = "A whole-row or column read of a subquery, CTE or function entry, rather than of a table."
-visits = "The read-set walk (src/lineage/walk/wholerow.rs) visits every Var of every query level, those of the subquery or CTE included, whether the level above reads its outputs or not."
+visits = "The full walk of src/lineage/walk/wholerow.rs visits every Var of every query level, those of the subquery or CTE included, whether the level above reads its outputs or not; the demand-driven walk the read set comes from visits those of the outputs read or keeping rows, and every other Var of the level."
 
 # [[production]]: one construct a definition may contain, on one of six axes:
 #   A  statement and output        B  relations read

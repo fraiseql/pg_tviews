@@ -393,32 +393,42 @@ fn check_tables_agree(
     })
 }
 
-/// Every column `pg_depend` records the definition reading of `table`
-/// (`named`) must be among those the walk of its views' Vars found (`read`): the
-/// read set comes from the walk, and `pg_depend` checks it.
+/// Every column `pg_depend` records the definition naming of `table` (`named`)
+/// must be among those the full walk of its views' Vars found (`walked`), and the
+/// read set (`read`, the demand-driven walk's) among those: the read set leaves
+/// out only columns the definition names in outputs nothing reads, and
+/// `pg_depend` checks the walk that finds them.
 ///
 /// # Errors
-/// An internal error naming the columns the walk missed.
+/// An internal error naming the columns the walk missed, or read without
+/// naming.
 fn check_columns_agree(
     entity: &str,
     table: &TableLineage,
     named: &[(String, i16)],
+    walked: &BTreeSet<i16>,
     read: &BTreeSet<i16>,
 ) -> crate::TViewResult<()> {
     let missed: Vec<&str> = named
         .iter()
-        .filter(|(_, attnum)| !read.contains(attnum))
+        .filter(|(_, attnum)| !walked.contains(attnum))
         .map(|(name, _)| name.as_str())
         .collect();
-    if missed.is_empty() {
-        return Ok(());
-    }
-    Err(crate::TViewError::CatalogError {
-        operation: format!("Find the columns tv_{entity} reads of {}", table.qualified),
-        pg_error: format!(
+    let invented: Vec<String> = read.difference(walked).map(i16::to_string).collect();
+    let problem = match (missed.is_empty(), invented.is_empty()) {
+        (true, true) => return Ok(()),
+        (false, _) => format!(
             "pg_depend records columns the walk of its views did not find: {}",
             missed.join(", ")
         ),
+        (true, false) => format!(
+            "the read set holds columns the walk of its views did not find: {}",
+            invented.join(", ")
+        ),
+    };
+    Err(crate::TViewError::CatalogError {
+        operation: format!("Find the columns tv_{entity} reads of {}", table.qualified),
+        pg_error: problem,
     })
 }
 
@@ -584,12 +594,12 @@ pub fn analyze(
     for table in &mut tables {
         let virtual_columns = virtual_inputs(table.relid)?;
         let named = referenced_columns(view_oid, table.relid)?;
-        let read = walked
-            .columns
-            .get(&table.relid)
-            .cloned()
-            .unwrap_or_default();
-        check_columns_agree(entity, table, &named, &read)?;
+        let of = |columns: &BTreeMap<u32, BTreeSet<i16>>| {
+            // walk: n/a(a table the walk found no column of: none is read)
+            columns.get(&table.relid).cloned().unwrap_or_default()
+        };
+        let read = of(&walked.columns);
+        check_columns_agree(entity, table, &named, &of(&walked.named), &read)?;
         table.columns = expand_read_columns(named, &virtual_columns);
         table.read_set = read_set(
             whole_reads.contains_key(&table.relid),

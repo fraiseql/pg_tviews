@@ -27,6 +27,36 @@ pub(super) fn index(n: impl TryInto<usize>) -> usize {
     n.try_into().unwrap_or(0)
 }
 
+/// Whether output `tle` of `query` counts as read, `wanted` saying whether the
+/// level above reads it: it does, or the output decides which rows the level
+/// returns, so its reads count whatever reads it: a DISTINCT, DISTINCT ON,
+/// GROUP BY or ORDER BY key (`ressortgroupref`), a junk column, a set-returning
+/// or volatile expression, an output of a set operation. These are the outputs
+/// PostgreSQL's planner keeps in a subquery whatever reads them
+/// (`remove_unused_subquery_outputs`). The read-set walk ([`wholerow`]) and the
+/// level walk's unread sub-selects decide by it.
+///
+/// SAFETY: `tle` is a valid target entry of valid `query`.
+pub(super) unsafe fn output_read(
+    query: *const pg_sys::Query,
+    tle: *const pg_sys::TargetEntry,
+    wanted: bool,
+) -> bool {
+    // SAFETY: as the caller promises.
+    unsafe {
+        let expr = (*tle).expr.cast::<pg_sys::Node>();
+        // Mutant W04: an output that keeps rows by a DISTINCT, GROUP BY or ORDER
+        // BY counts as unread, for the read-set checks to catch
+        // (test/sql/differential/readset-checks.sh).
+        wanted
+            || ((*tle).ressortgroupref != 0 && !crate::mutant::on("W04"))
+            || (*tle).resjunk
+            || !(*query).setOperations.is_null()
+            || pg_sys::expression_returns_set(expr)
+            || pg_sys::contain_volatile_functions(expr)
+    }
+}
+
 /// What the walk needs to know about the registered TVIEWs.
 pub struct Context<'a> {
     /// Tables of TVIEWs (`tv_*`) → their entity: not base tables, as in
@@ -80,40 +110,6 @@ pub fn analyze(view_oid: Oid, ctx: &Context<'_>) -> TViewResult<QueryGraph> {
         }
     }
     Ok(walker.graph)
-}
-
-/// The tables view `view_oid` reads in a query level's own `FROM`: its top
-/// level's and those of the subquery expressions of such a level, recursively.
-/// Not those read only inside a subquery, CTE or view in `FROM`, whose outputs
-/// an enclosing level may leave unread (and the planner then drops): the
-/// planner check of test builds (`plan_reads`) holds only these to reading
-/// every column of their read sets.
-///
-/// # Errors
-/// The error opening the view.
-#[cfg(feature = "test-hooks")]
-pub fn direct_relations(view_oid: Oid) -> TViewResult<HashSet<u32>> {
-    /// SAFETY: `query` is a valid Query.
-    unsafe fn level(query: *mut pg_sys::Query, out: &mut HashSet<u32>) {
-        crate::utils::guard_depth();
-        // SAFETY: the range table of a valid Query; catalog lookups by OID.
-        unsafe {
-            for rte in elements::<pg_sys::RangeTblEntry>((*query).rtable) {
-                if (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION
-                    && pg_sys::get_rel_relkind((*rte).relid) != pg_sys::RELKIND_VIEW.cast_signed()
-                {
-                    out.insert((*rte).relid.to_u32());
-                }
-            }
-            for (sub, _) in order::sublinks(query) {
-                level(sub, out);
-            }
-        }
-    }
-    let mut out = HashSet::new();
-    // SAFETY: a fresh copy of the view's query, read only.
-    unsafe { level(view_query(view_oid)?, &mut out) };
-    Ok(out)
 }
 
 /// The analyzed query of view `view_oid`, copied out of the relcache.

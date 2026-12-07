@@ -118,19 +118,23 @@ view does not read moves the row in the heap, and an unordered `jsonb_agg` then 
 *The obligation on the analysis:* `C` contains every column of `T` that any expression of
 `D_V` (all levels, every view expanded) can observe, the inputs of its virtual generated
 columns included; `Complete` is never produced in the cases §0 lists, nor when an untracked
-function was seen; and no arm of the walker passes over a node silently.
+function was seen; and no arm of the walker passes over a node silently. An output of a
+subquery, CTE or view in `FROM` that no enclosing level reads is observed only if it keeps
+rows: a `DISTINCT`, `DISTINCT ON`, `GROUP BY` or `ORDER BY` key, a junk column, a
+set-returning or volatile expression, an output of a set operation, or any output of a CTE
+the planner materializes (`output_read` in `src/lineage/walk/`, PostgreSQL's
+`remove_unused_subquery_outputs` rule); the columns only the other outputs read are not in
+`C` (#344).
 *Decided by:* `decide::column_skip`, `decide::trusted_read_set`.
 *Checked by:* `test/sql/regress/cascade/regress_column_aware.sql`,
 `test/sql/regress/cascade/regress_unchanged_reads.sql`,
+`test/sql/regress/cascade/regress_unused_outputs.sql`,
 `test/sql/regress/lineage/regress_order_rule.sql`, `test/sql/differential/readset-checks.sh`
 (independently of the walker, the planner's check at creation and the generator's
 perturbation of the columns outside `C` each catch a wrong read set; the planner's check
-runs both ways: every column the plan reads is in `C`, and every column of `C` of a table
-some query level reads in its own `FROM` is read by the plan. A table read only through a
-subquery, CTE or view in `FROM` is exempt from the second way: the walk counts every
-output of those as read and the planner drops the ones nothing reads, so `C` may hold
-more than the plan reads there, which costs refreshes, not freshness), and the tag lint
-`scripts/check-walk-arms.sh` (every fallback site of the walker tagged).
+runs both ways: every column the plan reads is in `C`, and every column of `C` is read by
+the plan; mutant W04, an output that keeps rows counted as unread, is refused by it), and
+the tag lint `scripts/check-walk-arms.sh` (every fallback site of the walker tagged).
 
 **T2. Statement-path skip.** T1, with its order assumption, for a statement's transition
 tables: if `T` has no virtual generated column in `C` and every old/new pair agrees

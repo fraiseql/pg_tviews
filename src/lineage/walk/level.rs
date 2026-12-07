@@ -245,10 +245,9 @@ impl Walker<'_> {
             };
             let skipped: Vec<bool> = elements::<pg_sys::TargetEntry>((*query).targetList)
                 .iter()
-                .map(|tle| {
-                    wanted.is_some_and(|w| !w.contains(&(**tle).resno))
-                        && (**tle).ressortgroupref == 0
-                        && !pg_sys::expression_returns_set((**tle).expr.cast())
+                .map(|&tle| {
+                    let read = wanted.is_none_or(|w| w.contains(&(*tle).resno));
+                    !super::output_read(query, tle, read)
                 })
                 .collect();
             for (tle, skip) in elements::<pg_sys::TargetEntry>((*query).targetList)

@@ -36,6 +36,10 @@ each kind tagged with the productions of docs/reference/dialect.toml it exercise
   filter    count and jsonb_agg with FILTER, string_agg ordered by its values
   exists    EXISTS of a parent's children
   fence     a subquery fenced by OFFSET 0
+  unused    a subquery or CTE in FROM returning every column, of which the level
+            above reads some (#344): those only it returns are out of the read set,
+            unless the level keeps rows by them (DISTINCT, GROUP BY, a
+            set-returning function, UNION) or the planner materializes the CTE
   ordinality  unnest(...) WITH ORDINALITY, aggregated in its order
   firstrow  ROW_NUMBER() OVER (PARTITION BY fk_ ORDER BY ..., pk) ... rn = 1
   time      a value read against CURRENT_DATE, declared time_refresh external
@@ -149,6 +153,7 @@ KINDS = [
     "filter",
     "exists",
     "fence",
+    "unused",
     "ordinality",
     "firstrow",
     "time",
@@ -178,6 +183,7 @@ KIND_PRODUCTIONS = {
     "filter": ["correlated-subquery", "order-rule"],
     "exists": ["correlated-subquery"],
     "fence": ["plain"],
+    "unused": [],
     "ordinality": ["correlated-subquery", "order-rule"],
     "firstrow": ["window-partition", "order-rule"],
     "time": ["time-dependent"],
@@ -1158,6 +1164,52 @@ class Case:
             "OFFSET 0) x"
         )
         return Shape(tv, key, sql, {}, [], t)
+
+    def shape_unused(self) -> Shape:
+        """Every column of a table in a subquery or CTE, some read above (#344)."""
+        r = self.rng
+        t = r.choice(self.tables)
+        form = r.choice(
+            ["sub", "cte", "cte_not", "cte_mat", "distinct", "group", "srf", "union"]
+        )
+        tv = self.tv_name(f"{t.entity}_n")
+        key = "pk_" + tv[3:]
+        names = [t.pk, "id", "tenant_id", *(c for c, _ in t.cols)]
+        if t.soft:
+            names.append("deleted_at")
+        cols = ", ".join(f"t.{c}" for c in names)
+        inner = f"SELECT {cols} FROM {t.name} t"
+        productions = ["plain"]
+        if form == "distinct":
+            inner = f"SELECT DISTINCT {cols} FROM {t.name} t"
+        elif form == "group":
+            inner += f" GROUP BY {cols}"
+            productions = ["group-by"]
+        elif form == "srf":
+            # one row, or none when the column (read nowhere else) is null
+            c = r.choice(t.cols)[0]
+            inner = (
+                f"SELECT {cols}, unnest(CASE WHEN t.{c} IS NULL THEN ARRAY[]::int[] "
+                f"ELSE ARRAY[1] END) AS g FROM {t.name} t"
+            )
+        elif form == "union":
+            inner = (
+                f"SELECT {cols} FROM {t.name} t WHERE t.{t.pk} % 2 = 0\n"
+                f"         UNION SELECT {cols} FROM {t.name} t WHERE t.{t.pk} % 2 = 1"
+            )
+            productions = ["union"]
+        out = (
+            f"SELECT x.{t.pk} AS {key}, x.id{self.tenant_col('x')}, "
+            f"jsonb_build_object({self.obj('x', t)}) AS data\n"
+        )
+        soft = self.where([self.soft("x", t)])
+        if form.startswith("cte"):
+            spelled = {"cte": "", "cte_not": "NOT MATERIALIZED ", "cte_mat": "MATERIALIZED "}
+            sql = f"WITH x AS {spelled[form]}({inner})\n{out}  FROM x{soft}"
+            productions = ["cte"]
+        else:
+            sql = f"{out}  FROM ({inner}) x{soft}"
+        return Shape(tv, key, sql, {}, [], t, productions=productions)
 
     def shape_ordinality(self) -> Shape:
         """The words of a text column, WITH ORDINALITY, joined in their order."""
