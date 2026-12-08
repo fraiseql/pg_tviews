@@ -75,6 +75,19 @@ Past a point, it is described by type instead of by id.
 
 Version 1, before collection keys, had no `c`.
 
+### Golden payloads
+
+Every shape of version 2 is recorded as an exact fixture: `test/feed/golden/cases.sql`
+holds named cases with fixed ids (each kind of key, the split past 8 messages, net
+changes, `types` and `off`), and `test/feed/golden/payloads.jsonl` the messages each
+published, one line per case: `{"case": "c_move", "messages": [{"v":2, …}]}`. CI
+reruns the cases and fails on any byte that changed (`test/feed/golden/run.sh`).
+
+Test a decoder against `payloads.jsonl` at the pg_tviews commit you pin. A change of
+shape bumps `v`. The order of the ids within a list is not part of the payload: rows
+written by one statement are listed in no set order, so the fixtures write one row per
+statement where it matters.
+
 ## Collection keys
 
 A GraphQL layer that composes a list at read time ([Embed or
@@ -100,7 +113,7 @@ references, before and after the write, each once per transaction:
 | comment edited | `u:{Comment:[c]}`, `c:{Comment.fk_post:[P]}` | P's |
 | author renamed (50 comments on 10 posts) | `u:{User:[a], Comment:[…]}`, `c:{Comment.fk_post:[…10 posts], Comment.fk_author:[a]}` | those posts', and the user's comment lists |
 | comment deleted | `d:{Comment:[c]}`, `c:{Comment.fk_post:[P]}` | P's |
-| post deleted | `d:{Post:[P]}` | P's, through its row tag |
+| post deleted, with its comments | `d:{Post:[P], Comment:[…]}`, `c:{Comment.fk_post:[P], …}` | P's |
 
 Eviction:
 
@@ -109,7 +122,10 @@ Eviction:
   an index from child type to its collection tags;
 - the reconnect rule (evict everything) is unchanged.
 
-A parent the transaction deleted names no collection: its own row tag evicts its results.
+A parent deleted in the same transaction is still named, through a reference to its
+`pk_<entity>` (the `fk_<entity>` convention). Through a reference to another column it
+is not: its own entry in `d` evicts its results, so tag each composed result with its
+parent's row tag as well.
 A new row in a list query (a new post on page 1) follows the cache's rule for new rows of a
 type, unchanged.
 

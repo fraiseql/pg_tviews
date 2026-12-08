@@ -166,6 +166,12 @@ jobs:
         if: ${{ !cancelled() && matrix.preload == '' }}
         run: ./test/sql/differential/golden.sh
 
+      # Every shape of change-feed payload v2, byte for byte, against
+      # test/feed/golden/payloads.jsonl: the fixtures consumers test decoders on.
+      - name: Feed golden payloads (test/feed/golden/run.sh)
+        if: ${{ !cancelled() && matrix.preload == '' }}
+        run: ./test/feed/golden/run.sh
+
       # The walker read through the plan registration would store, one case per
       # query shape, against test/sql/plans/expected/.
       - name: Plan snapshots (test/sql/plans/run.sh)

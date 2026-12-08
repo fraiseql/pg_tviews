@@ -142,10 +142,13 @@ parent's row tag.
   being written. A patch of `data` (direct or fan-out) changes no reference: it returns
   the keys only, over rows that can be many.
 - At the end of the flush, while SPI is available, the keys left unresolved are resolved
-  from the rows the transaction itself wrote (a fan-out from a renamed author has written
-  the posts and the user), the others with one query for every parent TVIEW. A parent no
-  row of its TVIEW holds names nothing: the transaction deleted it (its row tag evicts
-  it) or it was never one of its rows. A key left unresolved at commit, and a parent
+  from the rows the transaction itself wrote, deleted ones included (a fan-out from a
+  renamed author has written the posts and the user; a post deleted with its comments
+  is still named as their parent), the others with one query for every parent TVIEW.
+  Only a parent keyed by its `pk_<entity>` is found among the written rows. A parent the
+  query does not find names nothing: an earlier transaction deleted it, this one did
+  through a reference to another column (its row tag evicts it), or it was never one of
+  its rows. A key left unresolved at commit, and a parent
   TVIEW without an `id` column, publish the child type in `t`.
 - Every reference is published (no declaration selects them); the parents and the budget
   are those of `u`.
