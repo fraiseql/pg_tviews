@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-beta.45] - 2026-12-08
+
 ### Added
 
 - **fraiseql's suites gate the release (fraiseql#2980).** `fraiseql.yml` runs
@@ -3399,7 +3401,8 @@ First beta: a feature-complete transactional materialized JSONB view system.
 
 - Initial project structure on pgrx.
 
-[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.44...HEAD
+[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.45...HEAD
+[0.1.0-beta.45]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.44...v0.1.0-beta.45
 [0.1.0-beta.44]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.43...v0.1.0-beta.44
 [0.1.0-beta.43]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.42...v0.1.0-beta.43
 [0.1.0-beta.42]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.41...v0.1.0-beta.42
