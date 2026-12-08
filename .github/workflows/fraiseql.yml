@@ -1,0 +1,165 @@
+name: fraiseql
+
+# fraiseql's pg_tviews suites run against the commit under test (fraiseql#2980): they
+# pin what fraiseql relies on (tviews.registry, the change feed, the cascade report,
+# refusals), so a breaking pg_tviews change fails here, not in fraiseql's image after
+# the tag. Two legs:
+# - pinned: fraiseql at FRAISEQL_REF, moved deliberately; required by the release
+#   workflow before a tag is published.
+# - dev-head: fraiseql's `dev` at run time, nightly and on demand; reports drift early
+#   and never fails the run.
+# Not on pull requests: one fraiseql build takes most of an hour.
+#
+# The job builds and runs fraiseql's code, so it holds no secret and no write token,
+# its checkout keeps no credential, and it shares no cache with the release jobs.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      legs:
+        description: JSON list of legs (pinned, dev-head)
+        default: '["pinned","dev-head"]'
+  workflow_call:
+    inputs:
+      legs:
+        type: string
+        default: '["pinned"]'
+
+permissions:
+  contents: read
+
+env:
+  PG_MAJOR: "18"  # fraiseql's image is PostgreSQL 18 only
+  PGRX_VERSION: "0.20.1"
+  JSONB_DELTA_REPO: "https://github.com/evoludigit/jsonb_delta.git"
+  JSONB_DELTA_REF: "39442afbcc879ef84b7ebfd98332d5cda3150290"  # v0.4.0
+  FRAISEQL_REPO: "https://github.com/fraiseql/fraiseql.git"
+  # The fraiseql commit whose pg_tviews suites this release must pass (a full SHA:
+  # fetching by commit needs all 40 characters). A release cannot be tagged while it
+  # is empty. Move it after the dev-head leg passed at the commit it reports.
+  FRAISEQL_REF: "6d9a991b1f4ee11b8a6f1f825b551f6ef09d1639"  # dev 2026-12-07
+
+jobs:
+  fraiseql:
+    name: fraiseql pg_tviews suites (${{ matrix.leg }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    continue-on-error: ${{ matrix.leg == 'dev-head' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(inputs.legs || '["pinned","dev-head"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the fraiseql commit
+        id: ref
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          if [ "${LEG}" = dev-head ]; then
+            ref="$(git ls-remote "${FRAISEQL_REPO}" refs/heads/dev | cut -f1)"
+          elif [ -z "${FRAISEQL_REF}" ]; then
+            if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+              echo "::notice::no fraiseql ref pinned yet (FRAISEQL_REF); skipping"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::FRAISEQL_REF is empty: pin the fraiseql commit this release must pass"
+            exit 1
+          else
+            ref="${FRAISEQL_REF}"
+          fi
+          if ! [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::not a commit: '${ref}'"
+            exit 1
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "sha=${ref}" >> "$GITHUB_OUTPUT"
+          echo "fraiseql ${LEG}: \`${ref}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up PostgreSQL, pgrx and jsonb_delta
+        if: steps.ref.outputs.skip != 'true'
+        uses: ./.github/actions/setup-postgres
+        with:
+          pg-major: ${{ env.PG_MAJOR }}
+          pgrx-version: ${{ env.PGRX_VERSION }}
+          jsonb-delta-repo: ${{ env.JSONB_DELTA_REPO }}
+          jsonb-delta-ref: ${{ env.JSONB_DELTA_REF }}
+
+      - name: pgvector, and fraiseql's build dependencies
+        if: steps.ref.outputs.skip != 'true'
+        # The packages of fraiseql's integration image (.dagger/main.go, rust base).
+        run: |
+          sudo apt-get install -y "postgresql-${PG_MAJOR}-pgvector" \
+            mold protobuf-compiler libsasl2-dev zlib1g-dev cmake libxml2-dev libxmlsec1-dev
+
+      - name: Install the commit under test, preloaded
+        if: steps.ref.outputs.skip != 'true'
+        # What fraiseql's docker/pg-tviews image provides: pg_tviews and
+        # pg_stat_statements preloaded, a 1 MiB NOTIFY queue (its feed suite fills it),
+        # the superuser fraiseql_test; test_fraiseql for TVIEWS_DATABASE_URL, and
+        # fraiseql_plain, without pg_tviews, for DATABASE_URL.
+        run: |
+          cargo pgrx install --release --no-default-features --features "pg${PG_MAJOR}" \
+            --pg-config "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config" --sudo
+          sudo -u postgres psql -p "${PGPORT}" -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER SYSTEM SET shared_preload_libraries = 'pg_tviews', 'pg_stat_statements';
+          ALTER SYSTEM SET max_notify_queue_pages = 128;
+          CREATE ROLE fraiseql_test LOGIN SUPERUSER PASSWORD 'fraiseql_test_password';
+          CREATE DATABASE test_fraiseql OWNER fraiseql_test;
+          CREATE DATABASE fraiseql_plain OWNER fraiseql_test;
+          SQL
+          sudo pg_ctlcluster "${PG_MAJOR}" main restart \
+            || { sudo tail -n 40 "/var/log/postgresql/postgresql-${PG_MAJOR}-main.log"; exit 1; }
+
+      - name: Check out fraiseql
+        if: steps.ref.outputs.skip != 'true'
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          git init -q /tmp/fraiseql
+          git -C /tmp/fraiseql remote add origin "${FRAISEQL_REPO}"
+          git -C /tmp/fraiseql fetch -q --depth 1 origin "${SHA}"
+          git -C /tmp/fraiseql checkout -q FETCH_HEAD
+
+      - name: Start the unpreloaded server (fraiseql's entrypoint)
+        if: steps.ref.outputs.skip != 'true'
+        # fraiseql's docker/pg-tviews/unpreloaded-entrypoint.sh, as its rigs run it: a
+        # second cluster, pg_tviews installed and a TVIEW created while preloaded, then
+        # restarted without it. Port 5434; it initialises its own data directory.
+        run: |
+          sudo install -d -o postgres -g postgres /tmp/unpreloaded
+          # The log is the runner's, written by this shell.
+          # shellcheck disable=SC2024
+          sudo -u postgres env PATH="/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}" \
+            PGDATA=/tmp/unpreloaded/data PGPORT=5434 \
+            POSTGRES_USER=fraiseql_test POSTGRES_PASSWORD=fraiseql_test_password \
+            POSTGRES_DB=test_fraiseql \
+            setsid bash /tmp/fraiseql/docker/pg-tviews/unpreloaded-entrypoint.sh \
+            >/tmp/unpreloaded-server.log 2>&1 < /dev/null &
+          for _ in $(seq 120); do
+            pg_isready -q -h 127.0.0.1 -p 5434 && break
+            sleep 1
+          done
+          pg_isready -h 127.0.0.1 -p 5434 || { cat /tmp/unpreloaded-server.log; exit 1; }
+
+      - name: Run fraiseql's pg_tviews suites
+        if: steps.ref.outputs.skip != 'true'
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+          RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+          TVIEWS_DATABASE_URL: "postgresql://fraiseql_test:fraiseql_test_password@localhost:${{ env.PGPORT }}/test_fraiseql"
+          DATABASE_URL: "postgresql://fraiseql_test:fraiseql_test_password@localhost:${{ env.PGPORT }}/fraiseql_plain"
+          TVIEWS_UNPRELOADED_DATABASE_URL: "postgresql://fraiseql_test:fraiseql_test_password@127.0.0.1:5434/test_fraiseql"
+          LEG: ${{ matrix.leg }}
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          scripts/run-fraiseql-suites.sh /tmp/fraiseql \
+            || { echo "::error::fraiseql's pg_tviews suites failed at fraiseql ${SHA} (${LEG})"; exit 1; }

@@ -15,6 +15,12 @@ pull request that changes it must do, is in
       that matches this release.
       Its suites run locally with `scripts/run-confiture-suites.sh <confiture checkout>`
       (`CONFITURE_TEST_DB_URL` set; the server needs pg_tviews preloaded and `pg_trgm`).
+- [ ] `FRAISEQL_REF` in `.github/workflows/fraiseql.yml` pins the fraiseql commit whose
+      pg_tviews suites this release passes. To move it, dispatch `fraiseql.yml`; once its
+      `dev-head` leg is green, pin the commit that leg names in its summary. A red
+      `dev-head` leg in the nightly run is drift to discuss with fraiseql before the tag.
+- [ ] `scripts/check-consumer-pins.sh` passes: [development/consumers.md](development/consumers.md)
+      names the pins the workflows set.
 - [ ] A change that could cost time has been compared against a build of the previous
       release on one machine (`test/sql/real_benchmark/README.md`).
 - [ ] `CHANGELOG.md`: `## [Unreleased]` becomes `## [<version>] - <date>`, and the
@@ -37,8 +43,9 @@ Pushing the tag `v<version>` starts the one `Release` workflow (watch it with
 `gh run watch <id> --exit-status`). `release.yml` runs the gates, then three jobs,
 and no job that compiles code holds a credential:
 
-1. the gates: the CI, the lints, the upgrade matrix and confiture's TVIEW suites on
-   the tagged commit;
+1. the gates: the CI, the lints, the upgrade matrix, confiture's TVIEW suites and
+   fraiseql's pg_tviews suites (at `CONFITURE_REF` and `FRAISEQL_REF`) on the tagged
+   commit;
 2. `build` (read-only): checks that the tag matches `Cargo.toml` and that
    `CHANGELOG.md` has the stamped heading, builds `pg_tviews-v<version>-pg18.tar.gz`
    and `-pg19.tar.gz` (`lib/`, `extension/`) and its SBOMs, checks the crate builds from its package,
@@ -70,7 +77,9 @@ once after changing `release.yml`, before tagging.
 
 Check the release's assets (tarball and its `.sigstore`, SBOMs, `SHA256SUMS`) and the
 crate on crates.io, and tell the projects pinning pg_tviews (FraiseQL's
-`docker/pg-tviews/Dockerfile`, confiture's `ci/pg-tviews`) the new tag and commit.
+`docker/pg-tviews/Dockerfile`, confiture's `ci/pg-tviews`) the new tag and commit,
+with a link to [development/consumers.md](development/consumers.md) at the tag: the
+commits of theirs it was tested with, and the jsonb_delta and pgrx to build it with.
 
 Open the next one:
 

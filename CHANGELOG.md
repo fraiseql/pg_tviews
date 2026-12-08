@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **fraiseql's suites gate the release (fraiseql#2980).** `fraiseql.yml` runs
+  fraiseql's pg_tviews suites (cascade report, cache eviction by row, by collection and
+  from the change feed, native joins, `compile --database`, `doctor`, advice, webhook
+  isolation) against the commit under test, at a pinned fraiseql commit
+  (`FRAISEQL_REF`), and the release workflow requires them, beside confiture's. A
+  nightly leg runs fraiseql's `dev` head and reports drift without failing the run. A
+  skipped test fails the run, as with confiture's.
+- **Golden change-feed payloads.** `test/feed/golden/payloads.jsonl` records the exact
+  messages of every payload v2 shape (22 named cases with fixed ids: `u`, `d`, `c`
+  moves and fan-outs, `t`, the split past 8 messages, net changes, `types`, `off`); CI
+  fails on any byte that changes. Consumers test their decoders against it at the
+  commit they pin ([Golden payloads](docs/user-guides/change-feed.md#golden-payloads)).
+- **Consumers page.** [development/consumers.md](docs/development/consumers.md) lists the
+  fraiseql and confiture commits, jsonb_delta, pgrx and Rust each commit is tested
+  with, and what a consumer's image must build pg_tviews with;
+  `scripts/check-consumer-pins.sh` holds it to the workflows.
+
+### Documentation
+
+- **A deleted parent is named in `c`.** The change-feed guide said a parent deleted in
+  the transaction names no collection. It is named, through a reference to its
+  `pk_<entity>`, as `regress_publish_collections` pins: a cache that evicts composed
+  lists by collection alone (fraiseql's) needs it. The guide, its event table and ADR
+  0231 now say so.
+
 ## [0.1.0-beta.44] - 2026-12-07
 
 ### Added

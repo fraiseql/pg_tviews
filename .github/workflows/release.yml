@@ -22,18 +22,23 @@ permissions:
 
 jobs:
   # Nothing is built or published unless the commit passes every suite, the
-  # lints, and confiture's TVIEW suites at the pinned confiture ref.
+  # lints, confiture's TVIEW suites at the pinned confiture ref, and fraiseql's
+  # pg_tviews suites at the pinned fraiseql ref (that leg only).
   ci:
     uses: ./.github/workflows/ci.yml
   lint:
     uses: ./.github/workflows/clippy.yml
   confiture:
     uses: ./.github/workflows/confiture.yml
+  fraiseql:
+    uses: ./.github/workflows/fraiseql.yml
+    with:
+      legs: '["pinned"]'
   upgrade:
     uses: ./.github/workflows/upgrade.yml
 
   build:
-    needs: [ci, lint, confiture, upgrade]
+    needs: [ci, lint, confiture, fraiseql, upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -78,6 +78,10 @@ jobs:
         run: scripts/check-spi-facade.sh
       - name: Check the lock is tracked, tokens are least-privilege and refs are commits
         run: scripts/check-ci-hardening.sh
+      - name: Check the consumers page names the pins the workflows set
+        run: scripts/check-consumer-pins.sh
+      - name: Check the consumer pins check flags every defect it should
+        run: test/scripts/check-consumer-pins-test.sh
       - name: Lint the workflows (actionlint, with shellcheck on every run step)
         run: |
           # The Go module proxy checks the pinned version against the checksum database.
