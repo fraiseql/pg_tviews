@@ -89,6 +89,7 @@ For contributors and advanced users:
 
 - **[Development](development.md)** - Development setup and coding standards
 - **[Testing](development/testing.md)** - Testing patterns, procedures, and quality assurance
+- **[Consumers](development/consumers.md)** - The fraiseql and confiture commits, jsonb_delta and toolchain each commit is tested with
 - **[Architecture](../architecture.md)** - Technical architecture and implementation details
 
 ## 🔗 Quick Links
