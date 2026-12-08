@@ -24,20 +24,21 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
 # Each suite runs alone (`--test-threads=1`): they own fixed schemas and reset
-# pg_stat_statements. `--nocapture` lets a skip reach the log. Arguments after `--`
+# pg_stat_statements. `--no-fail-fast` runs every binary past a failing one;
+# `--nocapture` lets a skip reach the log. Arguments after `--`
 # go to the test binaries.
 suite() {
-  echo "::group::cargo test $*"
-  local status=0 cargo_args=() harness_args=()
+  local label="cargo test $*" status=0 cargo_args=() harness_args=()
+  echo "::group::$label"
   while (($#)) && [[ "$1" != -- ]]; do cargo_args+=("$1"); shift; done
   (($#)) && shift
   harness_args=("$@")
-  (cd "$fraiseql" && cargo test --locked "${cargo_args[@]}" \
+  (cd "$fraiseql" && cargo test --locked --no-fail-fast "${cargo_args[@]}" \
     -- --test-threads=1 --nocapture "${harness_args[@]}") 2>&1 \
     | tee -a "$log" || status=$?
   echo "::endgroup::"
   if ((status != 0)); then
-    echo "::error::fraiseql suite failed: cargo test $*"
+    echo "::error::fraiseql suite failed: $label"
     failed=1
   fi
 }
