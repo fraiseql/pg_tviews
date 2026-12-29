@@ -12,7 +12,8 @@
 //! output of a subquery, CTE or view nothing reads) fails it too. Not checked: a
 //! table the planner removed (a join to a unique key nothing reads) or scans
 //! whole (its physical target list); a virtual generated column is read through
-//! its inputs.
+//! its inputs; a `NOT NULL` column in a plan that counts rows, since
+//! `PostgreSQL` 19 plans `count(<such a column>)` as `count(*)`.
 
 use super::Lineage;
 use crate::error::{TViewError, TViewResult};
@@ -158,17 +159,21 @@ pub fn check(
     if !crate::config::test_plan_reads_both() {
         return Ok(());
     }
+    let counts_rows = texts.iter().any(|text| text.contains("count(*)"));
     for table in &lineage.tables {
         let (Some(read_set), Some(Some(read_by_plan))) =
             (&table.read_set, plan_reads.get(&table.relid))
         else {
             continue;
         };
-        let virtual_columns = virtual_columns(Oid::from(table.relid))?;
+        let virtual_columns =
+            columns_where(table.relid, "attgenerated OPERATOR(pg_catalog.=) 'v'")?;
+        let not_null = columns_where(table.relid, "attnotnull")?;
         let unread: Vec<i16> = read_set
             .iter()
             .copied()
             .filter(|a| *a > 0 && !read_by_plan.contains(a) && !virtual_columns.contains(a))
+            .filter(|a| !(counts_rows && not_null.contains(a)))
             .collect();
         if !unread.is_empty() {
             return Err(failure(format!(
@@ -333,15 +338,16 @@ fn bare_names(texts: &[&str]) -> BTreeSet<String> {
     names
 }
 
-/// The virtual generated columns of table `relid`.
-fn virtual_columns(relid: Oid) -> TViewResult<BTreeSet<i16>> {
+/// The columns of table `relid` that meet `condition` on their `pg_attribute` row.
+fn columns_where(relid: u32, condition: &str) -> TViewResult<BTreeSet<i16>> {
     crate::utils::spi::one::<Vec<i16>>(
-        "SELECT pg_catalog.array_agg(attnum) FROM pg_catalog.pg_attribute \
-         WHERE attrelid OPERATOR(pg_catalog.=) $1 AND attgenerated OPERATOR(pg_catalog.=) 'v' \
-           AND NOT attisdropped",
-        &[crate::utils::spi::oid(relid)],
+        &format!(
+            "SELECT pg_catalog.array_agg(attnum) FROM pg_catalog.pg_attribute \
+             WHERE attrelid OPERATOR(pg_catalog.=) $1 AND {condition} AND NOT attisdropped"
+        ),
+        &[crate::utils::spi::oid(Oid::from(relid))],
     )
-    .map_err(|e| crate::utils::spi::catalog_error("Read the virtual columns of a table", &e))
+    .map_err(|e| crate::utils::spi::catalog_error("Read columns of a table", &e))
     .map(|a| a.unwrap_or_default().into_iter().collect())
 }
 
