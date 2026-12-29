@@ -211,7 +211,7 @@ BEGIN
     END LOOP;
 END $$;
 UPDATE tviews.pg_tview_meta
-   SET plan = '{"version": 3}', needs_reregister = true
+   SET plan = '{"version": 4}', needs_reregister = true
  WHERE entity IN ('post', 'user_orders');
 CREATE TABLE unrelated (x int);
 CREATE TRIGGER trg_tview_stray AFTER INSERT ON unrelated

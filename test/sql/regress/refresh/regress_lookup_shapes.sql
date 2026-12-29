@@ -133,26 +133,23 @@ BEGIN
     PERFORM all_fresh('three categories, padded');
 END $$;
 
--- 4. The plans kept are bounded: a key count of every width once more
---    prepares nothing.
-SELECT stat('plans_prepared') AS warm \gset
-DO $$
-DECLARE n int;
+-- 4. The plans kept are bounded: once every width ran, a round of them prepares
+--    nothing. An ANALYZE of a table (autovacuum's) drops the plans kept, so one
+--    round of three is enough: a plan that isn't kept is prepared in all of them.
+CREATE FUNCTION prepared_by_a_round(round int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE n int; before bigint := stat('plans_prepared');
 BEGIN
     FOREACH n IN ARRAY ARRAY[1, 2, 3, 5, 9, 17, 33, 65, 200] LOOP
-        PERFORM writes(n, 3);
+        PERFORM writes(n, round);
     END LOOP;
+    RETURN stat('plans_prepared') - before;
 END $$;
-SELECT stat('plans_prepared') AS after_all \gset
-DO $$
-DECLARE n int;
-BEGIN
-    FOREACH n IN ARRAY ARRAY[1, 2, 3, 5, 9, 17, 33, 65, 200] LOOP
-        PERFORM writes(n, 4);
-    END LOOP;
-END $$;
-SELECT must(stat('plans_prepared') = :after_all,
-            format('a second round prepared %s statements', stat('plans_prepared') - :after_all));
+SELECT prepared_by_a_round(3) AS warm \gset
+SELECT prepared_by_a_round(4) AS second \gset
+SELECT prepared_by_a_round(5) AS third \gset
+SELECT prepared_by_a_round(6) AS fourth \gset
+SELECT must(0 IN (:second, :third, :fourth),
+            format('every round prepares statements: %s, %s, %s', :second, :third, :fourth));
 SELECT all_fresh('every key count');
 
 -- 5. A session's plan_cache_mode doesn't decide how a write plans: a refresh
