@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A column under several keys of `data` is updated under each.** With
+  `jsonb_build_object('n', name, 'x', name)`, an UPDATE of `name` changed the first key
+  and left the others with the old value, without an error.
+- **A binary cast that changes a column's JSON is no copy.** `n::oid` or `n::regclass`
+  in `data` was patched with the integer; the view gives a string. Such a column now
+  recomputes the row. Casts that keep the JSON (`varchar` to `text`, a domain to its
+  base type) are still patched.
+
 ## [0.1.0-beta.45] - 2026-12-08
 
 ### Added

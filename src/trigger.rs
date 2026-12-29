@@ -400,16 +400,15 @@ fn try_capture_direct_patch(
     // `None` unless this is a row-level UPDATE (OLD and NEW both present).
     let changed = changed.filter(|c| !c.attnums.is_empty())?;
     let relid = path.source_oid.to_u32();
-    let direct = &meta.plan.direct;
-    if direct.is_empty() {
+    let plan = &meta.plan;
+    if plan.direct.is_empty() {
         return None;
     }
-    let data_key = |col: &str| direct.iter().find(|(c, _)| c == col).map(|(_, k)| k);
     // The changed columns `data` copies, each with whether the copy is exact.
     let copied: Vec<crate::decide::Copied> = changed
         .columns
         .iter()
-        .filter(|(name, _)| data_key(name).is_some())
+        .filter(|(name, _)| plan.direct_keys(name).next().is_some())
         .map(|&(_, attnum)| crate::decide::Copied {
             attnum,
             exact: crate::catalog::facts::copy_is_exact(relid, attnum),
@@ -434,7 +433,10 @@ fn try_capture_direct_patch(
     let mut out = serde_json::Map::new();
     for attnum in fields.iter() {
         let (col, _) = changed.columns.iter().find(|(_, a)| *a == attnum)?;
-        out.insert(data_key(col)?.clone(), capture_value(&new_tuple, col)?);
+        let value = capture_value(&new_tuple, col)?;
+        for key in plan.direct_keys(col) {
+            out.insert(key.clone(), value.clone());
+        }
     }
     Some(out)
 }

@@ -412,8 +412,8 @@ use collect::{
 };
 use nodes::{
     Cast, WINDOW_REASON, equality, in_clause, is_equality, is_required_sublink, opaque_reason,
-    output_position, quote_literal, setop_leaves, strip_casts, strip_relabel, term_sql,
-    top_opaque_reason, unnest_array, windows_partitioned,
+    output_position, quote_literal, setop_leaves, strip_casts, strip_json_relabel, strip_relabel,
+    term_sql, top_opaque_reason, unnest_array, windows_partitioned,
 };
 pub use wholerow::{WholeRead, WholeReads, whole_reads};
 

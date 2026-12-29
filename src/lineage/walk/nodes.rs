@@ -135,6 +135,30 @@ pub(super) unsafe fn strip_relabel(mut node: *mut pg_sys::Node) -> *mut pg_sys::
     node
 }
 
+/// `node` seen through the binary casts around it that keep its JSON form: those
+/// giving its own type (a domain is its base type) or another string type. Any
+/// other binary cast is left: `n::oid` has the bytes of the integer `n`, and
+/// `to_jsonb()` renders it as a string.
+///
+/// SAFETY: `node` is null or a valid expression.
+pub(super) unsafe fn strip_json_relabel(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+    // SAFETY: valid expressions, and syscache lookups of their types.
+    unsafe {
+        let inner = strip_relabel(node);
+        if inner == node {
+            return node;
+        }
+        let from = pg_sys::getBaseType(pg_sys::exprType(inner));
+        let to = pg_sys::getBaseType(pg_sys::exprType(node));
+        let string = |t| matches!(t, pg_sys::TEXTOID | pg_sys::VARCHAROID | pg_sys::BPCHAROID);
+        if from == to || (string(from) && string(to)) {
+            inner
+        } else {
+            node
+        }
+    }
+}
+
 /// A cast of one value: the type it gives, and whether NULL stays NULL.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Cast {

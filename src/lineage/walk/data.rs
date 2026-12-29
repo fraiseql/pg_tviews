@@ -4,7 +4,7 @@ use super::{
     Column, DataEmbed, DataField, DataShape, Flags, HashMap, Link, Maps, OutputColumn, Resolved,
     RteInfo, Scope, TViewResult, WalkedIdentity, Walker, base_read, collect_params,
     column_read_counts, const_text, cstr, elements, has_sublink, in_clause, list_len, pg_sys,
-    relation_entry, setop_leaves, strip_relabel, tag,
+    relation_entry, setop_leaves, strip_json_relabel, strip_relabel, tag,
 };
 
 impl Walker<'_> {
@@ -123,7 +123,7 @@ impl Walker<'_> {
         crate::utils::guard_depth();
         // SAFETY: checked by tag before each cast.
         unsafe {
-            let node = strip_relabel(node);
+            let node = strip_json_relabel(node);
             match tag(node) {
                 Some(pg_sys::NodeTag::T_FuncExpr) => {
                     let f = node.cast::<pg_sys::FuncExpr>();
@@ -265,7 +265,7 @@ impl Walker<'_> {
                 // walk: U jsonb_agg with several arguments embeds no TVIEW: the shape is opaque
                 return None;
             };
-            let value = strip_relabel((*arg).expr.cast());
+            let value = strip_json_relabel((*arg).expr.cast());
             if tag(value) != Some(pg_sys::NodeTag::T_Var)
                 || (*value.cast::<pg_sys::Var>()).varlevelsup != 0
             {

@@ -360,6 +360,14 @@ pub enum Unbound {
 }
 
 impl TviewPlan {
+    /// The `data` keys the direct patch writes `column` under: one per copy of it.
+    pub fn direct_keys<'p>(&'p self, column: &'p str) -> impl Iterator<Item = &'p String> {
+        self.direct
+            .iter()
+            .filter(move |(c, _)| c == column)
+            .map(|(_, key)| key)
+    }
+
     /// Every column the plan numbers, `(relid, attnum, name)`: each table's
     /// `attnums` beside its `columns`, each path's `initial_attnum` beside its
     /// `initial_col`.

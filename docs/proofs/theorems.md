@@ -155,12 +155,13 @@ paired as the transition tables pair them, row by row, and T1.
 `test/sql/regress/cascade/regress_unchanged_reads.sql`.
 
 **T4. Own-row direct patch.** Let field `f` of `data` be a direct copy of column `c` of the
-root table: the walk found `c` only at path `p_f` of `data` (no other site of the definition
-reads `c`), as the bare column of the same row (no cast that changes its JSON form), with a
-copy that is exact (PG10), and `R(V, root) = Complete(C)`, trusted. If an `UPDATE` of a row
+root table: the walk found `c` only at the paths `P_c` of `data` (no other site of the
+definition reads `c`), at each as the bare column of the same row or under a binary cast that
+keeps its JSON form (to its own base type, or between string types), with a copy that is exact (PG10), and `R(V, root) = Complete(C)`, trusted. If an `UPDATE` of a row
 with key `k` leaves the key unchanged, and every column of `C` it changes is such a column
 (columns outside `C` it may change, T1), with T1's precondition, then
-`⟦D_V⟧(σ', ω)[k] = patch(tv_V(σ)[k], {p_f ↦ to_jsonb(new c)})`, given
+`⟦D_V⟧(σ', ω)[k] = patch(tv_V(σ)[k], {p ↦ to_jsonb(new c) : p ∈ P_c})`, for
+every path of every such column, given
 `tv_V(σ)[k] = ⟦D_V⟧(σ, ω)[k]` (induction on committed states).
 *Assumes* PG9, PG10, that PostgreSQL renders the value (`to_jsonb`), not Rust, that no domain
 or collation coercion sits between the column and its copy, that `tv_V` has no user trigger or
@@ -169,6 +170,8 @@ rule (the health component `tv_triggers` names one), and that nothing but pg_tvi
 *Checked by:* `test/sql/regress/direct_patch/regress_direct_patch_differential.sql`,
 `test/sql/regress/direct_patch/regress_coalesce_not_a_copy.sql`,
 `test/sql/regress/direct_patch/regress_domain_copy.sql`,
+`test/sql/regress/direct_patch/regress_direct_patch_several_keys.sql`,
+`test/sql/regress/direct_patch/regress_cast_not_a_copy.sql`,
 `test/sql/regress/freshness/regress_direct_writes_to_tview.sql`.
 
 **T5. Fan-out patch.** For a parent column `c` copied exactly at path `p` into every child
