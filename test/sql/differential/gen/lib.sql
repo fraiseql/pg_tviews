@@ -206,7 +206,7 @@ SET TimeZone = 'UTC' SET DateStyle = 'ISO, YMD' SET extra_float_digits = '1'
 AS $$
 DECLARE image text;
 BEGIN
-    EXECUTE format('SELECT string_agg(r::text, E''\n'' ORDER BY r::text) FROM %s r', v) INTO image;
+    EXECUTE format('SELECT string_agg(r.*::text, E''\n'' ORDER BY r.*::text) FROM %s r', v) INTO image;
     RETURN image;
 END $$;
 ALTER FUNCTION gen_view_image(regclass) OWNER TO :"gen_owner";

@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key in a `LEFT JOIN`, a change of the joined row was written into documents that do
   not show it, or failed the write with `Cannot merge into non-object`.
 
+- **Columns named `n`, `o`, `t` or `v`.** An UPDATE of a joined table with a column `n`
+  or `o` could fail or miss a field, and `pg_tviews_verify` showed the value of a TVIEW
+  column named `t` or `v` in place of the row. No column name clashes with pg_tviews'
+  own SQL any more.
+
 ### Changed
 
 - **An aggregate TVIEW may be embedded without projecting its key.** The definition was

@@ -29,7 +29,9 @@ on PostgreSQL 18):
   (`to_regclass(text)`, `'s.t'::regclass`, a text parameter cast to `reg*`) outside
   the DDL, restore and install sites it lists. Such a lookup checks `USAGE` on the
   schema, and a write reads every TVIEW's catalog row: match by OID, or by name
-  through `pg_class`/`pg_namespace` (#251). The pre-commit hook runs it too.
+  through `pg_class`/`pg_namespace` (#251). The pre-commit hook runs it too, and
+  `scripts/check-whole-rows.sh`: SQL reads a whole row as `t.*`, never `t`, which is a
+  column first where a table has one of that name.
 
 ### `unsafe` code
 
