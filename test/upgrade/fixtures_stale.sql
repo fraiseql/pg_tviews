@@ -53,6 +53,21 @@ SELECT pg_tviews_create('tv_optional', $$
     SELECT p.pk_post AS pk_optional, p.id, a.pk_area AS ref, jsonb_build_object('user', u.data) AS data
       FROM tb_post p LEFT JOIN tb_area a ON a.pk_area = p.fk_area
       LEFT JOIN tv_user u ON u.pk_user = p.fk_area $$);
+-- One of a role that lost a privilege reads a TVIEW to rebuild: it is left to
+-- re-register, and holds back neither that TVIEW nor its other readers.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'upgrade_other_owner') THEN
+        CREATE ROLE upgrade_other_owner;
+    END IF;
+END $$;
+GRANT CREATE ON SCHEMA public TO upgrade_other_owner;
+GRANT USAGE ON SCHEMA tviews TO upgrade_other_owner;
+GRANT SELECT, TRIGGER ON tb_post, tv_twokeys TO upgrade_other_owner;
+SET ROLE upgrade_other_owner;
+SELECT pg_tviews_create('tv_other', $$
+    SELECT p.pk_post AS pk_other, p.id, p.fk_user, jsonb_build_object('title', p.title, 'user', u.data) AS data
+      FROM public.tb_post p JOIN public.tv_twokeys u ON u.pk_twokeys = p.fk_user $$);
+RESET ROLE;
 -- A TVIEW of the same database no defect touches: its rows are left alone.
 SELECT pg_tviews_create('tv_area', $$
     SELECT pk_area, id, jsonb_build_object('name', name) AS data FROM tb_area $$);
@@ -61,8 +76,11 @@ UPDATE tb_user SET status = 'banned' WHERE pk_user IN (1, 2);
 UPDATE tb_user SET status = 'active', name = name || '+', rank = rank + 10 WHERE pk_user IN (1, 2);
 UPDATE tb_user SET status = 'banned' WHERE pk_user = 4;
 
+REVOKE SELECT ON tb_post FROM upgrade_other_owner;
+
 \ir ../sql/lib/assert_fresh.sql
 CREATE TABLE stale_before AS
 SELECT c.relname, fresh_diff(c.oid::regclass, 'pk_' || m.entity) IS NOT NULL AS stale
-  FROM tviews.pg_tview_meta m JOIN pg_class c ON c.oid = m.table_oid::oid;
+  FROM tviews.pg_tview_meta m JOIN pg_class c ON c.oid = m.table_oid::oid
+ WHERE m.entity <> 'other';
 CREATE TABLE area_rows_before AS SELECT xmin::text AS version, * FROM tv_area;

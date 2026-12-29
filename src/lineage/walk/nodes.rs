@@ -236,6 +236,70 @@ pub(super) unsafe fn strip_casts(mut node: *mut pg_sys::Node) -> (*mut pg_sys::N
     (node, casts)
 }
 
+/// The subquery expressions a condition keeps rows by when true: itself, or under
+/// its `AND`s and `OR`s. For the others (under NOT, in a function, a `CASE`),
+/// NULL and false differ.
+///
+/// SAFETY: `node` is null or a valid expression.
+pub(super) unsafe fn positive_sublinks(
+    node: *mut pg_sys::Node,
+    out: &mut Vec<*mut pg_sys::SubLink>,
+) {
+    crate::utils::guard_depth();
+    // SAFETY: checked by tag before each cast.
+    unsafe {
+        match tag(node) {
+            Some(pg_sys::NodeTag::T_SubLink) => out.push(node.cast()),
+            Some(pg_sys::NodeTag::T_List) => {
+                for item in elements::<pg_sys::Node>(node.cast()) {
+                    positive_sublinks(item, out);
+                }
+            }
+            Some(pg_sys::NodeTag::T_BoolExpr)
+                if (*node.cast::<pg_sys::BoolExpr>()).boolop != pg_sys::BoolExprType::NOT_EXPR =>
+            {
+                for arg in elements::<pg_sys::Node>((*node.cast::<pg_sys::BoolExpr>()).args) {
+                    positive_sublinks(arg, out);
+                }
+            }
+            // walk: n/a(a subquery expression under anything else is read as a value)
+            _ => {}
+        }
+    }
+}
+
+/// Whether column `attnum` of `relid` is NOT NULL on every row: a constraint not
+/// validated says nothing of the rows before it.
+///
+/// SAFETY: catalog lookups by OID and attribute number.
+pub(super) unsafe fn never_null(relid: Oid, attnum: i16) -> bool {
+    // SAFETY: each tuple is null-checked, read, then released or freed.
+    unsafe {
+        let att = pg_sys::SearchSysCache2(
+            crate::pg_compat::syscache(pg_sys::SysCacheIdentifier::ATTNUM),
+            pg_sys::Datum::from(relid),
+            pg_sys::Datum::from(attnum),
+        );
+        if att.is_null() {
+            return false;
+        }
+        let not_null = (*pg_sys::GETSTRUCT(att).cast::<pg_sys::FormData_pg_attribute>()).attnotnull;
+        pg_sys::ReleaseSysCache(att);
+        if !not_null {
+            return false;
+        }
+        let constraint = pg_sys::findNotNullConstraintAttnum(relid, attnum);
+        // walk: n/a(a system catalog's NOT NULL has no constraint)
+        if constraint.is_null() {
+            return true;
+        }
+        let validated =
+            (*pg_sys::GETSTRUCT(constraint).cast::<pg_sys::FormData_pg_constraint>()).convalidated;
+        pg_sys::heap_freetuple(constraint);
+        validated
+    }
+}
+
 /// A positive `EXISTS (…)` or `x IN (…)`.
 ///
 /// SAFETY: `node` is a valid expression.

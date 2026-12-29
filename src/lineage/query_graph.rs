@@ -245,6 +245,9 @@ pub struct QueryGraph {
     /// Some read in a link position could not be followed to columns: every
     /// column is a link.
     pub links_unknown: bool,
+    /// The occurrences read by an `x IN (SELECT …)` whose NULLs would change the
+    /// result of rows no value links: the comparison maps nothing.
+    pub null_compared: std::collections::BTreeSet<usize>,
     /// Plain tables read with their inheritance children (no `ONLY`).
     pub inherited_reads: std::collections::BTreeSet<u32>,
     /// Per occurrence, conditions on its own columns against constants that its
@@ -331,6 +334,9 @@ pub struct OuterJoin {
     /// or one per branch of a UNION), and the column on the other side. A row
     /// matches then exactly when the other column holds a value found there.
     pub on: Option<(Vec<Column>, Column)>,
+    /// The TVIEW reads without which it finds nothing (`tview_reads`): those on its
+    /// nullable side, and those its condition compares a column with.
+    pub reads: std::collections::BTreeSet<usize>,
     /// The TVIEW read whose backing view it is in.
     pub within: Option<usize>,
 }

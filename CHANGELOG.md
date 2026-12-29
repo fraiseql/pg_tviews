@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Update from beta.45: some TVIEWs may hold rows with old values.** The first five fixes
+**Update from beta.45: some TVIEWs may hold rows with old values.** The first seven fixes
 below are of rows that stayed stale without an error. `ALTER EXTENSION pg_tviews UPDATE`
 rebuilds the TVIEWs concerned and names them; drop a cache of their documents. To look
 before updating, run `tviews.pg_tviews_verify(<tview>)`; `tviews.pg_tviews_refresh(<tview>)`
@@ -24,7 +24,7 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
   base type) are still patched.
 - **An embedded TVIEW that decides which rows there are.** With
   `JOIN tv_user u ON … WHERE u.data->>'active' = 'true'` (or a condition in an `ON`,
-  an `EXISTS`, a `DISTINCT ON`), a user becoming active again added no row, and the
+  an `EXISTS`, a `DISTINCT ON`, `IS NULL` above a sub-select that outer-joins it), a user becoming active again added no row, and the
   TVIEW stayed stale. Such a read is now mapped from the definition, like a base
   table's.
 - **A TVIEW embedded twice, or by a key its rows do not always hold.** A definition
@@ -34,9 +34,14 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
 - **A patch writes only the documents that show the row.** With a condition beside the
   key in a `LEFT JOIN`, a change of the joined row was written into documents that do
   not show it, or failed the write with `Cannot merge into non-object`.
-
+- **`x IN (SELECT y …)` shown as a value, or under `NOT`, where a side may be `NULL`.** A
+  `NULL` written to `y`, or a set emptied, changed rows that no write reached. Where both
+  sides are `NOT NULL` columns the TVIEW is maintained as before; otherwise the definition
+  is refused, or goes through the `uncascaded_policy` it declares. Write `EXISTS` instead.
+- **A condition inside a `LATERAL` that a `NULL` meets**, on a table outer-joined beside
+  it, missed the rows without a match: it no longer maps a write.
 - **Columns named `n`, `o`, `t` or `v`.** An UPDATE of a joined table with a column `n`
-  or `o` could fail or miss a field, and `pg_tviews_verify` showed the value of a TVIEW
+  or `o` failed (`column reference "n" is ambiguous`), and `pg_tviews_verify` showed the value of a TVIEW
   column named `t` or `v` in place of the row. No column name clashes with pg_tviews'
   own SQL any more.
 
@@ -48,7 +53,10 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
   `tviews.registry.cascade_kinds` shows them as `mapped`, and their writes need an index
   on the base table's reference column. A plain embed, by a projected key and under no
   other condition, is unchanged.
-
+- **`DROP NOT NULL` is followed** when a TVIEW's plan relies on the constraint: the TVIEW
+  is re-derived in the statement. A `NOT NULL … NOT VALID` proves nothing until validated.
+- **`pg_tviews_refresh` and `pg_tviews_reregister` skip the readers left to re-register**
+  instead of failing on them; each is rebuilt by its own re-registration.
 - **Catalog revision 17, plan version 4.** Writes to the TVIEWs' base tables are refused
   between installing the package and `ALTER EXTENSION pg_tviews UPDATE`.
 

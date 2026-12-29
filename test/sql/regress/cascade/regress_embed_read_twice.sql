@@ -90,7 +90,7 @@ SELECT pg_tviews_create('tv_by_view', $$
     LEFT JOIN tviews.public__tv_user e ON e.pk_user = p.fk_editor $$);
 SELECT pg_tviews_create('tv_member', $$
     SELECT p.pk_post AS pk_member, p.id, p.fk_user, p.fk_editor, jsonb_build_object('author', u.data,
-               'banned', p.fk_editor IN (SELECT e.pk_user FROM tv_user e WHERE e.data->>'status' = 'banned')) AS data
+               'banned', EXISTS (SELECT 1 FROM tv_user e WHERE e.pk_user = p.fk_editor AND e.data->>'status' = 'banned')) AS data
     FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user $$);
 -- Both reads have their column.
 SELECT pg_tviews_create('tv_both', $$
@@ -124,8 +124,8 @@ UPDATE tb_user SET name = name || '?';
 SELECT fresh('every user after the swap');
 
 SELECT expect_embed(tv, 'user', NULL)
-FROM unnest(ARRAY['tv_condition', 'tv_unprojected', 'tv_by_view', 'tv_member']) tv;
-SELECT expect_embed('tv_both', 'user', '["fk_user", "fk_editor"]');
+FROM unnest(ARRAY['tv_condition', 'tv_unprojected', 'tv_by_view']) tv;
+SELECT expect_embed(tv, 'user', '["fk_user", "fk_editor"]') FROM unnest(ARRAY['tv_both', 'tv_member']) tv;
 SELECT expect_embed('tv_through', 'user', '["fk_user"]');
 SELECT expect_embed('tv_through', 'squad', '["fk_editor"] ["squad"]');
 

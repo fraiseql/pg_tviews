@@ -277,8 +277,31 @@ struct Level {
     cte_parent: Option<usize>,
     /// Per range table entry, the TVIEW reads found under it.
     reads: Vec<std::ops::Range<usize>>,
-    /// Per outer join walked so far, the range table entries of its nullable side.
-    nullable: Vec<HashSet<usize>>,
+    /// The outer joins whose rows may be NULL-extended where the walk is: those
+    /// walked so far, or, while an entry of the range table is walked, those that
+    /// entry is outside of ([`Walker::enter_entry`]).
+    nullable: Vec<Side>,
+}
+
+/// The nullable side of an outer join.
+#[derive(Debug, Clone, Default)]
+struct Side {
+    /// Its range table entries.
+    entries: HashSet<usize>,
+    /// The entries its condition reads: without a row of one, the side has none.
+    condition: HashSet<usize>,
+}
+
+/// Where a subquery expression stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Its value is read: shown, negated, or an argument. False and NULL differ.
+    Value,
+    /// A condition that need not hold (`OR`, a join's `ON`), where false and NULL
+    /// keep the same rows.
+    Condition,
+    /// A condition that must hold.
+    Required,
 }
 
 /// Where a predicate comes from, which says in which directions it must hold.
@@ -448,8 +471,9 @@ use collect::{
 };
 use nodes::{
     Cast, WINDOW_REASON, equality, in_clause, is_equality, is_required_sublink, opaque_reason,
-    output_position, quote_literal, setop_leaves, strip_casts, strip_json_relabel, strip_relabel,
-    term_sql, top_opaque_reason, unnest_array, windows_partitioned,
+    output_position, positive_sublinks, quote_literal, setop_leaves, strip_casts,
+    strip_json_relabel, strip_relabel, term_sql, top_opaque_reason, unnest_array,
+    windows_partitioned,
 };
 pub use wholerow::{WholeRead, WholeReads, whole_reads};
 

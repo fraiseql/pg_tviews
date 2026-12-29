@@ -23,6 +23,11 @@ each kind tagged with the productions of docs/reference/dialect.toml it exercise
   decide    another TVIEW whose rows decide which rows exist or are chosen: a
             filter on its data (WHERE, ON), an anti-join, a DISTINCT ON ordered by
             its data, the lookup column read through an outer join
+  nested    another TVIEW behind an outer join whose absence is tested from another
+            query level: above a sub-select or a CTE, or in a LATERAL beside it; or
+            a table joined on its key, tested or shown
+  inset     x IN (SELECT y ...) over another table, shown, negated, or a condition
+            alone or under OR; x and y may be NULL or not
   twice     another TVIEW read twice: beside a condition on it, by its table and
             its backing view, or as two documents
   optional  a LEFT JOIN with a condition besides its key, on the root, the joined
@@ -174,6 +179,8 @@ KINDS = [
     "join",
     "embed",
     "decide",
+    "nested",
+    "inset",
     "twice",
     "optional",
     "subagg",
@@ -207,6 +214,8 @@ KIND_PRODUCTIONS = {
     "join": ["join", "copied-parent"],
     "embed": ["embedded-tview"],
     "decide": ["embedded-tview-decides"],
+    "nested": ["embedded-tview-decides"],
+    "inset": ["in-subquery"],
     "twice": ["embedded-tview-twice"],
     "optional": ["optional-join"],
     "subagg": ["correlated-subquery"],
@@ -852,6 +861,94 @@ class Case:
             )
             return Shape(tv, key, sql, {}, [s.tv], None, keys_only=s.keys_only)
         return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+
+    def shape_nested(self) -> Shape | None:
+        r = self.rng
+        # (table, its reference, the parent's own reference the TVIEW is joined by):
+        # the TVIEW's row goes and comes back without a write to the parent.
+        options = [
+            (t, fk, column, s)
+            for t in self.tables
+            for fk in t.fks
+            for p, column, s in self.embeddable()
+            if p is fk.parent and column != p.pk
+        ]
+        if not options:
+            return None
+        t, fk, column, s = r.choice(options)
+        p = fk.parent
+        tv = self.tv_name(f"{t.entity}_n")
+        key = "pk_" + tv[3:]
+        optional = f"({p.name} p JOIN {s.tv} v ON v.{s.key} = p.{column})"
+        on = f"p.{p.pk} = t.{fk.column}"
+        form = r.choice(["subselect", "cte", "lateral"] * 2 + ["beside", "shown"])
+        if form in ("subselect", "cte"):
+            inner = (
+                f"SELECT t.{t.pk}, t.id{self.tenant_col('t')}, p.{p.pk} AS inner_pk, "
+                f"p.{column} AS ref, v.data AS doc\n"
+                f"    FROM {t.name} t LEFT JOIN {optional} ON {on}"
+            )
+            head, source = "", f"(\n    {inner}) s"
+            if form == "cte":
+                head, source = f"WITH s AS (\n    {inner})\n  ", "s"
+            sql = (
+                f"{head}SELECT s.{t.pk} AS {key}, s.id{self.tenant_col('s')}, s.ref, "
+                f"jsonb_build_object('doc', s.doc) AS data\n  FROM {source}\n"
+                "  WHERE s.inner_pk IS NULL"
+            )
+            return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+        head = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
+            f"{'p.' + column if form == 'lateral' else 't.' + fk.column} AS ref, "
+            f"jsonb_build_object({self.obj('t', t)}, 'doc', v.data"
+        )
+        if form == "lateral":
+            sql = (
+                f"{head}) AS data\n  FROM {t.name} t LEFT JOIN {optional} ON {on}\n"
+                f"  CROSS JOIN LATERAL (SELECT 1 WHERE p.{p.pk} IS NULL) z"
+            )
+            return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+        # A TVIEW of the parent, and the parent joined on that TVIEW's key.
+        embedded = [e for e in self.shapes if e.keyed_by is p and e.expect is None]
+        if not embedded:
+            return None
+        e = r.choice(embedded)
+        shown = f", 'beside', p.{r.choice(p.cols)[0]}" if form == "shown" else ""
+        sql = (
+            f"{head}{shown}) AS data\n  FROM {t.name} t\n"
+            f"  LEFT JOIN {e.tv} v ON v.{e.key} = t.{fk.column}\n"
+            f"  LEFT JOIN {p.name} p ON p.{p.pk} = v.{e.key}"
+        )
+        if form == "beside":
+            sql += self.where([f"p.{r.choice(p.cols)[0]} IS NULL"])
+        return Shape(tv, key, sql, {}, [e.tv], t, keys_only=e.keys_only)
+
+    def shape_inset(self) -> Shape:
+        """Both sides an integer: a key (never NULL), a reference or a column. A set
+        another table's NULL or emptiness reaches goes through the policy."""
+        r = self.rng
+        t, o = r.choice(self.tables), r.choice(self.tables)
+        x = r.choice([t.pk, *(fk.column for fk in t.fks), *t.cols_of(("int",))])
+        links = [fk.column for fk in o.fks if fk.parent is t]
+        y = r.choice([o.pk, *(fk.column for fk in o.fks), *o.cols_of(("int",)), *links])
+        tv = self.tv_name(f"{t.entity}_i")
+        key = "pk_" + tv[3:]
+        conds = self.where([self.soft("o", o)]).strip()
+        test = f"t.{x} IN (SELECT o.{y} FROM {o.name} o {conds})"
+        doc, where = self.obj("t", t), None
+        # A condition keeps rows by a set of the row's own tenant only.
+        if x == t.pk and y in links and self.chance(0.5):
+            where = test if self.chance(0.5) else f"({test} OR t.{t.pk} % 3 = 0)"
+        else:
+            doc += f", 'in', {r.choice(['', 'NOT '])}{test}"
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
+            f"jsonb_build_object({doc}) AS data\n  FROM {t.name} t"
+            + self.where([where])
+        )
+        return Shape(
+            tv, key, sql, {"uncascaded_policy": "full_refresh"}, [], t, keys_only=True
+        )
 
     def shape_twice(self) -> Shape | None:
         r = self.rng

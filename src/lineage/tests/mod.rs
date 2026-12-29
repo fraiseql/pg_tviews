@@ -62,6 +62,7 @@ fn graph(occurrences: Vec<Occurrence>, conjuncts: Vec<Conjunct>, key: Column) ->
         links: std::collections::BTreeSet::new(),
         guards: std::collections::BTreeMap::new(),
         links_unknown: false,
+        null_compared: std::collections::BTreeSet::new(),
         inherited_reads: std::collections::BTreeSet::new(),
     }
 }
@@ -198,6 +199,7 @@ fn an_opaque_top_level_without_a_root_is_all_keys_with_the_reason() {
         links: std::collections::BTreeSet::new(),
         guards: std::collections::BTreeMap::new(),
         links_unknown: false,
+        null_compared: std::collections::BTreeSet::new(),
         inherited_reads: std::collections::BTreeSet::new(),
     };
     assert_eq!(
@@ -392,6 +394,7 @@ fn doc_graph() -> QueryGraph {
     ];
     g.outer_joins = [(1, "fk_author"), (2, "fk_editor")]
         .map(|(o, fk)| OuterJoin {
+            reads: BTreeSet::new(),
             nullable: BTreeSet::from([o]),
             on: Some((vec![col(o, "pk_user")], col(0, fk))),
             within: None,

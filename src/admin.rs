@@ -93,6 +93,10 @@ pub(crate) fn refresh_time_dependent(
 /// pruned one flush-time propagation follows), dependencies first, each as its
 /// owner. Returns the rebuilt entities in order.
 ///
+/// A reader left to re-register, and what reads it, is skipped: it refuses its
+/// reads until `pg_tviews_reregister` rebuilds it with its own readers, and does
+/// not hold back the repair of what it reads.
+///
 /// A TVIEW is rebuilt whole (`TRUNCATE`, which its readers wait for) only when
 /// the caller has its owner's privileges; for any other caller its rows are
 /// brought to its view's one by one, as a write's full refresh does.
@@ -109,6 +113,18 @@ pub fn rebuild_with_dependents(entities: &[String]) -> TViewResult<Vec<String>> 
             readers.entry(entity).or_default().push(reader);
         }
     }
+    let mut skipped: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let left = crate::catalog::row::left_to_reregister()?;
+    let mut behind: Vec<&str> = left
+        .iter()
+        .filter(|entity| !entities.contains(entity))
+        .map(String::as_str)
+        .collect();
+    while let Some(entity) = behind.pop() {
+        if !entities.iter().any(|e| e == entity) && skipped.insert(entity) {
+            behind.extend(readers.get(entity).into_iter().flatten());
+        }
+    }
     let mut order: Vec<String> = Vec::new();
     let mut pending: std::collections::VecDeque<&str> =
         entities.iter().map(String::as_str).collect();
@@ -116,7 +132,13 @@ pub fn rebuild_with_dependents(entities: &[String]) -> TViewResult<Vec<String>> 
         if order.iter().any(|e| e == entity) {
             continue;
         }
-        pending.extend(readers.get(entity).into_iter().flatten());
+        pending.extend(
+            readers
+                .get(entity)
+                .into_iter()
+                .flatten()
+                .filter(|reader| !skipped.contains(**reader)),
+        );
         order.push(entity.to_string());
     }
     order.sort_by_key(|e| {

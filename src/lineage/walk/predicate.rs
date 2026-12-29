@@ -1,8 +1,9 @@
 //! Join and filter conditions: what they equate, and where they apply.
 
 use super::{
-    Conjunct, Flags, Link, Maps, Origin, Resolved, Role, Site, TViewResult, Walker, collect_params,
-    collect_sublinks, collect_vars, conjuncts, equality, has_sublink, pg_sys, tag,
+    Conjunct, Flags, Link, Maps, Oid, Origin, Place, Resolved, Role, Site, TViewResult, Walker,
+    collect_params, collect_sublinks, collect_vars, conjuncts, elements, equality, has_sublink,
+    pg_sys, positive_sublinks, strip_relabel, tag,
 };
 
 impl Walker<'_> {
@@ -14,14 +15,23 @@ impl Walker<'_> {
         &mut self,
         node: *mut pg_sys::Node,
         flags: &Flags,
-        required: bool,
+        place: Place,
     ) -> TViewResult<()> {
         let mut found: Vec<*mut pg_sys::SubLink> = Vec::new();
+        let mut conditions = Vec::new();
         // SAFETY: a read-only walk of a valid expression.
         unsafe {
             collect_sublinks(node, &mut found);
+            if place != Place::Value {
+                positive_sublinks(node, &mut conditions);
+            }
             for sublink in found {
-                self.sublink(sublink, flags, required)?;
+                let place = if conditions.contains(&sublink) {
+                    place
+                } else {
+                    Place::Value
+                };
+                self.sublink(sublink, flags, place)?;
             }
         }
         Ok(())
@@ -32,7 +42,7 @@ impl Walker<'_> {
         &mut self,
         sublink: *mut pg_sys::SubLink,
         flags: &Flags,
-        required: bool,
+        place: Place,
     ) -> TViewResult<()> {
         // SAFETY: fields of a valid SubLink.
         unsafe {
@@ -40,7 +50,7 @@ impl Walker<'_> {
             if subselect.is_null() {
                 return Ok(());
             }
-            let required = required
+            let required = place == Place::Required
                 && matches!(
                     (*sublink).subLinkType,
                     pg_sys::SubLinkType::EXISTS_SUBLINK | pg_sys::SubLinkType::ANY_SUBLINK
@@ -52,6 +62,7 @@ impl Walker<'_> {
                 ..flags.clone()
             };
             let first_read = self.graph.tview_reads.len();
+            let first_occ = self.graph.occurrences.len();
             let outputs = self.level(subselect, &inner, Link::Sublink { required })?;
             self.sublink_links(sublink, &outputs);
             if link
@@ -61,13 +72,92 @@ impl Walker<'_> {
                 let reads = first_read..self.graph.tview_reads.len();
                 self.decided_by_outputs(&outputs, reads, required);
             }
-            // `x IN (SELECT y …)`: x = y holds for the matching row.
+            // `x IN (SELECT y …)`: x = y holds for the matching row. A row that
+            // matches none is false, or NULL when x is or a y is: a y written then
+            // changes it too, unless neither can be or it makes no difference.
             if (*sublink).subLinkType == pg_sys::SubLinkType::ANY_SUBLINK {
-                for test in conjuncts((*sublink).testexpr) {
-                    self.test_predicate(test, &outputs, required);
+                let test = (*sublink).testexpr;
+                // Mutant S47: the NULLs go unseen.
+                if place != Place::Value
+                    || self.never_null_test(test, &outputs)
+                    || crate::mutant::on("S47")
+                {
+                    for test in conjuncts(test) {
+                        self.test_predicate(test, &outputs, required);
+                    }
+                } else {
+                    let read = first_occ..self.graph.occurrences.len();
+                    self.graph.null_compared.extend(read);
                 }
             }
             Ok(())
+        }
+    }
+
+    /// Whether `test`, the comparison of an `IN (SELECT …)` returning `outputs`, is
+    /// never NULL: it compares columns that are not.
+    ///
+    /// SAFETY: `test` is null or a valid expression of the innermost level.
+    unsafe fn never_null_test(&self, test: *mut pg_sys::Node, outputs: &[Resolved]) -> bool {
+        // SAFETY: checked by tag before each cast.
+        unsafe {
+            conjuncts(test).into_iter().all(|test| {
+                tag(test) == Some(pg_sys::NodeTag::T_OpExpr)
+                    && elements::<pg_sys::Node>((*test.cast::<pg_sys::OpExpr>()).args)
+                        .into_iter()
+                        .all(|arg| {
+                            let arg = strip_relabel(arg);
+                            match tag(arg) {
+                                Some(pg_sys::NodeTag::T_Var) => {
+                                    let var = arg.cast::<pg_sys::Var>();
+                                    let levelsup = (*var).varlevelsup as usize;
+                                    !self.grouping_sets(levelsup)
+                                        && self.never_null(&self.resolve_var(var, levelsup))
+                                }
+                                Some(pg_sys::NodeTag::T_Param) => {
+                                    usize::try_from((*arg.cast::<pg_sys::Param>()).paramid)
+                                        .ok()
+                                        .and_then(|id| outputs.get(id.checked_sub(1)?))
+                                        .is_some_and(|output| self.never_null(output))
+                                }
+                                Some(pg_sys::NodeTag::T_Const) => {
+                                    !(*arg.cast::<pg_sys::Const>()).constisnull
+                                }
+                                // walk: U an expression that may be NULL: the test maps nothing
+                                _ => false,
+                            }
+                        })
+            })
+        }
+    }
+
+    /// Whether the level `levelsup` above has grouping sets, which leave the
+    /// columns they don't group by NULL.
+    fn grouping_sets(&self, levelsup: usize) -> bool {
+        let Some(at) = self.level_of(levelsup) else {
+            // walk: n/a(a Var past the outermost level: never built)
+            return true;
+        };
+        let query = self.levels[at].query;
+        // SAFETY: a field of a level's valid Query.
+        unsafe { !(*query).groupingSets.is_null() }
+    }
+
+    /// Whether `resolved` is a NOT NULL column that no outer join walked so far
+    /// NULL-extends, in every branch of a UNION.
+    fn never_null(&self, resolved: &Resolved) -> bool {
+        match resolved {
+            Resolved::Col(c) => {
+                let relid = Oid::from(self.graph.occurrences[c.occ].relid);
+                !self.null_extended(c.occ)
+                    // SAFETY: a catalog lookup by OID and attribute number.
+                    && unsafe { super::nodes::never_null(relid, c.attnum) }
+            }
+            Resolved::Alt(terms, holes) => {
+                holes.is_empty() && terms.iter().all(|term| self.never_null(term))
+            }
+            // walk: U a value that may be NULL
+            Resolved::Expr(_) | Resolved::Inbound(_) | Resolved::Opaque => false,
         }
     }
 

@@ -151,6 +151,16 @@ walker = ["src/lineage/walk/level.rs"]
 gen = ["lookup"]
 
 [[production]]
+id = "in-subquery"
+axis = "A"
+shape = "`IN (SELECT …)`"
+example = "`WHERE p.fk_user IN (SELECT …)`; `p.pk_post IN (SELECT f.fk_post FROM tb_flag f)` shown, or under `NOT`"
+maintained = "row by row as a condition that keeps rows when true; shown as a value or under `NOT`, when both sides are `NOT NULL` columns, through the policy otherwise: a `NULL` in the set changes every row (`EXISTS` has no such case)"
+tests = ["cascade/regress_in_null.sql"]
+walker = ["src/lineage/walk/predicate.rs"]
+gen = ["inset"]
+
+[[production]]
 id = "key-arrays"
 axis = "A"
 shape = "Arrays of keys"
@@ -287,10 +297,10 @@ axis = "B"
 shape = "Embedded TVIEW that decides which rows exist"
 example = "`JOIN tv_user u ON u.pk_user = p.fk_user WHERE u.data->>'status' = 'active'`, `NOT EXISTS (SELECT 1 FROM tv_user u …)`, `LEFT JOIN tv_user u … WHERE u.pk_user IS NULL`"
 maintained = "row by row (`mapped`): the posts of a refreshed user are found through `tb_post`, not through their stored rows, and recomputed; index `tb_post (fk_user)`"
-tests = ["cascade/regress_embed_decides_rows.sql"]
+tests = ["cascade/regress_embed_decides_rows.sql", "cascade/regress_nested_conditions.sql"]
 differential = []
 walker = ["src/lineage/walk/decides.rs", "src/lineage/classify.rs"]
-gen = ["decide"]
+gen = ["decide", "nested"]
 
 [[production]]
 id = "embedded-tview-twice"

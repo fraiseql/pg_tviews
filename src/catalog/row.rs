@@ -232,6 +232,20 @@ pub fn clear_needs_reregister(entity: &str) -> TViewResult<()> {
     })
 }
 
+/// The entities an update left to re-register.
+///
+/// # Errors
+/// Returns an error if the catalog cannot be read.
+pub fn left_to_reregister() -> TViewResult<Vec<String>> {
+    crate::utils::spi::strings(
+        &format!(
+            "SELECT entity FROM {} WHERE needs_reregister",
+            super::meta_table()
+        ),
+        &[],
+    )
+}
+
 /// The tables of every TVIEW.
 ///
 /// # Errors

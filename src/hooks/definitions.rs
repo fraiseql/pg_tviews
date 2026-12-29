@@ -31,8 +31,8 @@ enum Target {
     /// Functions replaced or altered, by name: every overload a TVIEW
     /// reaches is fingerprinted, the one changed is found by its fingerprint.
     Function(String),
-    /// Tables whose unique keys a statement may drop or make deferrable: a
-    /// TVIEW whose plan says its key names one row may have relied on them.
+    /// Tables whose unique keys a statement may drop or make deferrable, or whose
+    /// columns may lose their NOT NULL: a TVIEW's plan may rely on either.
     Tables(Vec<Oid>),
 }
 
@@ -122,6 +122,7 @@ pub(super) unsafe fn definition_change_of(
                             (*cmd).subtype,
                             pg_sys::AlterTableType::AT_DropConstraint
                                 | pg_sys::AlterTableType::AT_AlterConstraint
+                                | pg_sys::AlterTableType::AT_DropNotNull
                         )
                 });
                 if !keyed || stmt.relation.is_null() {
@@ -297,15 +298,16 @@ impl DefinitionChange {
         for (entity, object) in entities {
             let owner = crate::owner::Owner::of_entity(entity)?;
             if strict_scope && caller.has_privileges_of(owner) {
-                follow_one(entity).map_err(|e| crate::TViewError::DefinitionRefused {
-                    reason: format!(
-                        "{statement} of {object} would leave tv_{entity} unmaintained: {e}",
-                        statement = self.statement,
-                    ),
-                })?;
+                self.follow_one(entity)
+                    .map_err(|e| crate::TViewError::DefinitionRefused {
+                        reason: format!(
+                            "{statement} of {object} would leave tv_{entity} unmaintained: {e}",
+                            statement = self.statement,
+                        ),
+                    })?;
                 continue;
             }
-            if let Err((sqlstate, message)) = attempt(|| follow_one(entity)) {
+            if let Err((sqlstate, message)) = attempt(|| self.follow_one(entity)) {
                 pgrx::warning!(
                     "pg_tviews: tv_{entity} is marked invalid: {} of {object}: {message}",
                     self.statement
@@ -322,21 +324,31 @@ impl DefinitionChange {
         }
         crate::flush::flush_refresh_queue()
     }
-}
 
-/// Re-derive `entity`'s TVIEW and recompute its rows, as its owner.
-fn follow_one(entity: &str) -> TViewResult<()> {
-    let owner = crate::owner::Owner::of_entity(entity)?;
-    crate::owner::AsOwner::run(owner, |frame| {
-        crate::ddl::create::rederive(entity)?;
-        let meta = crate::catalog::TviewMeta::load_by_entity(entity)?.ok_or_else(|| {
-            crate::TViewError::TviewNotFound {
-                name: entity.to_string(),
+    /// Re-derive `entity`'s TVIEW and recompute its rows, as its owner. A table
+    /// losing a constraint changes no row: only a plan that relied on it.
+    fn follow_one(&self, entity: &str) -> TViewResult<()> {
+        let owner = crate::owner::Owner::of_entity(entity)?;
+        let load = || {
+            crate::catalog::TviewMeta::load_by_entity(entity)?.ok_or_else(|| {
+                crate::TViewError::TviewNotFound {
+                    name: entity.to_string(),
+                }
+            })
+        };
+        let plan_before = match self.target {
+            Target::Tables(_) => Some(load()?.plan.clone()),
+            Target::View(_) | Target::Function(_) => None,
+        };
+        crate::owner::AsOwner::run(owner, |frame| {
+            crate::ddl::create::rederive(entity)?;
+            let meta = load()?;
+            if plan_before.is_some_and(|before| before == meta.plan) {
+                return Ok(());
             }
-        })?;
-        crate::refresh::full::reconcile(frame, entity, &meta)
-    })
-    .map(|_| ())
+            crate::refresh::full::reconcile(frame, entity, &meta).map(|_| ())
+        })
+    }
 }
 
 /// Whether the statement runs inside a `CREATE EXTENSION` or `ALTER EXTENSION

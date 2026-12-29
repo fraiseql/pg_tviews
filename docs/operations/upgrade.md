@@ -109,14 +109,23 @@ Do it in each database that has the extension.
 - one column under two keys of `data` (`'name', name, 'label', name`);
 - a column through a cast that changes its JSON (`rank::oid`, `kind::regclass`);
 - an embedded TVIEW that decides which rows there are (`WHERE u.data->>'status' =
-  'active'`, the same in an `ON` or an `EXISTS`, a `DISTINCT ON` ordered by it), or read
-  twice;
+  'active'`, the same in an `ON` or an `EXISTS`, a `DISTINCT ON` ordered by it, `IS NULL`
+  above a sub-select that outer-joins it), or read twice;
+- `x IN (SELECT y …)` shown as a value or under `NOT`, where `x` or `y` may be `NULL`;
+- a condition inside a `LATERAL` that a `NULL` meets, on a table outer-joined beside it;
 - an embed whose key column is `NULL` where another outer-joined table has no row.
 
-The update rebuilds every TVIEW whose plan changes for one of these reasons, and those
-that read it, and names them in a WARNING. A cache of their documents outside the
-database is to be dropped. A rebuilt TVIEW is locked against readers until the update
-commits; one a reader holds past `lock_timeout` is left to re-register, which rebuilds it.
+The update rebuilds every TVIEW whose plan changes, for one of these reasons or another,
+and those that read it, one by one, and names them in a WARNING. A cache of their
+documents outside the database is to be dropped. A rebuilt TVIEW is locked against readers
+until the update commits. One that cannot be rebuilt (a reader holds it past
+`lock_timeout`, its owner lost a privilege) is left to re-register, with those that read
+it; re-registering each rebuilds it.
+
+The `IN` and `LATERAL` shapes have no row-by-row maintenance: under the default
+`uncascaded_policy` the TVIEW is refused, so the update leaves it to re-register. Before
+the update, make both sides of the `IN` `NOT NULL` columns, or write it as `EXISTS` with
+`pg_tviews_create_or_replace`.
 
 To know before the update which rows are wrong, compare each TVIEW with its definition,
 at about the cost of a full refresh's read; `pg_tviews_refresh` repairs it until the next

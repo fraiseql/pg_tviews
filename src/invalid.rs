@@ -82,8 +82,8 @@ impl Cause {
     pub const fn repair(self) -> &'static str {
         match self {
             Self::Refused => {
-                "change the definition (pg_tviews_create_or_replace) or what it reads so that \
-                 it passes, then run pg_tviews_reregister"
+                "run pg_tviews_reregister; when it is refused, first change the definition \
+                 (pg_tviews_create_or_replace) or what it reads so that it passes"
             }
             Self::Unbound => "run pg_tviews_reregister",
             Self::TriggersDisabled => {

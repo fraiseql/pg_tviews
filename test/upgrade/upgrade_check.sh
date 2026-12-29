@@ -292,33 +292,40 @@ SQL
             psql -X -d postgres -qc "DROP DATABASE $left_db" >/dev/null
             echo "the update completed, left ${left_behind[*]} to re-register, named them; health names them"
 
-            # A reader holding a TVIEW the update must rebuild: it is left to re-register
-            # and named, the others are rebuilt. Rehearsed in a transaction rolled back.
+            # A reader holding two TVIEWs the update must rebuild: they are left to
+            # re-register and named, with what reads them (tv_embeds_twokeys, stale by the
+            # documents it embeds), and the others are rebuilt. Rehearsed in a transaction
+            # rolled back.
             psql -X -d "$stale_db" -q -c "SET application_name = 'upgrade_check_holder'" \
-                -c "BEGIN" -c "LOCK TABLE tv_decided IN ACCESS SHARE MODE" \
+                -c "BEGIN" -c "LOCK TABLE tv_decided, tv_twokeys IN ACCESS SHARE MODE" \
                 -c "SELECT pg_sleep(60)" -c "ROLLBACK" >/dev/null 2>&1 &
             holder=$!
             for _ in $(seq 100); do
                 [[ -n "$(psql -X -At -d "$stale_db" -c \
                     "SELECT 1 FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a USING (pid)
                       WHERE a.application_name = 'upgrade_check_holder' AND l.granted
-                        AND l.relation = 'tv_decided'::pg_catalog.regclass")" ]] && break
+                        AND l.relation = 'tv_twokeys'::pg_catalog.regclass")" ]] && break
                 sleep 0.1
             done
             out="$(timeout 40 psql -X -At -d "$stale_db" -v ON_ERROR_STOP=1 -c "SET lock_timeout = '1s'" \
                     -c "BEGIN" -c "ALTER EXTENSION pg_tviews UPDATE" \
-                    -c "SELECT 'left: ' || string_agg(entity, ' ') FROM tviews.registry WHERE needs_reregister" \
-                    -c "ROLLBACK" 2>&1)" || fail "the update with a reader on tv_decided: $out"
+                    -c "SELECT 'left: ' || string_agg(entity, ' ' ORDER BY entity) FROM tviews.registry WHERE needs_reregister" \
+                    -c "DO \$\$ BEGIN PERFORM FROM tv_embeds_twokeys; RAISE NOTICE 'embedding: read';
+                        EXCEPTION WHEN SQLSTATE '55000' THEN RAISE NOTICE 'embedding: refused'; END \$\$" \
+                    -c "ROLLBACK" 2>&1)" || fail "the update with a reader on two TVIEWs: $out"
             grep -q "tv_decided: .*lock timeout" <<<"$out" || fail "the update did not name tv_decided: $out"
-            grep -qx "left: decided" <<<"$out" || fail "the update left others than tv_decided: $out"
+            grep -qx "left: decided embeds_twokeys other twokeys" <<<"$out" || fail "the update left others than those held and their readers: $out"
+            grep -q "embedding: refused" <<<"$out" || fail "a TVIEW embedding stale documents is read: $out"
             psql -X -At -d "$stale_db" -c "SELECT pg_catalog.pg_terminate_backend(pid)
                 FROM pg_catalog.pg_stat_activity WHERE application_name = 'upgrade_check_holder'" >/dev/null
             wait "$holder" || true
-            echo "a reader holding a TVIEW to rebuild leaves it to re-register, named; the update completes"
+            echo "a reader holding a TVIEW to rebuild leaves it to re-register, named, and what embeds it unread; the update completes"
             out="$(psql -X -d "$stale_db" -v ON_ERROR_STOP=1 -c "ALTER EXTENSION pg_tviews UPDATE" 2>&1)" \
                 || fail "the update of a catalog with stale rows: $out"
-            grep -q "WARNING:  pg_tviews: 5 TVIEW(s) rebuilt" <<<"$out" \
+            grep -q "WARNING:  pg_tviews: 6 TVIEW(s) rebuilt" <<<"$out" \
                 || fail "the update did not name what it rebuilt: $out"
+            grep -q "WARNING:  pg_tviews: 1 TVIEW(s) could not be .*: tv_other: " <<<"$out" \
+                || fail "the update did not leave tv_other, or another with it: $out"
             ! grep -q "tv_area" <<<"$out" || fail "the update rebuilt tv_area: $out"
             psql -X -d "$stale_db" -q -f "$here/verify_stale.sql" || fail "stale rows survived the update"
             psql -X -d postgres -qc "DROP DATABASE $stale_db" >/dev/null
@@ -379,7 +386,7 @@ SQL
     for db in "$upgraded" "$fresh"; do
         psql -X -d postgres -qc "DROP DATABASE IF EXISTS $db" >/dev/null
     done
-    for role in upgrade_column_reader upgrade_lost_owner upgrade_owner upgrade_rls_owner \
+    for role in upgrade_column_reader upgrade_other_owner upgrade_lost_owner upgrade_owner upgrade_rls_owner \
                 upgrade_schema_reader upgrade_table_reader; do
         psql -X -d postgres -qc "DROP ROLE IF EXISTS $role" >/dev/null
     done

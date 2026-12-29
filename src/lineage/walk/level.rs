@@ -1,11 +1,12 @@
 //! The levels of the walk: a query's range table, joins, CTEs and the roots its key comes from.
 
+use super::decides::nullable_sides;
 use super::{
     Column, Flags, HashSet, IdentityKind, Level, Link, MAX_DEPTH, Occurrence, Oid, Origin, Piece,
-    Resolved, Role, Root, RteInfo, Scope, TViewError, TViewResult, WINDOW_REASON, WalkedIdentity,
-    Walker, conjuncts, cstr, elements, in_clause, is_required_sublink, list_len, opaque_reason,
-    output_position, pg_sys, quote_if_needed, referenced_columns, setop_leaves, sql_occs, tag,
-    top_opaque_reason, unnest_array, view_query, windows_partitioned,
+    Place, Resolved, Role, Root, RteInfo, Scope, TViewError, TViewResult, WINDOW_REASON,
+    WalkedIdentity, Walker, conjuncts, cstr, elements, in_clause, is_required_sublink, list_len,
+    opaque_reason, output_position, pg_sys, quote_if_needed, referenced_columns, setop_leaves,
+    sql_occs, tag, top_opaque_reason, unnest_array, view_query, windows_partitioned,
 };
 
 impl Walker<'_> {
@@ -218,6 +219,8 @@ impl Walker<'_> {
             // A view, subquery or CTE in FROM is walked only for the columns this
             // level reads of it.
             let read = referenced_columns(query);
+            let mut sides = Vec::new();
+            nullable_sides(query, (*query).jointree.cast(), &mut sides);
             for (i, rte) in elements::<pg_sys::RangeTblEntry>((*query).rtable)
                 .into_iter()
                 .enumerate()
@@ -229,7 +232,9 @@ impl Walker<'_> {
                     None => Some(HashSet::new()),
                 };
                 let first_read = self.graph.tview_reads.len();
+                let extended = self.enter_entry(i + 1, &sides);
                 let info = self.rte(rte, flags);
+                self.leave_entry(extended);
                 self.wanted = None;
                 let reads = first_read..self.graph.tview_reads.len();
                 self.current().rtes.push(info?);
@@ -266,26 +271,26 @@ impl Walker<'_> {
                 .zip(&skipped)
             {
                 let tle_flags = if *skip { &unread } else { &output };
-                self.sublinks((*tle).expr.cast(), tle_flags, false)?;
+                self.sublinks((*tle).expr.cast(), tle_flags, Place::Value)?;
             }
-            self.sublinks((*query).havingQual, flags, false)?;
+            self.sublinks((*query).havingQual, flags, Place::Condition)?;
             // And in LIMIT and OFFSET, and in the expressions of entries of the
             // range table: VALUES lists, the arguments of functions in FROM,
             // table functions. Their rows feed this level's.
-            self.sublinks((*query).limitCount, flags, false)?;
-            self.sublinks((*query).limitOffset, flags, false)?;
+            self.sublinks((*query).limitCount, flags, Place::Value)?;
+            self.sublinks((*query).limitOffset, flags, Place::Value)?;
             for rte in elements::<pg_sys::RangeTblEntry>((*query).rtable) {
                 match (*rte).rtekind {
                     pg_sys::RTEKind::RTE_VALUES => {
-                        self.sublinks((*rte).values_lists.cast(), flags, false)?;
+                        self.sublinks((*rte).values_lists.cast(), flags, Place::Value)?;
                     }
                     pg_sys::RTEKind::RTE_FUNCTION => {
                         for function in elements::<pg_sys::RangeTblFunction>((*rte).functions) {
-                            self.sublinks((*function).funcexpr, flags, false)?;
+                            self.sublinks((*function).funcexpr, flags, Place::Value)?;
                         }
                     }
                     pg_sys::RTEKind::RTE_TABLEFUNC => {
-                        self.sublinks((*rte).tablefunc.cast(), flags, false)?;
+                        self.sublinks((*rte).tablefunc.cast(), flags, Place::Value)?;
                     }
                     // walk: n/a(no expression of this level: relations, joins,
                     // subqueries and CTEs are walked as levels or resolved)
@@ -323,6 +328,13 @@ impl Walker<'_> {
         unsafe {
             let grouped = (*query).hasAggs || !(*query).groupClause.is_null();
             let tles = elements::<pg_sys::TargetEntry>((*query).targetList);
+            // A grouping set leaves the columns it doesn't group by NULL.
+            if !(*query).groupingSets.is_null() {
+                for tle in &tles {
+                    let occs = self.resolve_expr((**tle).expr.cast()).occs();
+                    self.nullable.extend(occs);
+                }
+            }
             // The columns of a GROUP BY or DISTINCT ON key, and whether an output
             // column is one of them or equal to one on every row it can match:
             // `DISTINCT ON (l.fk_order) o.pk_order` with
@@ -786,8 +798,12 @@ impl Walker<'_> {
                     }
                     // A positive EXISTS / IN conjunct of WHERE must hold for every row.
                     for qual in conjuncts((*from).quals) {
-                        let required = is_required_sublink(qual);
-                        self.sublinks(qual, flags, required)?;
+                        let place = if is_required_sublink(qual) {
+                            Place::Required
+                        } else {
+                            Place::Condition
+                        };
+                        self.sublinks(qual, flags, place)?;
                     }
                     Ok(under)
                 }
@@ -814,7 +830,7 @@ impl Walker<'_> {
                             _ => {}
                         }
                     }
-                    self.sublinks((*join).quals, flags, false)?;
+                    self.sublinks((*join).quals, flags, Place::Condition)?;
                     self.note_outer_join(join, &left, &right);
                     // Above this join, its nullable side may be NULL-extended.
                     match (*join).jointype {

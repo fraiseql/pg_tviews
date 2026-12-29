@@ -9,7 +9,7 @@
 //! (`NOT EXISTS`, `LEFT JOIN … IS NULL`).
 
 use super::{
-    Column, Flags, HashSet, Oid, Origin, Resolved, Role, RteInfo, Walker, base_reads,
+    Column, Flags, HashSet, Level, Oid, Origin, Resolved, Role, RteInfo, Side, Walker, base_reads,
     collect_sublinks, collect_vars, conjuncts, cstr, elements, is_equality, pg_sys, strip_relabel,
     tag,
 };
@@ -81,8 +81,10 @@ impl Walker<'_> {
     }
 
     /// A condition of the innermost level's join tree. The equality with a
-    /// TVIEW's key is the one thing it may read of it, where it holds for the
-    /// TVIEW's row (`WHERE`, an inner join, an outer join it is optional in).
+    /// TVIEW's key is the one thing it may read of it: where it holds for the
+    /// TVIEW's row (`WHERE`, an inner join, an outer join it is optional in), or to
+    /// find the optional side of an outer join beside it, which is then absent with
+    /// the TVIEW's row ([`Side::condition`]).
     ///
     /// SAFETY: `qual` is a valid conjunct of the innermost level.
     pub(super) unsafe fn decided_by_condition(
@@ -98,9 +100,8 @@ impl Walker<'_> {
             collect_vars(qual, &mut vars);
             for var in vars {
                 let levelsup = (*var).varlevelsup as usize;
-                if equality
-                    && let Some(read) = self.key_read(var)
-                    && match origin {
+                if equality && let Some(read) = self.key_read(var) {
+                    let joins = match origin {
                         Origin::Required => {
                             i64::try_from(levelsup).is_ok_and(|outer| self.levels_required(outer))
                         }
@@ -111,10 +112,11 @@ impl Walker<'_> {
                                     .any(|o| self.graph.tview_reads[read].occs.contains(o))
                         }
                         Origin::None => false,
+                    };
+                    self.graph.tview_reads[read].joined |= joins;
+                    if joins || (levelsup == 0 && matches!(origin, Origin::Outer { .. })) {
+                        continue;
                     }
-                {
-                    self.graph.tview_reads[read].joined = true;
-                    continue;
                 }
                 self.decided_by_var(var, flags);
             }
@@ -218,18 +220,60 @@ impl Walker<'_> {
             let level = self.levels[at].clone();
             let entries = base_reads(level.query, super::index((*var).varno), (*var).varattno);
             for (entry, _) in entries {
-                let under = |entry: usize| level.reads.get(entry.wrapping_sub(1)).cloned();
-                if let Some(reads) = under(entry) {
-                    self.decided_by(&resolved, reads);
+                if let Some(reads) = level.reads.get(entry.wrapping_sub(1)) {
+                    self.decided_by(&resolved, reads.clone());
                 }
-                for side in level.nullable.iter().filter(|side| side.contains(&entry)) {
-                    // walk: n/a(an entry that reads no TVIEW)
-                    for reads in side.iter().filter_map(|&e| under(e)) {
-                        self.decided_by_all(reads, flags);
-                    }
-                }
+                self.decide(absent_with(&level, entry));
             }
+            // An outer join of a level below, seen through its outputs.
+            let occs = resolved.occs();
+            let absent: Vec<usize> = self
+                .graph
+                .outer_joins
+                .iter()
+                .filter(|j| occs.iter().any(|o| j.nullable.contains(o)))
+                // Mutant S46: the joins of the levels below go unseen.
+                .filter(|_| !crate::mutant::on("S46"))
+                .flat_map(|j| j.reads.iter().copied())
+                .collect();
+            self.decide(absent);
         }
+    }
+
+    fn decide(&mut self, reads: impl IntoIterator<Item = usize>) {
+        for read in reads {
+            self.graph.tview_reads[read].decides = true;
+        }
+    }
+
+    /// Before entry `rtindex` of the innermost level is walked: what `LATERAL` reads
+    /// in it of the level's other entries is NULL where one of the outer joins
+    /// `sides` that it is outside of finds nothing. Returns the occurrences
+    /// [`Walker::leave_entry`] makes plain again.
+    pub(super) fn enter_entry(&mut self, rtindex: usize, sides: &[Side]) -> Vec<usize> {
+        let around: Vec<Side> = sides
+            .iter()
+            .filter(|side| !side.entries.contains(&rtindex))
+            .cloned()
+            .collect();
+        let extended: HashSet<usize> = around
+            .iter()
+            .flat_map(|side| &side.entries)
+            .flat_map(|&entry| self.occurrences_of(entry))
+            .collect();
+        self.current().nullable = around;
+        extended
+            .into_iter()
+            .filter(|&occ| self.nullable.insert(occ))
+            .collect()
+    }
+
+    /// After it, its outer joins are walked where the join tree has them.
+    pub(super) fn leave_entry(&mut self, extended: Vec<usize>) {
+        for occ in extended {
+            self.nullable.remove(&occ);
+        }
+        self.current().nullable.clear();
     }
 
     /// The reads a value comes from decide: those of its columns, or all of
@@ -299,9 +343,13 @@ impl Walker<'_> {
                 _ => vec![((*join).larg, left), ((*join).rarg, right)],
             };
             let full = sides.len() > 1;
+            let query = self.current().query;
             for (side, occs) in sides {
-                let mut entries = HashSet::new();
-                join_entries(side, &mut entries);
+                let shape = side_of(query, side, (*join).quals);
+                let entry = shape.entries.iter().next().copied();
+                self.current().nullable.push(shape);
+                let level = self.current().clone();
+                let reads = entry.map_or_default(|entry| absent_with(&level, entry));
                 let on = if full {
                     None
                 } else {
@@ -310,9 +358,9 @@ impl Walker<'_> {
                 self.graph.outer_joins.push(OuterJoin {
                     nullable: occs.iter().copied().collect(),
                     on,
+                    reads,
                     within: self.open_read,
                 });
-                self.current().nullable.push(entries);
             }
         }
     }
@@ -429,6 +477,102 @@ unsafe fn is_column_equality(qual: *mut pg_sys::Node) -> bool {
                 .into_iter()
                 .all(|arg| tag(strip_relabel(arg)) == Some(pg_sys::NodeTag::T_Var))
     }
+}
+
+/// The TVIEW reads whose absence leaves entry `entry` of `level` NULL-extended:
+/// those of each nullable side it is in, and of the entries that side's condition
+/// reads, which may be on a nullable side themselves.
+fn absent_with(level: &Level, entry: usize) -> std::collections::BTreeSet<usize> {
+    let mut seen = HashSet::new();
+    let mut reads = std::collections::BTreeSet::new();
+    let mut pending = vec![entry];
+    while let Some(entry) = pending.pop() {
+        for side in level.nullable.iter().filter(|s| s.entries.contains(&entry)) {
+            for &with in side.entries.iter().chain(&side.condition) {
+                if seen.insert(with) {
+                    // walk: n/a(an entry that reads no TVIEW)
+                    reads.extend(
+                        level
+                            .reads
+                            .get(with.wrapping_sub(1))
+                            .into_iter()
+                            .flat_map(Clone::clone),
+                    );
+                    pending.push(with);
+                }
+            }
+        }
+    }
+    reads
+}
+
+/// The nullable sides of the outer joins under a join tree node.
+///
+/// SAFETY: `node` is null or a valid join tree node of `query`.
+pub(super) unsafe fn nullable_sides(
+    query: *mut pg_sys::Query,
+    node: *mut pg_sys::Node,
+    out: &mut Vec<Side>,
+) {
+    crate::utils::guard_depth();
+    // SAFETY: checked by tag before each cast.
+    unsafe {
+        match tag(node) {
+            Some(pg_sys::NodeTag::T_JoinExpr) => {
+                let join = node.cast::<pg_sys::JoinExpr>();
+                nullable_sides(query, (*join).larg, out);
+                nullable_sides(query, (*join).rarg, out);
+                let (left, right) = match (*join).jointype {
+                    pg_sys::JoinType::JOIN_INNER => (false, false),
+                    pg_sys::JoinType::JOIN_LEFT => (false, true),
+                    pg_sys::JoinType::JOIN_RIGHT => (true, false),
+                    // walk: n/a(a FULL JOIN NULL-extends both sides)
+                    _ => (true, true),
+                };
+                if left {
+                    out.push(side_of(query, (*join).larg, (*join).quals));
+                }
+                if right {
+                    out.push(side_of(query, (*join).rarg, (*join).quals));
+                }
+            }
+            Some(pg_sys::NodeTag::T_FromExpr) => {
+                for item in elements::<pg_sys::Node>((*node.cast::<pg_sys::FromExpr>()).fromlist) {
+                    nullable_sides(query, item, out);
+                }
+            }
+            // walk: n/a(a range table reference, or a null node: no join)
+            _ => {}
+        }
+    }
+}
+
+/// The nullable side `side` of an outer join of `query` on `quals`.
+///
+/// SAFETY: `side` is a valid join tree node and `quals` null or a valid
+/// expression, both of `query`.
+unsafe fn side_of(
+    query: *mut pg_sys::Query,
+    side: *mut pg_sys::Node,
+    quals: *mut pg_sys::Node,
+) -> Side {
+    let mut shape = Side::default();
+    let mut vars = Vec::new();
+    // SAFETY: read-only walks of valid nodes.
+    unsafe {
+        join_entries(side, &mut shape.entries);
+        collect_vars(quals, &mut vars);
+        for var in vars {
+            if (*var).varlevelsup == 0 {
+                shape.condition.extend(
+                    base_reads(query, super::index((*var).varno), (*var).varattno)
+                        .into_iter()
+                        .map(|(entry, _)| entry),
+                );
+            }
+        }
+    }
+    shape
 }
 
 /// The range table entries under a join tree node.

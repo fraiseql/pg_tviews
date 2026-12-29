@@ -156,7 +156,9 @@ impl QueryGraph {
             .filter(|j| j.within.is_none_or(|i| self.tview_reads[i].occs != *occs))
             .filter(|j| j.nullable.iter().any(|o| occs.contains(o)))
             // A row whose key it leaves out is no row.
-            .filter(|j| !self.roots.iter().all(|r| j.nullable.contains(&r.key.occ)))
+            .filter(|j| {
+                self.roots.is_empty() || !self.roots.iter().all(|r| j.nullable.contains(&r.key.occ))
+            })
             .all(|j| {
                 j.nullable.contains(&held.occ)
                     || j.on
@@ -392,6 +394,13 @@ impl QueryGraph {
         } else {
             format!("{}, ", how.join(", "))
         };
+        if self.null_compared.contains(&occ) {
+            return format!(
+                "{how}compared by an IN shown as a value or negated, where a side may be NULL: a \
+                 write may then change every row. Make both sides NOT NULL columns, or write \
+                 EXISTS"
+            );
+        }
         format!("{how}with no condition linking it to the TVIEW key")
     }
 
