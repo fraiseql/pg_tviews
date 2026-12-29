@@ -93,6 +93,7 @@ jobs:
         run: ./test/run_regression_tests.sh
 
       - name: Differential suite (every mode)
+        if: ${{ !cancelled() }}
         run: |
           source test/lib/modes.sh
           MODES="$MODES_ALL" ./test/sql/differential/run.sh 120 "1 2 3 4 5 6 7 8"
@@ -100,26 +101,32 @@ jobs:
       # Three new seeds each night (the date and 1-3): a failure prints its seed,
       # which replays anywhere.
       - name: Generated shapes (every mode)
+        if: ${{ !cancelled() }}
         run: |
           source test/lib/modes.sh
           day="$(date -u +%Y%m%d)"
-          GEN_COVERAGE="$RUNNER_TEMP/gen-coverage.txt" MODES="$MODES_ALL" \
+          MODES="$MODES_ALL" \
             ./test/sql/differential/gen/run.sh 20 "${day}1 ${day}2 ${day}3" 60
 
       # DDL between the writes (a replaced view or function, a retype, a dropped
       # unique index): every TVIEW is followed in the statement.
       - name: Generated shapes with DDL steps
+        if: ${{ !cancelled() }}
         run: |
           day="$(date -u +%Y%m%d)"
           GEN_FEATURES=ddl ./test/sql/differential/gen/run.sh 20 "${day}4 ${day}5" 60
 
       # Every production of docs/reference/dialect.toml the generator draws is reached:
-      # created, or refused with its SQLSTATE. Fixed seeds known to reach each, with
-      # the night's seeds above.
+      # created, or refused with its SQLSTATE, by the fixed seeds alone, which
+      # coverage.py names.
       - name: Generator coverage of the dialect
+        if: ${{ !cancelled() }}
         run: |
-          GEN_COVERAGE="$RUNNER_TEMP/gen-coverage.txt" ./test/sql/differential/gen/run.sh 30 "1 2 3 11" 40
-          python3 -I test/sql/differential/gen/coverage.py "$RUNNER_TEMP/gen-coverage.txt"
+          coverage=test/sql/differential/gen/coverage.py
+          read -r shapes statements seeds <<<"$(python3 -I $coverage --fixed)"
+          GEN_COVERAGE="$RUNNER_TEMP/gen-coverage.txt" \
+            ./test/sql/differential/gen/run.sh "$shapes" "$seeds" "$statements"
+          python3 -I $coverage "$RUNNER_TEMP/gen-coverage.txt"
 
       # Each skip decision switched to decide wrongly, one at a time, on fixed seeds:
       # a mutant the generator does not see fails the run.
@@ -128,6 +135,7 @@ jobs:
         run: ./test/sql/differential/mutants/run.sh 20 "1 2 3"
 
       - name: Isolation suite
+        if: ${{ !cancelled() }}
         run: ./test/isolation/run.sh
 
       # TVIEWs over tables a logical replication subscription writes are refused,
@@ -225,3 +233,37 @@ jobs:
         run: |
           OLD_BIN=/usr/lib/postgresql/18/bin NEW_BIN=/usr/lib/postgresql/19/bin \
             ./test/pg_upgrade/run.sh
+
+  # A red night opens an issue, or comments on the one already open: the jobs that
+  # failed and the run, no log.
+  report:
+    name: Report a red night
+    needs: [cassert, pg-upgrade]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          TITLE: "Nightly run is red"
+        run: |
+          failed="$(gh run view "$RUN" --json jobs --jq '
+            .jobs[] | select(.conclusion == "failure")
+            | "- " + .name + ": "
+              + ([.steps[] | select(.conclusion == "failure").name] | join(", "))')"
+          body="$(printf '%s: %s\n\n%s\n' "$SHA" \
+            "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN" "$failed")"
+          open="$(gh issue list --state open --author "app/github-actions" \
+            --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi
