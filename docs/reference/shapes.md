@@ -83,6 +83,9 @@ each of its constructs is. The tables are generated from
 |---|---|---|---|
 | Generated columns | `code text GENERATED ALWAYS AS (upper(name))` | `STORED`: an ordinary column. Virtual (PostgreSQL 18's default): followed through its inputs, also as a key or join column | `lineage/regress_virtual_generated_columns.sql`; differential `tv_vnote` |
 | A table's whole row | `to_jsonb(t)`, `jsonb_agg(c ORDER BY c.pk_c)`, `t::text`, `f(t)` | row by row, every column of the table read: any UPDATE of it refreshes, none is patched in place. A view's whole row reads the view's columns | `lineage/regress_wholerow_root.sql`; `lineage/regress_wholerow_child_collection.sql`; `lineage/regress_wholerow_function_argument.sql`; `lineage/regress_wholerow_text_cast.sql` |
+| One column under several keys | `'name', u.name, 'label', u.name` | row by row; a patch writes the changed value under each key | `direct_patch/regress_direct_patch_several_keys.sql` |
+| A column through a cast | `u.name::varchar`, `u.kind::oid`, `u.at::date` | row by row; patched when the cast leaves the value's JSON as it is (`varchar` to `text`, a domain to its base type), recomputed otherwise | `direct_patch/regress_cast_not_a_copy.sql`; `direct_patch/regress_domain_copy.sql` |
+| A column of any name | `t.n`, `t."A b"` | as any other column: no name clashes with pg_tviews' own SQL | `lineage/regress_any_column_name.sql` |
 | System columns `xmin`, `tableoid` | `v.xmin::text AS version`, the partition a row is in | row by row: every UPDATE of the table refreshes (each changes `xmin`); `tableoid` follows a row moved to another partition | `lineage/regress_system_column_read.sql`; `freshness/regress_tableoid_cross_partition.sql` |
 | System columns `ctid`, `xmax`, `cmin`, `cmax` | `t.ctid::text` | refused: they change with no write pg_tviews sees (`VACUUM FULL`, `CLUSTER`, a row lock). Read the key, or `xmin` for a row version (`0A000`) | `lineage/regress_dialect_refusals.sql` |
 

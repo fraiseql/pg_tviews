@@ -20,8 +20,8 @@
 #
 # MODES (test/lib/modes.sh) runs every case once per mode, as run.sh does.
 # GEN_PGOPTIONS adds settings to every session (mutants/run.sh names its mutant).
-# GEN_FEATURES (comma-separated) adds the opt-in value forms of gen.py's
-# OPT_IN (exact), each left out while its defect is open, and weights the kinds it
+# GEN_FEATURES (comma-separated) adds what gen.py's OPT_IN leaves out of the
+# default run (ddl, and any kind whose defect is open), and weights the kinds it
 # names (half the draws).
 # GEN_COVERAGE names a file the REACHED lines of every case are appended to: the
 # dialect.toml productions each created or refused definition exercised, which

@@ -78,15 +78,19 @@ ALTER COLUMN ... TYPE of an integer column (int and bigint in turn; PostgreSQL
 refuses it for a column a view reads), and DROP INDEX then CREATE UNIQUE INDEX
 of the unique index on a table's id. They draw from their own stream.
 
-`exact` changes the written values instead: numerics with 30 digits and with
-trailing zeros (2.50), jsonb holding decimals, so a value that loses digits or
-scale on the way into a document is seen (the oracle compares binary images).
+A quarter of the numerics written have 30 digits or trailing zeros (2.50), as have
+the decimals in a quarter of the jsonb: a value that loses digits or scale on the
+way into a document is seen (the oracle compares binary images). Some columns are
+named as an alias of pg_tviews' own SQL is (n, o, t, v), and a document may hold a
+column under two keys, one of them a cast that changes its JSON (int to oid) or
+keeps it (varchar to text).
 """
 
 import json
 import random
 import sys
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -116,6 +120,32 @@ COLUMN_NAMES = {
     "numeric": ["amount", "price"],
     "timestamptz": ["seen_at", "due_at"],
     "jsonb": ["meta", "attrs"],
+    "varchar(20)": ["short", "tag"],
+    "uuid": ["ref", "token"],
+    "date": ["day", "since"],
+    "float8": ["ratio", "score"],
+    "int[]": ["marks", "steps"],
+    "bytea": ["raw", "digest"],
+    "interval": ["lasts", "pause"],
+}
+# The names a column has now and then: aliases in pg_tviews' own SQL.
+CLASHING_NAMES = ["n", "o", "t", "v", "a", "b", "k", "s", "d", "f"]
+# Per type, the casts a document shows a column through: some change its JSON form
+# (oid is a string, "char" the first letter), some keep it.
+CASTS = {
+    "text": ["varchar", '"char"', "varchar(3)"],
+    "int": ["oid", "bigint", "text"],
+    "bool": ["text", "int"],
+    "numeric": ["text", "numeric(30,1)"],
+    "timestamptz": ["date", "text"],
+    "jsonb": ["text"],
+    "varchar(20)": ["text", '"char"'],
+    "uuid": ["text"],
+    "date": ["timestamp", "text"],
+    "float8": ["numeric", "text"],
+    "int[]": ["text", "bigint[]", "oid[]"],
+    "bytea": ["text"],
+    "interval": ["text"],
 }
 ORDERABLE = ("text", "int", "numeric", "timestamptz", "bool")
 MAXABLE = ("text", "int", "numeric", "timestamptz")
@@ -124,10 +154,10 @@ SUMMABLE = ("int", "numeric")
 # defect: the run stays green while it is open, and naming it reproduces it.
 # None is open: #288 (a referenced pk_<entity> changed) and #289 (a LEFT JOIN
 # filtering its parent) were found this way and are in the default run.
-# The opt-in kinds and value forms (the module docstring), until the defects
-# they reproduce are fixed.
+# The opt-in kinds (the module docstring), until the defects they reproduce are
+# fixed, and the DDL steps.
 OPT_IN_KINDS: list[str] = []
-OPT_IN: set[str] = {*OPT_IN_KINDS, "exact", "ddl"}
+OPT_IN: set[str] = {*OPT_IN_KINDS, "ddl"}
 # the share of the writes followed by a DDL step, under `ddl`
 DDL_SHARE = 0.12
 # the custom settings the `setting` shapes read and the writers set
@@ -203,9 +233,19 @@ KIND_PRODUCTIONS = {
     "setting": ["custom-setting"],
     "refused": [],
 }
+# The productions of the value forms any kind's document may hold (Case.obj).
+FORM_PRODUCTIONS = {
+    "again": ["repeated-column"],
+    "cast": ["cast-column"],
+    "clashing": ["any-column-name"],
+}
 # `via` is drawn under the feature `ddl` only.
 assert set(KIND_PRODUCTIONS) == {*KINDS, "via"}, "every kind names its productions"
-assert all(p in PRODUCTIONS for ps in KIND_PRODUCTIONS.values() for p in ps)
+assert all(
+    p in PRODUCTIONS
+    for ps in [*KIND_PRODUCTIONS.values(), *FORM_PRODUCTIONS.values()]
+    for p in ps
+)
 
 
 def lit(s: str) -> str:
@@ -290,6 +330,8 @@ class Case:
         self.shapes: list[Shape] = []
         self.out: list[str] = []
         self.functions = 0
+        # The value forms (FORM_PRODUCTIONS) the shape being drawn holds.
+        self.forms: list[str] = []
         # A kind named in `features` (an opt-in one, or any other to weight it) is
         # half the draws: it is what the run is for.
         opted = [k for k in [*KINDS, *OPT_IN_KINDS] if k in features]
@@ -305,13 +347,16 @@ class Case:
     def make_tables(self) -> None:
         r = self.rng
         entities = r.sample(ENTITIES, r.randint(2, 4))
-        for i, e in enumerate(entities):
+        for e_no, e in enumerate(entities):
             types = r.sample(list(COLUMN_NAMES), r.randint(2, 4))
             if "text" not in types:
                 types[0] = "text"
             cols = [(COLUMN_NAMES[t][0], t) for t in types]
+            if self.chance(0.4):
+                i = r.randrange(len(cols))
+                cols[i] = (r.choice(CLASHING_NAMES), cols[i][1])
             t = Table(e, r.choice(["int", "bigint"]), cols, soft=self.chance(0.5))
-            if i > 0:
+            if e_no > 0:
                 parents = r.sample(
                     self.tables, min(len(self.tables), r.choice([1, 1, 2]))
                 )
@@ -340,7 +385,7 @@ class Case:
         if self.chance(0.08):
             return "NULL"
         n = r.randint(0, 99)
-        if "exact" in self.features and typ in ("numeric", "jsonb"):
+        if typ in ("numeric", "jsonb") and self.chance(0.25):
             return self.exact_value(typ, n)
         return {
             "text": lambda: lit(r.choice(["a", "b", "c", "O'k", "é"]) + f"{i}_{n}"),
@@ -356,6 +401,13 @@ class Case:
             "jsonb": lambda: (
                 lit(f'{{"k": {n % 10}, "tags": ["t{n % 10}"]}}') + "::jsonb"
             ),
+            "varchar(20)": lambda: lit(f"s{n}"),
+            "uuid": lambda: lit(f"00000000-0000-4000-8000-{n:012d}"),
+            "date": lambda: lit(f"2026-{r.randint(1, 12):02}-{r.randint(1, 28):02}"),
+            "float8": lambda: r.choice(["0.1", "1e30", "-0.5", f"{n}", "'NaN'"]),
+            "int[]": lambda: r.choice(["'{}'", f"'{{{n},NULL,2}}'", f"'{{{n}}}'"]),
+            "bytea": lambda: lit(f"\\x{n:04x}"),
+            "interval": lambda: lit(r.choice([f"{n} hours", f"{n} days", "1 mon"])),
         }[typ]()
 
     def exact_value(self, typ: str, n: int) -> str:
@@ -578,7 +630,22 @@ class Case:
 
     def obj(self, alias: str, t: Table, at_least: int = 1) -> str:
         cols = self.rng.sample(t.cols, self.rng.randint(at_least, len(t.cols)))
-        return ", ".join(f"{lit(c)}, {alias}.{c}" for c, _ in cols)
+        pairs = [f"{lit(c)}, {alias}.{c}" for c, _ in cols]
+        if self.chance(0.3):
+            # One column under a second key, as it is or through a cast.
+            c, typ = self.rng.choice(cols)
+            cast = self.rng.choice(["", *(f"::{to}" for to in CASTS[typ])])
+            pairs.append(f"{lit(c + '_again')}, {alias}.{c}{cast}")
+            self.forms.append("cast" if cast else "again")
+        if any(c in CLASHING_NAMES for c, _ in cols):
+            self.forms.append("clashing")
+        return ", ".join(pairs)
+
+    @staticmethod
+    def row(alias: str, t: Table) -> str:
+        """The whole row: the bare alias is a column where the table has one so
+        named."""
+        return f"{alias}.*" if alias in t.columns else alias
 
     def soft(self, alias: str, t: Table) -> str | None:
         if t.soft and self.chance(0.6):
@@ -597,9 +664,18 @@ class Case:
         return ""
 
     def shape(self, kind: str) -> Shape | None:
+        self.forms = []
         s = getattr(self, f"shape_{kind}")()
         if s:
-            s.productions = list(dict.fromkeys(KIND_PRODUCTIONS[kind] + s.productions))
+            forms = [p for form in self.forms for p in FORM_PRODUCTIONS[form]]
+            # A refused definition says nothing of the forms it holds.
+            s.productions = list(
+                dict.fromkeys(
+                    KIND_PRODUCTIONS[kind]
+                    + s.productions
+                    + (forms if s.expect is None else [])
+                )
+            )
             assert all(p in PRODUCTIONS for p in s.productions), s.productions
         return s
 
@@ -1151,7 +1227,7 @@ class Case:
             p, c, fk = r.choice(pairs)
             tv = self.tv_name(f"{p.entity}_w")
             key = "pk_" + tv[3:]
-            agg = f"jsonb_agg(c ORDER BY c.{c.pk})"
+            agg = f"jsonb_agg({self.row('c', c)} ORDER BY c.{c.pk})"
             sql = (
                 f"SELECT t.{p.pk} AS {key}, t.id{self.tenant_col('t')}, jsonb_build_object({self.obj('t', p)}, "
                 f"{lit(c.entity + 's')}, {self.child_subquery(p, c, fk, agg)}) AS data\n"
@@ -1162,9 +1238,9 @@ class Case:
         tv = self.tv_name(f"{t.entity}_w")
         key = "pk_" + tv[3:]
         if form == "to_jsonb":
-            value = "to_jsonb(t)"
+            value = f"to_jsonb({self.row('t', t)})"
         elif form == "text":
-            value = "md5(t::text)"
+            value = f"md5({self.row('t', t)}::text)"
         else:
             fn = f"gen_row_{t.entity}"
             if not any(line.startswith(f"CREATE FUNCTION {fn}(") for line in self.out):
@@ -1172,7 +1248,7 @@ class Case:
                     f"CREATE FUNCTION {fn}({t.name}) RETURNS text IMMUTABLE "
                     f"LANGUAGE sql AS $f$ SELECT $1::text $f$;"
                 )
-            value = f"{fn}(t)"
+            value = f"{fn}({self.row('t', t)})"
         sql = (
             f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, jsonb_build_object("
             f"{self.obj('t', t)}, 'row', {value}) AS data\n"
@@ -1191,7 +1267,7 @@ class Case:
             "bool": f"NOT t.{c}",
             "timestamptz": f"t.{c} + interval '1 day'",
             "jsonb": f"t.{c} ? 'u'",
-        }[typ]
+        }.get(typ, f"t.{c} IS NULL")
         tv = self.tv_name(f"{t.entity}_d")
         key = "pk_" + tv[3:]
         sql = (
@@ -1598,16 +1674,17 @@ class Case:
         if op == "update":
             sets = []
             for c, typ in r.sample(t.cols, r.randint(1, min(2, len(t.cols)))):
+                exact = self.chance(0.25)
                 sets.append(
                     {
                         "text": f"{c} = {c} || '.{i}'",
                         "int": f"{c} = coalesce({c}, 0) + {r.randint(1, 5)}",
                         "bool": f"{c} = NOT coalesce({c}, false)",
                         "numeric": f"{c} = coalesce({c}, 0) + 1.25"
-                        if "exact" not in self.features
+                        if not exact
                         else f"{c} = {self.exact_value('numeric', i)}",
                         "jsonb": f"{c} = coalesce({c}, '{{}}') || '{{\"u\": {i}}}'"
-                        if "exact" not in self.features
+                        if not exact
                         else f"{c} = coalesce({c}, '{{}}') || "
                         f"jsonb_build_object('u', {self.exact_value('numeric', i)})",
                     }.get(typ, f"{c} = {self.value(typ, i)}")
@@ -1742,6 +1819,22 @@ class Case:
         return "\n".join(self.out) + "\n"
 
 
+def cases(
+    seed: int, shapes: int, statements: int, features: set[str]
+) -> Iterator[tuple[Case, str]]:
+    """The cases of `seed`, each with its SQL."""
+    rng = random.Random(f"pg_tviews-gen:{seed}")
+    left = shapes
+    while left > 0:
+        n = rng.randint(MIN_CASE, MAX_CASE)
+        if left - n < MIN_CASE:
+            # no case of fewer than MIN_CASE shapes unless fewer were asked for
+            n = left if left <= MAX_CASE else left - MIN_CASE
+        case = Case(rng, n, statements, features)
+        yield case, case.render()
+        left -= n
+
+
 def main() -> None:
     seed, shapes, statements = (int(a) for a in sys.argv[1:4])
     out_dir = Path(sys.argv[4])
@@ -1749,16 +1842,8 @@ def main() -> None:
     unknown = features - set(OPT_IN) - set(KINDS)
     if unknown:
         sys.exit(f"unknown feature(s) {sorted(unknown)}: {sorted(OPT_IN | set(KINDS))}")
-    rng = random.Random(f"pg_tviews-gen:{seed}")
-    case_no, left = 0, shapes
-    while left > 0:
-        case_no += 1
-        n = rng.randint(MIN_CASE, MAX_CASE)
-        if left - n < MIN_CASE:
-            # no case of fewer than MIN_CASE shapes unless fewer were asked for
-            n = left if left <= MAX_CASE else left - MIN_CASE
-        case = Case(rng, n, statements, features)
-        sql = case.render()
+    drawn = cases(seed, shapes, statements, features)
+    for case_no, (case, sql) in enumerate(drawn, start=1):
         name = f"case{case_no}.sql"
         header = (
             f"-- seed {seed}, case {case_no}: python3 -I gen.py {seed} {shapes} "
@@ -1766,7 +1851,6 @@ def main() -> None:
         )
         (out_dir / name).write_text(header + sql, encoding="utf-8")
         print(name, len(case.shapes))
-        left -= n
 
 
 if __name__ == "__main__":

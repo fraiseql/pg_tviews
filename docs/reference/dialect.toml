@@ -23,8 +23,10 @@ visits = "The full walk of src/lineage/walk/wholerow.rs visits every Var of ever
 # test/sql/regress/ (`tests`), TVIEWs of the differential suite's schema.sql
 # (`differential`), and the source files that decide it (`walker`). The generator
 # (test/sql/differential/gen/gen.py) draws it with the kinds in `gen` (a definition
-# it creates) and `gen_refused` (one it must refuse), or says in `gen_exempt` why
-# not; gen/coverage.py checks both, and that a nightly run reached each.
+# it creates; `again`, `cast` and `clashing` are forms any kind's document may
+# hold) and `gen_refused` (one it must refuse), or says in `gen_exempt` why
+# not; gen/coverage.py checks both, that the nightly's fixed seeds draw each, and that
+# the nightly run reached each.
 # docs/reference/shapes.md is generated from these entries by
 # scripts/gen-shapes.py, which CI runs with --check.
 
@@ -418,6 +420,36 @@ maintained = "row by row, every column of the table read: any UPDATE of it refre
 tests = ["lineage/regress_wholerow_root.sql", "lineage/regress_wholerow_child_collection.sql", "lineage/regress_wholerow_function_argument.sql", "lineage/regress_wholerow_text_cast.sql"]
 walker = ["src/lineage/walk/wholerow.rs"]
 gen = ["wholerow"]
+
+[[production]]
+id = "repeated-column"
+axis = "C"
+shape = "One column under several keys"
+example = "`'name', u.name, 'label', u.name`"
+maintained = "row by row; a patch writes the changed value under each key"
+tests = ["direct_patch/regress_direct_patch_several_keys.sql"]
+walker = ["src/lineage/walk/data.rs", "src/trigger.rs"]
+gen = ["again"]
+
+[[production]]
+id = "cast-column"
+axis = "C"
+shape = "A column through a cast"
+example = "`u.name::varchar`, `u.kind::oid`, `u.at::date`"
+maintained = "row by row; patched when the cast leaves the value's JSON as it is (`varchar` to `text`, a domain to its base type), recomputed otherwise"
+tests = ["direct_patch/regress_cast_not_a_copy.sql", "direct_patch/regress_domain_copy.sql"]
+walker = ["src/lineage/walk/nodes.rs"]
+gen = ["cast"]
+
+[[production]]
+id = "any-column-name"
+axis = "C"
+shape = "A column of any name"
+example = "`t.n`, `t.\"A b\"`"
+maintained = "as any other column: no name clashes with pg_tviews' own SQL"
+tests = ["lineage/regress_any_column_name.sql"]
+walker = ["src/delta/render.rs"]
+gen = ["clashing"]
 
 [[production]]
 id = "xmin-tableoid"

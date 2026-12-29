@@ -43,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the base table's reference column. A plain embed, by a projected key and under no
   other condition, is unchanged.
 
+### Internal
+
+- **The generated shapes draw what had escaped them.** Embeds that decide which rows
+  there are, TVIEWs embedded twice, optional joins, a column under two keys or through a
+  cast, columns named as pg_tviews' own aliases, and seven more column types; long
+  numerics are in every run. On beta.45 one case in five fails.
+- **The nightly reports itself.** Every suite runs whatever the one before it did, the
+  generator's coverage is proven by its fixed seeds alone (`gen/coverage.py`), and a red
+  night opens an issue, or comments on the open one.
+
 ## [0.1.0-beta.45] - 2026-12-08
 
 ### Added
