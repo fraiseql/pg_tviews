@@ -1,6 +1,8 @@
 //! Helpers over query nodes: opaque levels, casts, set operations, quoting.
 
-use super::{Column, Oid, Resolved, Sql, TViewError, cstr, elements, list_len, pg_sys, tag};
+use super::{
+    Column, Oid, Resolved, Sql, TViewError, cstr, elements, list_len, pg_guard, pg_sys, tag,
+};
 
 /// Why a level's occurrences sit under a window function.
 pub(super) const WINDOW_REASON: &str = "read under a window function";
@@ -237,8 +239,8 @@ pub(super) unsafe fn strip_casts(mut node: *mut pg_sys::Node) -> (*mut pg_sys::N
 }
 
 /// The subquery expressions a condition keeps rows by when true: itself, or under
-/// its `AND`s and `OR`s. For the others (under NOT, in a function, a `CASE`),
-/// NULL and false differ.
+/// its `AND`s and `OR`s. For the others (under NOT, in a function), NULL and
+/// false differ.
 ///
 /// SAFETY: `node` is null or a valid expression.
 pub(super) unsafe fn positive_sublinks(
@@ -265,6 +267,103 @@ pub(super) unsafe fn positive_sublinks(
             // walk: n/a(a subquery expression under anything else is read as a value)
             _ => {}
         }
+    }
+}
+
+/// The subquery expressions in `node` read by a test that takes NULL for false: an
+/// aggregate's or a window's `FILTER`, a `CASE WHEN`, `IS TRUE`, `IS NOT TRUE`,
+/// `coalesce(…, false)`; not those of the subqueries inside it.
+///
+/// SAFETY: `node` is null or a valid expression.
+pub(super) unsafe fn tested_sublinks(node: *mut pg_sys::Node, out: &mut Vec<*mut pg_sys::SubLink>) {
+    #[pg_guard]
+    unsafe extern "C-unwind" fn walker(
+        node: *mut pg_sys::Node,
+        ctx: *mut std::ffi::c_void,
+    ) -> bool {
+        // SAFETY: `ctx` is the Vec passed below; `node` is valid and checked by tag
+        // before each cast.
+        unsafe {
+            let out = &mut *ctx.cast::<Vec<*mut pg_sys::SubLink>>();
+            match tag(node) {
+                None | Some(pg_sys::NodeTag::T_SubLink | pg_sys::NodeTag::T_Query) => {
+                    return false;
+                }
+                Some(pg_sys::NodeTag::T_Aggref) => {
+                    positive_sublinks((*node.cast::<pg_sys::Aggref>()).aggfilter.cast(), out);
+                }
+                Some(pg_sys::NodeTag::T_WindowFunc) => {
+                    positive_sublinks((*node.cast::<pg_sys::WindowFunc>()).aggfilter.cast(), out);
+                }
+                Some(pg_sys::NodeTag::T_CaseExpr) => {
+                    let case = node.cast::<pg_sys::CaseExpr>();
+                    if (*case).arg.is_null() {
+                        for when in elements::<pg_sys::CaseWhen>((*case).args) {
+                            positive_sublinks((*when).expr.cast(), out);
+                        }
+                    }
+                }
+                Some(pg_sys::NodeTag::T_BooleanTest) => {
+                    let test = node.cast::<pg_sys::BooleanTest>();
+                    if matches!(
+                        (*test).booltesttype,
+                        pg_sys::BoolTestType::IS_TRUE | pg_sys::BoolTestType::IS_NOT_TRUE
+                    ) {
+                        positive_sublinks((*test).arg.cast(), out);
+                    }
+                }
+                Some(pg_sys::NodeTag::T_CoalesceExpr) => {
+                    let args =
+                        elements::<pg_sys::Node>((*node.cast::<pg_sys::CoalesceExpr>()).args);
+                    if let [value, default] = args[..]
+                        && tag(default) == Some(pg_sys::NodeTag::T_Const)
+                        && (*default.cast::<pg_sys::Const>()).consttype == pg_sys::BOOLOID
+                        && !(*default.cast::<pg_sys::Const>()).constisnull
+                        && (*default.cast::<pg_sys::Const>()).constvalue.value() == 0
+                    {
+                        positive_sublinks(value, out);
+                    }
+                }
+                // walk: leaf(descend) nothing of its own: its children are walked
+                Some(_) => {}
+            }
+            pg_sys::expression_tree_walker(node, Some(walker), ctx)
+        }
+    }
+    // SAFETY: `out` outlives the walk.
+    unsafe { walker(node, std::ptr::from_mut(out).cast()) };
+}
+
+/// Whether the `WHERE` of `query` keeps no row where `expr` is NULL: it holds
+/// `<expr> IS NOT NULL`, as written there.
+///
+/// SAFETY: `expr` is a valid expression of `query`'s level.
+pub(super) unsafe fn tested_not_null(query: *mut pg_sys::Query, expr: *mut pg_sys::Node) -> bool {
+    // SAFETY: the WHERE of a valid Query; checked by tag before each cast.
+    unsafe {
+        if (*query).jointree.is_null() || pg_sys::contain_volatile_functions(expr) {
+            return false;
+        }
+        let column = |node: *mut pg_sys::Node| {
+            (tag(node) == Some(pg_sys::NodeTag::T_Var))
+                .then(|| node.cast::<pg_sys::Var>())
+                .filter(|var| (**var).varlevelsup == 0)
+                .and_then(|var| super::base_read(query, var))
+        };
+        let expr = strip_relabel(expr);
+        super::conjuncts((*(*query).jointree).quals)
+            .into_iter()
+            .any(|qual| {
+                if tag(qual) != Some(pg_sys::NodeTag::T_NullTest) {
+                    return false;
+                }
+                let test = qual.cast::<pg_sys::NullTest>();
+                let tested = strip_relabel((*test).arg.cast());
+                (*test).nulltesttype == pg_sys::NullTestType::IS_NOT_NULL
+                    && !(*test).argisrow
+                    && (pg_sys::equal(tested.cast(), expr.cast())
+                        || column(tested).is_some_and(|c| column(expr) == Some(c)))
+            })
     }
 }
 

@@ -397,8 +397,8 @@ impl QueryGraph {
         if self.null_compared.contains(&occ) {
             return format!(
                 "{how}compared by an IN shown as a value or negated, where a side may be NULL: a \
-                 write may then change every row. Make both sides NOT NULL columns, or write \
-                 EXISTS"
+                 write may then change every row. Make both sides NOT NULL columns, leave their \
+                 NULLs out with WHERE … IS NOT NULL, or write EXISTS"
             );
         }
         format!("{how}with no condition linking it to the TVIEW key")

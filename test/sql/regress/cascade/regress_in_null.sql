@@ -78,6 +78,38 @@ SELECT pg_tviews_create('tv_filter', $$
 SELECT pg_tviews_create('tv_or', $$
     SELECT pk_post AS pk_or, id, jsonb_build_object('k', k) AS data FROM tb_post
      WHERE k IN (SELECT n FROM tb_set) OR k = 3 $$);
+-- A WHERE leaves the NULLs out, or the test takes NULL for false: mapped.
+SELECT pg_tviews_create('tv_where', $$
+    SELECT pk_post AS pk_where, id, jsonb_build_object('k', k) AS data FROM tb_post
+     WHERE k IS NOT NULL AND k NOT IN (SELECT n FROM tb_set WHERE n IS NOT NULL) $$);
+SELECT pg_tviews_create('tv_where_value', $$
+    SELECT pk_post AS pk_where_value, id, jsonb_build_object('in', r IN
+               (SELECT n + 1 FROM tb_set WHERE n + 1 IS NOT NULL)) AS data FROM tb_post $$);
+SELECT pg_tviews_create('tv_case', $$
+    SELECT pk_post AS pk_case, id, jsonb_build_object('in',
+               CASE WHEN k IN (SELECT n FROM tb_set) THEN 'yes' ELSE 'no' END) AS data FROM tb_post $$);
+SELECT pg_tviews_create('tv_true', $$
+    SELECT pk_post AS pk_true, id, jsonb_build_object('in', (k IN (SELECT n FROM tb_set)) IS TRUE,
+               'or', coalesce(k IN (SELECT n FROM tb_set), false)) AS data FROM tb_post $$);
+SELECT pg_tviews_create('tv_agg', $$
+    SELECT p.pk_post AS pk_agg, p.id, jsonb_build_object('c',
+               (SELECT count(*) FILTER (WHERE o.k IN (SELECT n FROM tb_set)) FROM tb_post o WHERE o.pk_post = p.pk_post)) AS data
+      FROM tb_post p $$);
+-- The NULLs of one side left out, not those of the other; or NULL taken for true.
+SELECT pg_tviews_create('tv_where_one', $$
+    SELECT pk_post AS pk_where_one, id, jsonb_build_object('in', k IN
+               (SELECT n FROM tb_set WHERE n IS NOT NULL)) AS data FROM tb_post $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_where_or', $$
+    SELECT pk_post AS pk_where_or, id, jsonb_build_object('in', r IN
+               (SELECT n FROM tb_set WHERE n IS NOT NULL OR m > 0)) AS data FROM tb_post $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_untrue', $$
+    SELECT pk_post AS pk_untrue, id, jsonb_build_object('in', coalesce(r IN (SELECT n FROM tb_set), true),
+               'case', CASE WHEN r NOT IN (SELECT n FROM tb_set) THEN 1 END) AS data FROM tb_post $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT expect_kind(tv, 'mapped') FROM unnest(ARRAY['tv_where', 'tv_where_value', 'tv_case', 'tv_true', 'tv_agg']) tv;
+SELECT expect_kind(tv, 'all_keys') FROM unnest(ARRAY['tv_where_one', 'tv_where_or', 'tv_untrue']) tv;
 SELECT expect_kind(tv, 'all_keys') FROM unnest(ARRAY['tv_value', 'tv_left', 'tv_not', 'tv_outer', 'tv_outer_set']) tv;
 SELECT expect_kind(tv, 'mapped') FROM unnest(ARRAY['tv_mapped', 'tv_mapped_not', 'tv_filter', 'tv_or']) tv;
 
@@ -119,3 +151,14 @@ ALTER TABLE tb_set DROP CONSTRAINT m_not_null;
 SELECT expect_kind('tv_mapped', 'all_keys');
 INSERT INTO tb_set (pk_set, m) VALUES (6, NULL);
 SELECT fresh('a NULL after DROP CONSTRAINT');
+
+-- A child's NOT NULL goes with its parent's.
+CREATE TABLE tb_parent (n int NOT NULL);
+CREATE TABLE tb_child () INHERITS (tb_parent);
+INSERT INTO tb_child VALUES (1);
+SELECT pg_tviews_create('tv_child', $$
+    SELECT pk_post AS pk_child, id, jsonb_build_object('in', r IN (SELECT n FROM tb_child)) AS data FROM tb_post $$,
+    '{"uncascaded_policy": "full_refresh"}');
+ALTER TABLE tb_parent ALTER COLUMN n DROP NOT NULL;
+INSERT INTO tb_child VALUES (NULL);
+SELECT fresh('a NULL after the parent''s DROP NOT NULL');

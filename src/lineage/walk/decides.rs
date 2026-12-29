@@ -8,10 +8,11 @@
 //! its columns, an order by one, a read that a row exists without
 //! (`NOT EXISTS`, `LEFT JOIN … IS NULL`).
 
+use super::level::entry_occurrences;
 use super::{
     Column, Flags, HashSet, Level, Oid, Origin, Resolved, Role, RteInfo, Side, Walker, base_reads,
-    collect_sublinks, collect_vars, conjuncts, cstr, elements, is_equality, pg_sys, strip_relabel,
-    tag,
+    collect_sublinks, collect_vars, conjuncts, cstr, elements, is_equality, outer_aliases,
+    outer_references, pg_sys, strip_relabel, tag,
 };
 use crate::lineage::{OuterJoin, TviewRead};
 use std::ops::Range;
@@ -149,14 +150,19 @@ impl Walker<'_> {
         }
     }
 
-    /// The outputs of a sub-select compared above it. The key itself, in an `IN`
-    /// that must hold, is an equality with it.
-    pub(super) fn decided_by_outputs(
+    /// The outputs of `subselect`, a sub-select compared by the innermost level. The
+    /// key itself, in an `IN` that must hold, is an equality with it.
+    ///
+    /// SAFETY: `subselect` is the valid Query of a subquery expression of the
+    /// innermost level.
+    pub(super) unsafe fn decided_by_outputs(
         &mut self,
+        subselect: *mut pg_sys::Query,
         outputs: &[Resolved],
         reads: Range<usize>,
         required: bool,
     ) {
+        let at = self.levels.len() - 1;
         for output in outputs {
             let key = required
                 && columns_of(output).is_some_and(|columns| {
@@ -164,8 +170,16 @@ impl Walker<'_> {
                         .iter()
                         .any(|r| r.keys == columns)
                 });
-            if !key {
-                self.decided_by(output, reads.clone());
+            if key {
+                continue;
+            }
+            self.decided_by(output, reads.clone());
+            self.decided_by_joins(output);
+            if !stands_for_columns(output) {
+                let mut escapes = Vec::new();
+                // SAFETY: as the caller promises.
+                unsafe { self.escapes(subselect, at, &mut HashSet::new(), &mut escapes) };
+                self.decided_by_reads(escapes);
             }
         }
     }
@@ -210,33 +224,172 @@ impl Walker<'_> {
             return;
         }
         // SAFETY: fields of a valid Var.
-        unsafe {
-            let levelsup = (*var).varlevelsup as usize;
-            let resolved = self.resolve_var(var, levelsup);
-            let Some(at) = self.level_of(levelsup) else {
-                // walk: n/a(a Var past the outermost level: never built)
-                return;
-            };
-            let level = self.levels[at].clone();
-            let entries = base_reads(level.query, super::index((*var).varno), (*var).varattno);
-            for (entry, _) in entries {
+        let (levelsup, varno, attno) = unsafe {
+            (
+                (*var).varlevelsup as usize,
+                super::index((*var).varno),
+                (*var).varattno,
+            )
+        };
+        // walk: n/a(a Var past the outermost level: never built)
+        if let Some(level) = self.level_of(levelsup) {
+            self.decided_by_reads(vec![ColumnRead {
+                level,
+                varno,
+                attno,
+            }]);
+        }
+    }
+
+    /// The columns of `pending` decide, and so does what each is computed from: a
+    /// `LATERAL` sub-select, or a CTE it defines, passes on what it reads of the
+    /// levels around it.
+    fn decided_by_reads(&mut self, mut pending: Vec<ColumnRead>) {
+        let mut seen = HashSet::new();
+        while let Some(read) = pending.pop() {
+            if !seen.insert(read) {
+                continue;
+            }
+            let level = self.levels[read.level].clone();
+            let resolved = self.resolve_at(read.varno, read.attno, read.level);
+            for (entry, attno) in base_reads(level.query, read.varno, read.attno) {
                 if let Some(reads) = level.reads.get(entry.wrapping_sub(1)) {
                     self.decided_by(&resolved, reads.clone());
                 }
                 self.decide(absent_with(&level, entry));
+                if !stands_for_columns(&resolved) {
+                    // SAFETY: an entry of a valid level.
+                    unsafe { self.entry_escapes(read.level, entry, attno, &mut pending) };
+                }
             }
-            // An outer join of a level below, seen through its outputs.
-            let occs = resolved.occs();
-            let absent: Vec<usize> = self
-                .graph
-                .outer_joins
-                .iter()
-                .filter(|j| occs.iter().any(|o| j.nullable.contains(o)))
-                // Mutant S46: the joins of the levels below go unseen.
-                .filter(|_| !crate::mutant::on("S46"))
-                .flat_map(|j| j.reads.iter().copied())
-                .collect();
-            self.decide(absent);
+            // SAFETY: a column read of a valid level.
+            for var in unsafe { outer_aliases(level.query, read.varno, read.attno) } {
+                // SAFETY: fields of a valid Var.
+                let (levelsup, varno, attno) = unsafe {
+                    (
+                        (*var).varlevelsup as usize,
+                        super::index((*var).varno),
+                        (*var).varattno,
+                    )
+                };
+                // walk: n/a(a Var past the outermost level: never built)
+                if let Some(level) = self.level_up(read.level, levelsup) {
+                    pending.push(ColumnRead {
+                        level,
+                        varno,
+                        attno,
+                    });
+                }
+            }
+            self.decided_by_joins(&resolved);
+        }
+    }
+
+    /// The TVIEWs whose absence makes `resolved` NULL in an outer join of any level:
+    /// one it is read through the outputs of, or one around a `LATERAL` that
+    /// passes it on.
+    fn decided_by_joins(&mut self, resolved: &Resolved) {
+        // Mutant S46: the joins of the other levels go unseen.
+        if crate::mutant::on("S46") {
+            return;
+        }
+        let occs = resolved.occs();
+        let below = self
+            .graph
+            .outer_joins
+            .iter()
+            .filter(|j| occs.iter().any(|o| j.nullable.contains(o)))
+            .flat_map(|j| j.reads.iter().copied());
+        let around = self.levels.iter().flat_map(|level| {
+            (1..=level.rtes.len())
+                .filter(|&entry| {
+                    let read = entry_occurrences(level, entry);
+                    occs.iter().any(|o| read.contains(o))
+                })
+                .flat_map(|entry| absent_with(level, entry))
+        });
+        let absent: Vec<usize> = below.chain(around).collect();
+        self.decide(absent);
+    }
+
+    /// What output `attno` of entry `entry` of level `at` reads of the levels around
+    /// the entry's query.
+    ///
+    /// SAFETY: `at` is the index of a level of the walk.
+    unsafe fn entry_escapes(&self, at: usize, entry: usize, attno: i16, out: &mut Vec<ColumnRead>) {
+        // SAFETY: the range table of a valid level, and the queries of its entries.
+        unsafe {
+            let Some(&rte) =
+                elements::<pg_sys::RangeTblEntry>((*self.levels[at].query).rtable).get(entry - 1)
+            else {
+                // walk: n/a(a Var names an entry of its own level's range table)
+                return;
+            };
+            let (query, parent) = match (*rte).rtekind {
+                pg_sys::RTEKind::RTE_SUBQUERY => ((*rte).subquery, at),
+                pg_sys::RTEKind::RTE_CTE if !(*rte).self_reference => {
+                    let name = cstr((*rte).ctename);
+                    let Some((cte, defined_at)) =
+                        self.cte_from(at, &name, (*rte).ctelevelsup as usize)
+                    else {
+                        // walk: n/a(a CTE the walk has read)
+                        return;
+                    };
+                    ((*cte).ctequery.cast(), defined_at)
+                }
+                // walk: n/a(a view reads nothing around it; what a function or a VALUES
+                // in FROM reads decides by itself, among the nodes that choose rows)
+                _ => return,
+            };
+            // Of the outputs, only this one: what another shows decides nothing.
+            let mut one = *query;
+            if attno > 0 {
+                one.targetList = std::ptr::null_mut();
+                for tle in elements::<pg_sys::TargetEntry>((*query).targetList) {
+                    if (*tle).resno == attno {
+                        one.targetList = pg_sys::lappend(one.targetList, tle.cast());
+                    }
+                }
+            }
+            self.escapes(&raw mut one, parent, &mut HashSet::new(), out);
+        }
+    }
+
+    /// The columns `query`, a level below level `parent`, reads of `parent` and the
+    /// levels above it, itself or through the CTEs it names that they define.
+    ///
+    /// SAFETY: `query` is a valid Query.
+    unsafe fn escapes(
+        &self,
+        query: *mut pg_sys::Query,
+        parent: usize,
+        ctes: &mut HashSet<usize>,
+        out: &mut Vec<ColumnRead>,
+    ) {
+        crate::utils::guard_depth();
+        // SAFETY: a read-only walk of a valid Query; the Vars and entries it finds
+        // belong to it.
+        unsafe {
+            let found = outer_references(query);
+            for (levelsup, var) in found.vars {
+                // walk: n/a(a Var past the outermost level: never built)
+                if let Some(level) = self.level_up(parent, levelsup - 1) {
+                    out.push(ColumnRead {
+                        level,
+                        varno: super::index((*var).varno),
+                        attno: (*var).varattno,
+                    });
+                }
+            }
+            for (levelsup, rte) in found.ctes {
+                let name = cstr((*rte).ctename);
+                // walk: n/a(a CTE the walk has read)
+                if let Some((cte, defined_at)) = self.cte_from(parent, &name, levelsup - 1)
+                    && ctes.insert(cte as usize)
+                {
+                    self.escapes((*cte).ctequery.cast(), defined_at, ctes, out);
+                }
+            }
         }
     }
 
@@ -427,6 +580,14 @@ impl Walker<'_> {
             Some((own, other.clone()))
         }
     }
+}
+
+/// A column read at a level of the walk, by index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ColumnRead {
+    level: usize,
+    varno: usize,
+    attno: i16,
 }
 
 /// Whether a read there may decide rows its key does not name: under a condition

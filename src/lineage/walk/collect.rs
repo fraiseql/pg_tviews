@@ -276,24 +276,46 @@ pub(super) unsafe fn base_read(
 /// The base columns `(rtindex, attno)` of `query`'s level that `(varno, attno)`
 /// stands for: itself, or what a join alias or group entry expands to.
 pub(super) fn base_reads(query: *mut pg_sys::Query, varno: usize, attno: i16) -> Vec<(usize, i16)> {
+    let Some(vars) = alias_vars(query, varno, attno) else {
+        // walk: n/a(another entry is read as itself)
+        return vec![(varno, attno)];
+    };
+    let mut out = Vec::new();
+    for var in vars {
+        // SAFETY: a Var of the alias expressions.
+        unsafe {
+            if (*var).varlevelsup == 0 {
+                out.extend(base_reads(
+                    query,
+                    super::index((*var).varno),
+                    (*var).varattno,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The Vars behind a join alias or group entry; `None` for another entry.
+fn alias_vars(
+    query: *mut pg_sys::Query,
+    varno: usize,
+    attno: i16,
+) -> Option<Vec<*mut pg_sys::Var>> {
     // SAFETY: the range table of a valid Query.
     let rtable = unsafe { elements::<pg_sys::RangeTblEntry>((*query).rtable) };
     let Some(&rte) = rtable.get(varno.wrapping_sub(1)) else {
         // walk: n/a(a Var names an entry of its own level's range table)
-        return Vec::new();
+        return Some(Vec::new());
     };
     // SAFETY: fields of a valid RTE of this level.
-    let behind = unsafe {
+    let list = unsafe {
         match (*rte).rtekind {
-            pg_sys::RTEKind::RTE_JOIN => Some((*rte).joinaliasvars),
-            pg_sys::RTEKind::RTE_GROUP => Some((*rte).groupexprs),
+            pg_sys::RTEKind::RTE_JOIN => (*rte).joinaliasvars,
+            pg_sys::RTEKind::RTE_GROUP => (*rte).groupexprs,
             // walk: n/a(another entry is read as itself)
-            _ => None,
+            _ => return None,
         }
-    };
-    let Some(list) = behind else {
-        // walk: n/a(another entry is read as itself)
-        return vec![(varno, attno)];
     };
     // SAFETY: the alias expressions of the entry; Vars there point at this level.
     let exprs = unsafe { elements::<pg_sys::Node>(list) };
@@ -307,25 +329,28 @@ pub(super) fn base_reads(query: *mut pg_sys::Query, varno: usize, attno: i16) ->
             .into_iter()
             .collect()
     };
-    let mut out = Vec::new();
+    let mut vars = Vec::new();
     for expr in chosen {
-        let mut vars = Vec::new();
         // SAFETY: a valid expression.
         unsafe { collect_vars(expr, &mut vars) };
-        for var in vars {
-            // SAFETY: a Var collected above.
-            unsafe {
-                if (*var).varlevelsup == 0 {
-                    out.extend(base_reads(
-                        query,
-                        super::index((*var).varno),
-                        (*var).varattno,
-                    ));
-                }
-            }
-        }
     }
-    out
+    Some(vars)
+}
+
+/// The columns of the levels above that `(varno, attno)` of `query`'s level stands
+/// for: a `LATERAL` may group by one.
+///
+/// SAFETY: `query` is a valid Query.
+pub(super) unsafe fn outer_aliases(
+    query: *mut pg_sys::Query,
+    varno: usize,
+    attno: i16,
+) -> Vec<*mut pg_sys::Var> {
+    // walk: n/a(another entry stands for itself)
+    let mut vars = alias_vars(query, varno, attno).unwrap_or_default();
+    // SAFETY: fields of valid Vars.
+    vars.retain(|&var| unsafe { (*var).varlevelsup > 0 });
+    vars
 }
 
 /// The Vars of an expression, in walk order, not descending into subqueries.
@@ -354,6 +379,75 @@ pub(super) unsafe fn collect_vars(node: *mut pg_sys::Node, out: &mut Vec<*mut pg
     }
     // SAFETY: `out` outlives the walk.
     unsafe { walker(node, std::ptr::from_mut(out).cast()) };
+}
+
+/// What a query reads of the levels around it, each with how many levels up.
+#[derive(Default)]
+pub(super) struct OuterReferences {
+    pub(super) vars: Vec<(usize, *mut pg_sys::Var)>,
+    /// The range table entries naming a CTE defined around it.
+    pub(super) ctes: Vec<(usize, *mut pg_sys::RangeTblEntry)>,
+    depth: u32,
+}
+
+/// What `query` and the queries inside it read of the levels around `query`.
+///
+/// SAFETY: `query` is a valid Query.
+pub(super) unsafe fn outer_references(query: *mut pg_sys::Query) -> OuterReferences {
+    /// An entry before its content; join aliases only name columns read elsewhere.
+    const FLAGS: i32 =
+        (pg_sys::QTW_EXAMINE_RTES_BEFORE | pg_sys::QTW_IGNORE_JOINALIASES).cast_signed();
+    #[pg_guard]
+    unsafe extern "C-unwind" fn walker(
+        node: *mut pg_sys::Node,
+        ctx: *mut std::ffi::c_void,
+    ) -> bool {
+        // SAFETY: `ctx` is the OuterReferences passed below; `node` is valid and
+        // checked by tag before each cast.
+        unsafe {
+            let refs = &mut *ctx.cast::<OuterReferences>();
+            match tag(node) {
+                // walk: n/a(a null node: nothing to visit)
+                None => false,
+                Some(pg_sys::NodeTag::T_Var) => {
+                    let var = node.cast::<pg_sys::Var>();
+                    if (*var).varlevelsup > refs.depth {
+                        refs.vars
+                            .push((((*var).varlevelsup - refs.depth) as usize, var));
+                    }
+                    false
+                }
+                Some(pg_sys::NodeTag::T_RangeTblEntry) => {
+                    let rte = node.cast::<pg_sys::RangeTblEntry>();
+                    if (*rte).rtekind == pg_sys::RTEKind::RTE_CTE && (*rte).ctelevelsup > refs.depth
+                    {
+                        refs.ctes
+                            .push((((*rte).ctelevelsup - refs.depth) as usize, rte));
+                    }
+                    false
+                }
+                Some(pg_sys::NodeTag::T_Query) => {
+                    refs.depth += 1;
+                    let done = pg_sys::query_tree_walker(node.cast(), Some(walker), ctx, FLAGS);
+                    refs.depth -= 1;
+                    done
+                }
+                // walk: leaf(descend) nothing of its own: its children are walked
+                Some(_) => pg_sys::expression_tree_walker(node, Some(walker), ctx),
+            }
+        }
+    }
+    let mut refs = OuterReferences::default();
+    // SAFETY: a read-only walk of a valid Query; `refs` outlives it.
+    unsafe {
+        pg_sys::query_tree_walker(
+            query,
+            Some(walker),
+            std::ptr::from_mut(&mut refs).cast(),
+            FLAGS,
+        );
+    }
+    refs
 }
 
 /// The `PARAM_SUBLINK` Params of an expression, in walk order.

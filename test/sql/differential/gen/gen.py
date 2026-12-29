@@ -903,9 +903,18 @@ class Case:
             f"jsonb_build_object({self.obj('t', t)}, 'doc', v.data"
         )
         if form == "lateral":
+            # The column tested where it is, or passed on first.
+            absent, passed = f"p.{p.pk}", f"SELECT p.{p.pk} AS k"
+            greatest = f"SELECT max(o.k + {absent}) FROM (VALUES (1)) o(k)"
+            tests = [
+                f"(SELECT 1 WHERE {absent} IS NULL)",
+                f"(SELECT 1 FROM ({passed}) q WHERE q.k IS NULL)",
+                f"(WITH q AS ({passed}) SELECT 1 FROM q WHERE q.k IS NULL)",
+                f"(SELECT 1 WHERE ({greatest}) IS NULL)",
+            ]
             sql = (
                 f"{head}) AS data\n  FROM {t.name} t LEFT JOIN {optional} ON {on}\n"
-                f"  CROSS JOIN LATERAL (SELECT 1 WHERE p.{p.pk} IS NULL) z"
+                f"  CROSS JOIN LATERAL {r.choice(tests)} z"
             )
             return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
         # A TVIEW of the parent, and the parent joined on that TVIEW's key.
@@ -933,14 +942,19 @@ class Case:
         y = r.choice([o.pk, *(fk.column for fk in o.fks), *o.cols_of(("int",)), *links])
         tv = self.tv_name(f"{t.entity}_i")
         key = "pk_" + tv[3:]
-        conds = self.where([self.soft("o", o)]).strip()
+        # The NULLs of the set, left out or not.
+        present = f"o.{y} IS NOT NULL" if self.chance(0.3) else None
+        conds = self.where([self.soft("o", o), present]).strip()
         test = f"t.{x} IN (SELECT o.{y} FROM {o.name} o {conds})"
         doc, where = self.obj("t", t), None
         # A condition keeps rows by a set of the row's own tenant only.
         if x == t.pk and y in links and self.chance(0.5):
             where = test if self.chance(0.5) else f"({test} OR t.{t.pk} % 3 = 0)"
         else:
-            doc += f", 'in', {r.choice(['', 'NOT '])}{test}"
+            shown = r.choice(
+                [test, f"NOT {test}", f"CASE WHEN {test} THEN 1 ELSE 0 END"]
+            )
+            doc += f", 'in', {shown}"
         sql = (
             f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
             f"jsonb_build_object({doc}) AS data\n  FROM {t.name} t"

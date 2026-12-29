@@ -32,7 +32,7 @@ import gen  # the generator next to this file
 # The productions created, and the (production, SQLSTATE) pairs refused.
 type Reached = tuple[set[str], set[tuple[str, str]]]
 # The nightly's fixed run, as gen/run.sh takes it: shapes, seeds, statements.
-FIXED = (30, [1, 7, 17], 40)
+FIXED = (30, [8, 9, 14], 40)
 # The seeds --find looks through.
 SEARCHED = 60
 

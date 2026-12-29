@@ -290,7 +290,8 @@ equalities that must hold there, not by one an outer join may leave unmet;
 condition, `DISTINCT ON` order, grouping or window reads another column of `r_i`, and none
 reads a column that is NULL only because `r_i` matched nothing (`LEFT JOIN … IS NULL`):
 one of the nullable side `r_i` is on, or of a side whose own condition reads `r_i`, whatever
-level of the definition holds the join and whatever level the condition;
+level of the definition holds the join and whatever level the condition, and through whatever
+sub-select, CTE or aggregate the column reaches it;
 (c) no row of `V` exists because `r_i` matched nothing (`NOT EXISTS`, `NOT IN`, a sub-select
 under `OR` or in a join's `ON`).
 A read inside a sub-select that is a value of `V`'s own `SELECT` decides no row: (b) and (c)
@@ -325,14 +326,17 @@ of the two joins. Otherwise the rows are found as before, and recomputed.
 **T16. Mapped condition (complete).** A condition `c(x, y)` of the definition maps a write of
 the row `y` comes from to the rows whose `x` meets it, before or after the write, only when a
 row whose `x` does not meet it reads the same value of the definition in both states. That
-holds of a condition that keeps rows when true, whether it is then false or NULL. Of `x IN
+holds of a condition that keeps rows when true, whether it is then false or NULL (a
+`WHERE`, an `ON`, a `FILTER`, a `CASE WHEN`, under `IS TRUE`). Of `x IN
 (SELECT y …)` whose value is read (shown, under `NOT`, an argument) it holds only when neither
 `x` nor any `y` can be NULL: a NULL `y` turns every false into NULL, and `x IN` of a NULL `x` is
 false over no row and NULL over any. Never NULL is a column whose `NOT NULL` is validated, which
-no outer join or grouping set leaves out. A condition a NULL-extended row could meet maps
+no outer join or grouping set leaves out, or one the `WHERE` of its own level tests with `IS NOT
+NULL`: a row where it is NULL is then in neither state. A condition a NULL-extended row could meet maps
 nothing either, the joins around a `LATERAL` counted. What maps nothing goes through the policy
 (`all_keys`).
-*Assumes* PG11 for the constraint: dropping it re-derives the plan in the statement.
+*Assumes* PG11 for the constraint: dropping it, on the table or one it inherits from, re-derives
+the plan in the statement.
 *Decided by:* `src/lineage/walk/predicate.rs`, `src/hooks/definitions.rs`.
 *Checked by:* `test/sql/regress/cascade/regress_in_null.sql`,
 `test/sql/regress/cascade/regress_nested_conditions.sql`,

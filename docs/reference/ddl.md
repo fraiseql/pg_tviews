@@ -1146,7 +1146,8 @@ reading those.
   `t::text`) or inside a declared function's body (`function_reads`), which
   PostgreSQL records no dependency on: the TVIEWs reading the table are refreshed.
 - `ALTER TABLE … ALTER COLUMN … DROP NOT NULL` of a column a TVIEW's plan relies on
-  never being `NULL` (an `IN (SELECT …)` shown as a value or under `NOT`): the TVIEW is
+  never being `NULL` (an `IN (SELECT …)` shown as a value or under `NOT`), on its table or
+  one that table inherits from: the TVIEW is
   re-derived without it, and the statement fails when its `uncascaded_policy` is then
   `error`.
 - `DROP INDEX` of a unique index, or `ALTER TABLE … DROP CONSTRAINT` of a unique or

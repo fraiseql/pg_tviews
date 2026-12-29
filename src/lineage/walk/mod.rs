@@ -467,13 +467,14 @@ mod wholerow;
 use crate::utils::ident::quote_if_needed;
 use collect::{
     base_read, base_reads, collect_functions, collect_params, collect_sublinks, collect_vars,
-    column_read_counts, const_text, has_sublink, referenced_columns, relation_entry,
+    column_read_counts, const_text, has_sublink, outer_aliases, outer_references,
+    referenced_columns, relation_entry,
 };
 use nodes::{
     Cast, WINDOW_REASON, equality, in_clause, is_equality, is_required_sublink, opaque_reason,
     output_position, positive_sublinks, quote_literal, setop_leaves, strip_casts,
-    strip_json_relabel, strip_relabel, term_sql, top_opaque_reason, unnest_array,
-    windows_partitioned,
+    strip_json_relabel, strip_relabel, term_sql, tested_not_null, tested_sublinks,
+    top_opaque_reason, unnest_array, windows_partitioned,
 };
 pub use wholerow::{WholeRead, WholeReads, whole_reads};
 

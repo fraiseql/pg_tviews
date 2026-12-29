@@ -3,7 +3,7 @@
 --
 -- The rows a change reaches were found as if the join were inner: when it is one
 -- level down (a sub-select, a view, a CTE), or the condition is inside a LATERAL
--- of the join's level. A TVIEW stayed stale, without an error.
+-- of the join's level, which may pass it on through more levels. A TVIEW stayed stale, without an error.
 --
 --   psql -v ON_ERROR_STOP=1 -f test/sql/regress/cascade/regress_nested_conditions.sql
 
@@ -66,11 +66,60 @@ SELECT pg_tviews_create('tv_beside_lateral', $$
       FROM tb_post p LEFT JOIN tv_user u ON u.pk_user = p.fk_user
       LEFT JOIN tb_link l ON l.pk_link = u.pk_user
      CROSS JOIN LATERAL (SELECT 1 WHERE l.n IS NULL) z $$);
+-- The column passed on by a sub-select, a CTE or an aggregate before it is tested.
+SELECT pg_tviews_create('tv_passed', $$
+    SELECT p.pk_post AS pk_passed, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     CROSS JOIN LATERAL (SELECT 1 FROM (SELECT l.pk_link AS k) q WHERE q.k IS NULL) z $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_cte', $$
+    SELECT p.pk_post AS pk_passed_cte, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     CROSS JOIN LATERAL (WITH c AS (SELECT l.pk_link AS k) SELECT 1 FROM c WHERE c.k IS NULL) z $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_max', $$
+    SELECT p.pk_post AS pk_passed_max, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     CROSS JOIN LATERAL (SELECT max(o.n * 0 + l.pk_link) AS k FROM tb_note o) q WHERE q.k IS NULL $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_max_cte', $$
+    SELECT p.pk_post AS pk_passed_max_cte, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     CROSS JOIN LATERAL (WITH c AS (SELECT max(o.n * 0 + l.pk_link) AS k FROM tb_note o)
+                          SELECT 1 FROM (SELECT c.k FROM c) q WHERE q.k IS NULL) z $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_group', $$
+    SELECT p.pk_post AS pk_passed_group, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     CROSS JOIN LATERAL (SELECT l.pk_link AS k, count(*) FROM tb_note GROUP BY l.pk_link) q WHERE q.k IS NULL $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_scalar', $$
+    SELECT p.pk_post AS pk_passed_scalar, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     WHERE (SELECT l.pk_link) IS NULL $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_scalar_max', $$
+    SELECT p.pk_post AS pk_passed_scalar_max, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     WHERE (SELECT max(o.n * 0 + l.pk_link) FROM tb_note o) IS NULL $$,
+    '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_passed_limit', $$
+    SELECT p.pk_post AS pk_passed_limit, p.id, l.fk_user, jsonb_build_object('t', p.title, 'u', u.data) AS data
+      FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
+     CROSS JOIN LATERAL (SELECT 1 FROM tb_note LIMIT coalesce(l.n * 0, 1)) z $$,
+    '{"uncascaded_policy": "full_refresh"}');
 -- The same, only shown: the embed decides nothing and stays propagated.
 SELECT pg_tviews_create('tv_shown', $$
     SELECT p.pk_post AS pk_shown, p.id, p.fk_user, jsonb_build_object('u', u.data, 'n', l.n) AS data
       FROM tb_post p LEFT JOIN tv_user u ON u.pk_user = p.fk_user
       LEFT JOIN tb_link l ON l.pk_link = u.pk_user $$);
+SELECT pg_tviews_create('tv_shown_passed', $$
+    SELECT p.pk_post AS pk_shown_passed, p.id, p.fk_user,
+           jsonb_build_object('u', u.data, 'n', q.n, 'k', (SELECT max(o.n * 0 + l.pk_link) FROM tb_note o)) AS data
+      FROM tb_post p LEFT JOIN tv_user u ON u.pk_user = p.fk_user
+      LEFT JOIN tb_link l ON l.pk_link = u.pk_user
+     CROSS JOIN LATERAL (SELECT l.n, count(*) AS c FROM tb_note) q
+     WHERE q.c >= 0 $$, '{"uncascaded_policy": "full_refresh"}');
 -- A condition a NULL meets, inside a LATERAL: tb_note's changes reach the posts
 -- without a link.
 SELECT pg_tviews_create('tv_strictless', $$
@@ -91,14 +140,18 @@ CREATE FUNCTION kind(tv text) RETURNS text LANGUAGE sql AS
 DO $$
 DECLARE tv text;
 BEGIN
-    FOREACH tv IN ARRAY ARRAY['tv_sub', 'tv_cte', 'tv_view', 'tv_lateral', 'tv_beside', 'tv_beside_lateral'] LOOP
+    FOREACH tv IN ARRAY ARRAY['tv_sub', 'tv_cte', 'tv_view', 'tv_lateral', 'tv_beside', 'tv_beside_lateral',
+        'tv_passed', 'tv_passed_cte', 'tv_passed_max', 'tv_passed_max_cte',
+        'tv_passed_group', 'tv_passed_scalar', 'tv_passed_scalar_max', 'tv_passed_limit'] LOOP
         IF kind(tv) IS DISTINCT FROM 'mapped' THEN
             RAISE EXCEPTION 'FAIL: % decides rows by tv_user, read as %', tv, kind(tv);
         END IF;
     END LOOP;
-    IF kind('tv_shown') IS DISTINCT FROM 'propagated' THEN
-        RAISE EXCEPTION 'FAIL: tv_shown only shows tv_user, read as %', kind('tv_shown');
-    END IF;
+    FOREACH tv IN ARRAY ARRAY['tv_shown', 'tv_shown_passed'] LOOP
+        IF kind(tv) IS DISTINCT FROM 'propagated' THEN
+            RAISE EXCEPTION 'FAIL: % only shows tv_user, read as %', tv, kind(tv);
+        END IF;
+    END LOOP;
 END $$;
 
 DELETE FROM tb_user WHERE pk_user = 1;

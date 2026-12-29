@@ -755,7 +755,18 @@ impl Walker<'_> {
         levelsup: usize,
     ) -> Option<(*mut pg_sys::CommonTableExpr, usize)> {
         // walk: n/a(a Var, level or entry out of range: never built)
-        let level = self.level_of(levelsup)?;
+        self.cte_from(self.level_of(0)?, name, levelsup)
+    }
+
+    /// The same, counted from level `from`.
+    pub(super) fn cte_from(
+        &self,
+        from: usize,
+        name: &str,
+        levelsup: usize,
+    ) -> Option<(*mut pg_sys::CommonTableExpr, usize)> {
+        // walk: n/a(a Var, level or entry out of range: never built)
+        let level = self.level_up(from, levelsup)?;
         let query = self.levels[level].query;
         // SAFETY: the CTE list of a valid Query.
         unsafe {
@@ -854,17 +865,21 @@ impl Walker<'_> {
 
     /// The occurrences a range table entry of the innermost level stands for.
     pub(super) fn occurrences_of(&self, rtindex: usize) -> HashSet<usize> {
-        let level = self.levels.last().expect("inside a query level");
-        match level.rtes.get(rtindex.wrapping_sub(1)) {
-            Some(RteInfo::Base(occ)) => HashSet::from([*occ]),
-            Some(RteInfo::Outputs(outputs)) => outputs.iter().flat_map(Resolved::occs).collect(),
-            // walk: n/a(an entry over no table, VALUES, a function, a CTE's self reference,
-            // stands for no occurrence)
-            _ => HashSet::new(),
-        }
+        entry_occurrences(self.levels.last().expect("inside a query level"), rtindex)
     }
 
     // ── subquery expressions ────────────────────────────────────────────────
+}
+
+/// The occurrences entry `rtindex` of `level`'s range table stands for.
+pub(super) fn entry_occurrences(level: &Level, rtindex: usize) -> HashSet<usize> {
+    match level.rtes.get(rtindex.wrapping_sub(1)) {
+        Some(RteInfo::Base(occ)) => HashSet::from([*occ]),
+        Some(RteInfo::Outputs(outputs)) => outputs.iter().flat_map(Resolved::occs).collect(),
+        // walk: n/a(an entry over no table, VALUES, a function, a CTE's self reference,
+        // stands for no occurrence)
+        _ => HashSet::new(),
+    }
 }
 
 /// The level `levelsup` steps above `from`, where `parent` gives each level's

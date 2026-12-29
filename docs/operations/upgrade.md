@@ -120,11 +120,12 @@ and those that read it, one by one, and names them in a WARNING. A cache of thei
 documents outside the database is to be dropped. A rebuilt TVIEW is locked against readers
 until the update commits. One that cannot be rebuilt (a reader holds it past
 `lock_timeout`, its owner lost a privilege) is left to re-register, with those that read
-it; re-registering each rebuilds it.
+it; re-registering each, first the one the others read, rebuilds it.
 
 The `IN` and `LATERAL` shapes have no row-by-row maintenance: under the default
 `uncascaded_policy` the TVIEW is refused, so the update leaves it to re-register. Before
-the update, make both sides of the `IN` `NOT NULL` columns, or write it as `EXISTS` with
+the update, make both sides of the `IN` `NOT NULL` columns, leave their `NULL`s out in the `WHERE`
+(`IN (SELECT n FROM … WHERE n IS NOT NULL)`), or write it as `EXISTS`, with
 `pg_tviews_create_or_replace`.
 
 To know before the update which rows are wrong, compare each TVIEW with its definition,

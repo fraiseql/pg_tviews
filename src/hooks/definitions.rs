@@ -130,7 +130,7 @@ pub(super) unsafe fn definition_change_of(
                 }
                 let table = super::resolve_relation_oid(stmt.relation);
                 (table != pg_sys::InvalidOid)
-                    .then_some((Target::Tables(vec![table]), "ALTER TABLE"))
+                    .then(|| (Target::Tables(with_inheritors(table)), "ALTER TABLE"))
             }
             pg_sys::NodeTag::T_AlterFunctionStmt => {
                 let stmt = &*node.cast::<pg_sys::AlterFunctionStmt>();
@@ -155,6 +155,21 @@ pub(super) unsafe fn definition_change_of(
         statement,
         before,
     }))
+}
+
+/// `table` and the tables that inherit from it, whose constraints a statement on it
+/// changes too. The statement locks them.
+///
+/// SAFETY: a catalog lookup by OID.
+unsafe fn with_inheritors(table: Oid) -> Vec<Oid> {
+    // SAFETY: a valid list of OIDs, `table` first.
+    unsafe {
+        let found =
+            pg_sys::find_all_inheritors(table, pg_sys::NoLock.cast_signed(), std::ptr::null_mut());
+        (0..pg_sys::list_length(found))
+            .map(|i| pg_sys::list_nth_oid(found, i))
+            .collect()
+    }
 }
 
 /// The indexes a `DROP INDEX` names that exist.

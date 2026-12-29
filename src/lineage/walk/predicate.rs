@@ -3,7 +3,7 @@
 use super::{
     Conjunct, Flags, Link, Maps, Oid, Origin, Place, Resolved, Role, Site, TViewResult, Walker,
     collect_params, collect_sublinks, collect_vars, conjuncts, elements, equality, has_sublink,
-    pg_sys, positive_sublinks, strip_relabel, tag,
+    pg_sys, positive_sublinks, strip_relabel, tag, tested_not_null, tested_sublinks,
 };
 
 impl Walker<'_> {
@@ -19,15 +19,19 @@ impl Walker<'_> {
     ) -> TViewResult<()> {
         let mut found: Vec<*mut pg_sys::SubLink> = Vec::new();
         let mut conditions = Vec::new();
+        let mut tested = Vec::new();
         // SAFETY: a read-only walk of a valid expression.
         unsafe {
             collect_sublinks(node, &mut found);
             if place != Place::Value {
                 positive_sublinks(node, &mut conditions);
             }
+            tested_sublinks(node, &mut tested);
             for sublink in found {
                 let place = if conditions.contains(&sublink) {
                     place
+                } else if tested.contains(&sublink) {
+                    Place::Condition
                 } else {
                     Place::Value
                 };
@@ -70,7 +74,7 @@ impl Walker<'_> {
                 && (*sublink).subLinkType != pg_sys::SubLinkType::EXISTS_SUBLINK
             {
                 let reads = first_read..self.graph.tview_reads.len();
-                self.decided_by_outputs(&outputs, reads, required);
+                self.decided_by_outputs(subselect, &outputs, reads, required);
             }
             // `x IN (SELECT y …)`: x = y holds for the matching row. A row that
             // matches none is false, or NULL when x is or a y is: a y written then
@@ -79,7 +83,7 @@ impl Walker<'_> {
                 let test = (*sublink).testexpr;
                 // Mutant S47: the NULLs go unseen.
                 if place != Place::Value
-                    || self.never_null_test(test, &outputs)
+                    || self.never_null_test(test, subselect, &outputs)
                     || crate::mutant::on("S47")
                 {
                     for test in conjuncts(test) {
@@ -95,10 +99,17 @@ impl Walker<'_> {
     }
 
     /// Whether `test`, the comparison of an `IN (SELECT …)` returning `outputs`, is
-    /// never NULL: it compares columns that are not.
+    /// never NULL: it compares columns that are not, or whose NULLs a `WHERE` leaves
+    /// out.
     ///
-    /// SAFETY: `test` is null or a valid expression of the innermost level.
-    unsafe fn never_null_test(&self, test: *mut pg_sys::Node, outputs: &[Resolved]) -> bool {
+    /// SAFETY: `test` is null or a valid expression of the innermost level, and
+    /// `subselect` the valid Query of the `SELECT`.
+    unsafe fn never_null_test(
+        &self,
+        test: *mut pg_sys::Node,
+        subselect: *mut pg_sys::Query,
+        outputs: &[Resolved],
+    ) -> bool {
         // SAFETY: checked by tag before each cast.
         unsafe {
             conjuncts(test).into_iter().all(|test| {
@@ -112,13 +123,15 @@ impl Walker<'_> {
                                     let var = arg.cast::<pg_sys::Var>();
                                     let levelsup = (*var).varlevelsup as usize;
                                     !self.grouping_sets(levelsup)
-                                        && self.never_null(&self.resolve_var(var, levelsup))
+                                        && (self.never_null(&self.resolve_var(var, levelsup))
+                                            || self.kept_not_null(var))
                                 }
                                 Some(pg_sys::NodeTag::T_Param) => {
-                                    usize::try_from((*arg.cast::<pg_sys::Param>()).paramid)
-                                        .ok()
-                                        .and_then(|id| outputs.get(id.checked_sub(1)?))
-                                        .is_some_and(|output| self.never_null(output))
+                                    let output =
+                                        super::index((*arg.cast::<pg_sys::Param>()).paramid)
+                                            .wrapping_sub(1);
+                                    outputs.get(output).is_some_and(|o| self.never_null(o))
+                                        || returned_not_null(subselect, output)
                                 }
                                 Some(pg_sys::NodeTag::T_Const) => {
                                     !(*arg.cast::<pg_sys::Const>()).constisnull
@@ -128,6 +141,22 @@ impl Walker<'_> {
                             }
                         })
             })
+        }
+    }
+
+    /// Whether the `WHERE` of `var`'s level leaves out the rows where it is NULL.
+    ///
+    /// SAFETY: `var` is a valid Var of the innermost level or one above.
+    unsafe fn kept_not_null(&self, var: *mut pg_sys::Var) -> bool {
+        // SAFETY: a valid Var, copied to be read as one of its own level.
+        unsafe {
+            let Some(at) = self.level_of((*var).varlevelsup as usize) else {
+                // walk: n/a(a Var past the outermost level: never built)
+                return false;
+            };
+            let mut own = *var;
+            own.varlevelsup = 0;
+            tested_not_null(self.levels[at].query, (&raw mut own).cast())
         }
     }
 
@@ -474,4 +503,19 @@ impl Walker<'_> {
     }
 
     // ── Var resolution ──────────────────────────────────────────────────────
+}
+
+/// Whether the `WHERE` of `subselect` leaves out the rows where its output number
+/// `output` is NULL.
+///
+/// SAFETY: `subselect` is a valid Query.
+unsafe fn returned_not_null(subselect: *mut pg_sys::Query, output: usize) -> bool {
+    // SAFETY: the target list of a valid Query.
+    unsafe {
+        (*subselect).setOperations.is_null()
+            && (*subselect).groupingSets.is_null()
+            && elements::<pg_sys::TargetEntry>((*subselect).targetList)
+                .get(output)
+                .is_some_and(|tle| tested_not_null(subselect, (**tle).expr.cast()))
+    }
 }

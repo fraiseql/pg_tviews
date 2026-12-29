@@ -24,7 +24,8 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
   base type) are still patched.
 - **An embedded TVIEW that decides which rows there are.** With
   `JOIN tv_user u ON … WHERE u.data->>'active' = 'true'` (or a condition in an `ON`,
-  an `EXISTS`, a `DISTINCT ON`, `IS NULL` above a sub-select that outer-joins it), a user becoming active again added no row, and the
+  an `EXISTS`, a `DISTINCT ON`, `IS NULL` above a sub-select that outer-joins it,
+  the `LIMIT` of a `LATERAL`), a user becoming active again added no row, and the
   TVIEW stayed stale. Such a read is now mapped from the definition, like a base
   table's.
 - **A TVIEW embedded twice, or by a key its rows do not always hold.** A definition
@@ -35,8 +36,9 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
   key in a `LEFT JOIN`, a change of the joined row was written into documents that do
   not show it, or failed the write with `Cannot merge into non-object`.
 - **`x IN (SELECT y …)` shown as a value, or under `NOT`, where a side may be `NULL`.** A
-  `NULL` written to `y`, or a set emptied, changed rows that no write reached. Where both
-  sides are `NOT NULL` columns the TVIEW is maintained as before; otherwise the definition
+  `NULL` written to `y`, or a set emptied, changed rows that no write reached. Where neither
+  side may be `NULL` (a `NOT NULL` column, or `IS NOT NULL` in the `WHERE`) the TVIEW is
+  maintained as before; otherwise the definition
   is refused, or goes through the `uncascaded_policy` it declares. Write `EXISTS` instead.
 - **A condition inside a `LATERAL` that a `NULL` meets**, on a table outer-joined beside
   it, missed the rows without a match: it no longer maps a write.
