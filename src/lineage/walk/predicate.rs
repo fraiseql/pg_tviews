@@ -172,15 +172,16 @@ impl Walker<'_> {
         unsafe { !(*query).groupingSets.is_null() }
     }
 
-    /// Whether `resolved` is a NOT NULL column that no outer join walked so far
-    /// NULL-extends, in every branch of a UNION.
+    /// Whether `resolved` is a column NOT NULL, or tested by the `WHERE` of a level
+    /// below, that no outer join walked so far NULL-extends, in every branch of a UNION.
     fn never_null(&self, resolved: &Resolved) -> bool {
         match resolved {
             Resolved::Col(c) => {
                 let relid = Oid::from(self.graph.occurrences[c.occ].relid);
                 !self.null_extended(c.occ)
-                    // SAFETY: a catalog lookup by OID and attribute number.
-                    && unsafe { super::nodes::never_null(relid, c.attnum) }
+                    && (self.tested.contains(&(c.occ, c.attnum))
+                        // SAFETY: a catalog lookup by OID and attribute number.
+                        || unsafe { super::nodes::never_null(relid, c.attnum) })
             }
             Resolved::Alt(terms, holes) => {
                 holes.is_empty() && terms.iter().all(|term| self.never_null(term))

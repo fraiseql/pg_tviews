@@ -287,7 +287,7 @@ view. It holds when, for each `r_i`:
 (a) `L_i` is `U`'s key as `r_i` reads it, or equal to it on every row `r_i` contributes to: by
 equalities that must hold there, not by one an outer join may leave unmet;
 (b) nothing else of `U` decides which rows of `V` exist, or which of several is chosen: no
-condition, `DISTINCT ON` order, grouping or window reads another column of `r_i`, and none
+condition, `DISTINCT ON` order, grouping, window, `LIMIT` or set-returning output reads another column of `r_i`, and none
 reads a column that is NULL only because `r_i` matched nothing (`LEFT JOIN … IS NULL`):
 one of the nullable side `r_i` is on, or of a side whose own condition reads `r_i`, whatever
 level of the definition holds the join and whatever level the condition, and through whatever
@@ -332,7 +332,7 @@ holds of a condition that keeps rows when true, whether it is then false or NULL
 `x` nor any `y` can be NULL: a NULL `y` turns every false into NULL, and `x IN` of a NULL `x` is
 false over no row and NULL over any. Never NULL is a column whose `NOT NULL` is validated, which
 no outer join or grouping set leaves out, or one the `WHERE` of its own level tests with `IS NOT
-NULL`: a row where it is NULL is then in neither state. A condition a NULL-extended row could meet maps
+NULL` or another condition a NULL does not meet: a row where it is NULL is then in neither state. A condition a NULL-extended row could meet maps
 nothing either, the joins around a `LATERAL` counted. What maps nothing goes through the policy
 (`all_keys`).
 *Assumes* PG11 for the constraint: dropping it, on the table or one it inherits from, re-derives

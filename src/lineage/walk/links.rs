@@ -5,7 +5,8 @@
 //! A column is a link when a level reads it in a join or filter condition, a
 //! GROUP BY (other than the identity's level grouped by the identity), a
 //! DISTINCT, a window's PARTITION BY or ORDER BY, LIMIT/OFFSET or the ORDER BY of a
-//! level under it, an aggregate's FILTER, the arguments of a function in FROM, or a
+//! level under it, an aggregate's FILTER, an output that returns a set, the arguments of
+//! a function in FROM, or a
 //! subquery expression compared in one of those; the TVIEW's key is one too. A
 //! read this cannot follow to columns (an aggregate compared above its level, a
 //! whole-row reference, a set operation that removes duplicates) makes every
@@ -166,8 +167,8 @@ unsafe fn link_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
 }
 
 /// Those of [`link_nodes`] that are no condition of the join tree: HAVING, DISTINCT (ON) with the ORDER BY that picks its
-/// rows, windows, LIMIT/OFFSET and the ORDER BY under it, aggregate FILTERs and the
-/// arguments of functions in FROM.
+/// rows, windows, LIMIT/OFFSET and the ORDER BY under it, aggregate FILTERs, outputs that return a
+/// set and the arguments of functions in FROM.
 ///
 /// SAFETY: `query` is a valid Query.
 unsafe fn choosing_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
@@ -196,6 +197,10 @@ unsafe fn choosing_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
         }
         for tle in elements::<pg_sys::TargetEntry>((*query).targetList) {
             aggregate_filters((*tle).expr.cast(), &mut nodes);
+            // As many rows as the set it returns, none when that is empty.
+            if (*query).hasTargetSRFs && pg_sys::expression_returns_set((*tle).expr.cast()) {
+                nodes.push((*tle).expr.cast());
+            }
         }
         aggregate_filters((*query).havingQual, &mut nodes);
         for rte in elements::<pg_sys::RangeTblEntry>((*query).rtable) {

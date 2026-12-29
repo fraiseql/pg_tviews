@@ -1,7 +1,8 @@
 //! Helpers over query nodes: opaque levels, casts, set operations, quoting.
 
 use super::{
-    Column, Oid, Resolved, Sql, TViewError, cstr, elements, list_len, pg_guard, pg_sys, tag,
+    Column, HashSet, Oid, Resolved, Sql, TViewError, cstr, elements, list_len, pg_guard, pg_sys,
+    tag,
 };
 
 /// Why a level's occurrences sit under a window function.
@@ -334,23 +335,64 @@ pub(super) unsafe fn tested_sublinks(node: *mut pg_sys::Node, out: &mut Vec<*mut
     unsafe { walker(node, std::ptr::from_mut(out).cast()) };
 }
 
-/// Whether the `WHERE` of `query` keeps no row where `expr` is NULL: it holds
-/// `<expr> IS NOT NULL`, as written there.
+/// The columns `(rtindex, attno)` of `query`'s level that its `WHERE` leaves no NULL
+/// of: it tests them with `IS NOT NULL`, or with a condition a NULL does not meet
+/// (`n > 0`).
+///
+/// SAFETY: `query` is a valid Query.
+pub(super) unsafe fn tested_columns(query: *mut pg_sys::Query) -> HashSet<(usize, i16)> {
+    let mut columns = HashSet::new();
+    // SAFETY: the WHERE of a valid Query, copied before its operators are completed;
+    // the sets are indexed by range table entry, their members by attribute.
+    unsafe {
+        if (*query).jointree.is_null() || (*(*query).jointree).quals.is_null() {
+            return columns;
+        }
+        let quals =
+            pg_sys::copyObjectImpl((*(*query).jointree).quals.cast()).cast::<pg_sys::Node>();
+        pg_sys::fix_opfuncids(quals);
+        let found = pg_sys::find_nonnullable_vars(quals);
+        for (varno, attributes) in elements::<pg_sys::Bitmapset>(found).into_iter().enumerate() {
+            let mut member = -1;
+            loop {
+                member = pg_sys::bms_next_member(attributes, member);
+                if member < 0 {
+                    break;
+                }
+                let Ok(attno) = i16::try_from(member + pg_sys::FirstLowInvalidHeapAttributeNumber)
+                else {
+                    // walk: n/a(an attribute number fits in i16)
+                    continue;
+                };
+                // A merged join column stands for several: none is tested.
+                if attno > 0
+                    && let [read] = super::base_reads(query, varno, attno)[..]
+                {
+                    columns.insert(read);
+                }
+            }
+        }
+    }
+    columns
+}
+
+/// Whether the `WHERE` of `query` keeps no row where `expr` is NULL: a column of
+/// [`tested_columns`], or an expression it tests with `IS NOT NULL`, as written.
 ///
 /// SAFETY: `expr` is a valid expression of `query`'s level.
 pub(super) unsafe fn tested_not_null(query: *mut pg_sys::Query, expr: *mut pg_sys::Node) -> bool {
     // SAFETY: the WHERE of a valid Query; checked by tag before each cast.
     unsafe {
+        let expr = strip_relabel(expr);
+        if tag(expr) == Some(pg_sys::NodeTag::T_Var) {
+            let var = expr.cast::<pg_sys::Var>();
+            return (*var).varlevelsup == 0
+                && super::base_read(query, var)
+                    .is_some_and(|read| tested_columns(query).contains(&read));
+        }
         if (*query).jointree.is_null() || pg_sys::contain_volatile_functions(expr) {
             return false;
         }
-        let column = |node: *mut pg_sys::Node| {
-            (tag(node) == Some(pg_sys::NodeTag::T_Var))
-                .then(|| node.cast::<pg_sys::Var>())
-                .filter(|var| (**var).varlevelsup == 0)
-                .and_then(|var| super::base_read(query, var))
-        };
-        let expr = strip_relabel(expr);
         super::conjuncts((*(*query).jointree).quals)
             .into_iter()
             .any(|qual| {
@@ -358,11 +400,9 @@ pub(super) unsafe fn tested_not_null(query: *mut pg_sys::Query, expr: *mut pg_sy
                     return false;
                 }
                 let test = qual.cast::<pg_sys::NullTest>();
-                let tested = strip_relabel((*test).arg.cast());
                 (*test).nulltesttype == pg_sys::NullTestType::IS_NOT_NULL
                     && !(*test).argisrow
-                    && (pg_sys::equal(tested.cast(), expr.cast())
-                        || column(tested).is_some_and(|c| column(expr) == Some(c)))
+                    && pg_sys::equal(strip_relabel((*test).arg.cast()).cast(), expr.cast())
             })
     }
 }

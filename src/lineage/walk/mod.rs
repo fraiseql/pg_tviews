@@ -88,6 +88,7 @@ pub fn analyze(view_oid: Oid, ctx: &Context<'_>) -> TViewResult<QueryGraph> {
         wanted: None,
         identity_level: false,
         nullable: HashSet::new(),
+        tested: HashSet::new(),
         open_read: None,
         unions: 0,
         link_sublinks: HashSet::new(),
@@ -357,6 +358,9 @@ struct Walker<'c> {
     /// Occurrences on the nullable side of an outer join walked so far: their
     /// columns may be NULL-extended where a predicate above reads them.
     nullable: HashSet<usize>,
+    /// `(occurrence, attnum)` of the columns the `WHERE` of a level walked leaves no
+    /// NULL of, for the levels above it ([`nodes::tested_columns`]).
+    tested: HashSet<(usize, i16)>,
     /// The read of another TVIEW whose backing view is being walked.
     open_read: Option<usize>,
     /// UNIONs entered so far: the next one's number.
@@ -473,7 +477,7 @@ use collect::{
 use nodes::{
     Cast, WINDOW_REASON, equality, in_clause, is_equality, is_required_sublink, opaque_reason,
     output_position, positive_sublinks, quote_literal, setop_leaves, strip_casts,
-    strip_json_relabel, strip_relabel, term_sql, tested_not_null, tested_sublinks,
+    strip_json_relabel, strip_relabel, term_sql, tested_columns, tested_not_null, tested_sublinks,
     top_opaque_reason, unnest_array, windows_partitioned,
 };
 pub use wholerow::{WholeRead, WholeReads, whole_reads};

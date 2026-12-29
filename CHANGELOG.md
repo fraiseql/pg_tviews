@@ -25,7 +25,7 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
 - **An embedded TVIEW that decides which rows there are.** With
   `JOIN tv_user u ON … WHERE u.data->>'active' = 'true'` (or a condition in an `ON`,
   an `EXISTS`, a `DISTINCT ON`, `IS NULL` above a sub-select that outer-joins it,
-  the `LIMIT` of a `LATERAL`), a user becoming active again added no row, and the
+  the `LIMIT` of a `LATERAL`, a set-returning function over its array), a user becoming active again added no row, and the
   TVIEW stayed stale. Such a read is now mapped from the definition, like a base
   table's.
 - **A TVIEW embedded twice, or by a key its rows do not always hold.** A definition

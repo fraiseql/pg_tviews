@@ -95,6 +95,12 @@ SELECT pg_tviews_create('tv_agg', $$
     SELECT p.pk_post AS pk_agg, p.id, jsonb_build_object('c',
                (SELECT count(*) FILTER (WHERE o.k IN (SELECT n FROM tb_set)) FROM tb_post o WHERE o.pk_post = p.pk_post)) AS data
       FROM tb_post p $$);
+CREATE VIEW set_of_n AS SELECT n FROM tb_set WHERE n IS NOT NULL;
+SELECT pg_tviews_create('tv_below', $$
+    SELECT pk_post AS pk_below, id, jsonb_build_object('view', r IN (SELECT n FROM set_of_n),
+               'cte', r IN (WITH s AS (SELECT n FROM tb_set WHERE n > 0) SELECT n FROM s),
+               'union', r NOT IN (SELECT n FROM tb_set WHERE n > 1 UNION ALL SELECT m FROM tb_set)) AS data
+      FROM tb_post $$, '{"uncascaded_policy": "full_refresh"}');
 -- The NULLs of one side left out, not those of the other; or NULL taken for true.
 SELECT pg_tviews_create('tv_where_one', $$
     SELECT pk_post AS pk_where_one, id, jsonb_build_object('in', k IN
@@ -104,12 +110,17 @@ SELECT pg_tviews_create('tv_where_or', $$
     SELECT pk_post AS pk_where_or, id, jsonb_build_object('in', r IN
                (SELECT n FROM tb_set WHERE n IS NOT NULL OR m > 0)) AS data FROM tb_post $$,
     '{"uncascaded_policy": "full_refresh"}');
+SELECT pg_tviews_create('tv_below_outer', $$
+    SELECT pk_post AS pk_below_outer, id, jsonb_build_object('in', r IN
+               (SELECT s.n FROM tb_post q LEFT JOIN set_of_n s ON s.n = q.r),
+               'union', r IN (SELECT n FROM tb_set WHERE n > 1 UNION ALL SELECT n FROM tb_set)) AS data
+      FROM tb_post $$, '{"uncascaded_policy": "full_refresh"}');
 SELECT pg_tviews_create('tv_untrue', $$
     SELECT pk_post AS pk_untrue, id, jsonb_build_object('in', coalesce(r IN (SELECT n FROM tb_set), true),
                'case', CASE WHEN r NOT IN (SELECT n FROM tb_set) THEN 1 END) AS data FROM tb_post $$,
     '{"uncascaded_policy": "full_refresh"}');
-SELECT expect_kind(tv, 'mapped') FROM unnest(ARRAY['tv_where', 'tv_where_value', 'tv_case', 'tv_true', 'tv_agg']) tv;
-SELECT expect_kind(tv, 'all_keys') FROM unnest(ARRAY['tv_where_one', 'tv_where_or', 'tv_untrue']) tv;
+SELECT expect_kind(tv, 'mapped') FROM unnest(ARRAY['tv_where', 'tv_where_value', 'tv_case', 'tv_true', 'tv_agg', 'tv_below']) tv;
+SELECT expect_kind(tv, 'all_keys') FROM unnest(ARRAY['tv_where_one', 'tv_where_or', 'tv_below_outer', 'tv_untrue']) tv;
 SELECT expect_kind(tv, 'all_keys') FROM unnest(ARRAY['tv_value', 'tv_left', 'tv_not', 'tv_outer', 'tv_outer_set']) tv;
 SELECT expect_kind(tv, 'mapped') FROM unnest(ARRAY['tv_mapped', 'tv_mapped_not', 'tv_filter', 'tv_or']) tv;
 

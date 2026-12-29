@@ -6,7 +6,8 @@ use super::{
     Place, Resolved, Role, Root, RteInfo, Scope, TViewError, TViewResult, WINDOW_REASON,
     WalkedIdentity, Walker, conjuncts, cstr, elements, in_clause, is_required_sublink, list_len,
     opaque_reason, output_position, pg_sys, quote_if_needed, referenced_columns, setop_leaves,
-    sql_occs, tag, top_opaque_reason, unnest_array, view_query, windows_partitioned,
+    sql_occs, tag, tested_columns, top_opaque_reason, unnest_array, view_query,
+    windows_partitioned,
 };
 
 impl Walker<'_> {
@@ -326,6 +327,12 @@ impl Walker<'_> {
     ) -> Vec<Resolved> {
         // SAFETY: fields of a valid Query; its target entries belong to it.
         unsafe {
+            let at = self.levels.len() - 1;
+            for (entry, attno) in tested_columns(query) {
+                if let Resolved::Col(c) = self.resolve_at(entry, attno, at) {
+                    self.tested.insert((c.occ, c.attnum));
+                }
+            }
             let grouped = (*query).hasAggs || !(*query).groupClause.is_null();
             let tles = elements::<pg_sys::TargetEntry>((*query).targetList);
             // A grouping set leaves the columns it doesn't group by NULL.

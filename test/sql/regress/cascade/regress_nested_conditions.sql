@@ -108,6 +108,15 @@ SELECT pg_tviews_create('tv_passed_limit', $$
       FROM tb_post p LEFT JOIN (tb_link l JOIN tv_user u ON u.pk_user = l.fk_user) ON l.pk_link = p.fk_link
      CROSS JOIN LATERAL (SELECT 1 FROM tb_note LIMIT coalesce(l.n * 0, 1)) z $$,
     '{"uncascaded_policy": "full_refresh"}');
+-- A set-returning function in a SELECT list: no row over an empty set.
+SELECT pg_tviews_create('tv_set', $$
+    SELECT p.pk_post AS pk_set, p.id, p.fk_user, jsonb_build_object('t', p.title) AS data
+      FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+     CROSS JOIN LATERAL (SELECT jsonb_array_elements(CASE WHEN u.data->>'name' = 'u1' THEN '[]' ELSE '[1]' END::jsonb)) z $$);
+SELECT pg_tviews_create('tv_set_exists', $$
+    SELECT p.pk_post AS pk_set_exists, p.id, p.fk_user, jsonb_build_object('t', p.title) AS data
+      FROM tb_post p JOIN tv_user u ON u.pk_user = p.fk_user
+     WHERE EXISTS (SELECT jsonb_array_elements(CASE WHEN u.data->>'name' = 'u1' THEN '[]' ELSE '[1]' END::jsonb)) $$);
 -- The same, only shown: the embed decides nothing and stays propagated.
 SELECT pg_tviews_create('tv_shown', $$
     SELECT p.pk_post AS pk_shown, p.id, p.fk_user, jsonb_build_object('u', u.data, 'n', l.n) AS data
@@ -141,7 +150,7 @@ DO $$
 DECLARE tv text;
 BEGIN
     FOREACH tv IN ARRAY ARRAY['tv_sub', 'tv_cte', 'tv_view', 'tv_lateral', 'tv_beside', 'tv_beside_lateral',
-        'tv_passed', 'tv_passed_cte', 'tv_passed_max', 'tv_passed_max_cte',
+        'tv_set', 'tv_set_exists', 'tv_passed', 'tv_passed_cte', 'tv_passed_max', 'tv_passed_max_cte',
         'tv_passed_group', 'tv_passed_scalar', 'tv_passed_scalar_max', 'tv_passed_limit'] LOOP
         IF kind(tv) IS DISTINCT FROM 'mapped' THEN
             RAISE EXCEPTION 'FAIL: % decides rows by tv_user, read as %', tv, kind(tv);
@@ -154,6 +163,10 @@ BEGIN
     END LOOP;
 END $$;
 
+UPDATE tb_user SET name = 'again' WHERE pk_user = 1;
+SELECT fresh('a set no longer empty');
+UPDATE tb_user SET name = 'u1' WHERE pk_user = 1;
+SELECT fresh('the set empty again');
 DELETE FROM tb_user WHERE pk_user = 1;
 SELECT fresh('a user deleted');
 INSERT INTO tb_user (pk_user, name) VALUES (1, 'again');
