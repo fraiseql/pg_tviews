@@ -110,26 +110,33 @@ UPDATE tb_user SET name = 'carol2' WHERE pk_user = 3;
 COMMIT;
 SELECT assert_fresh('explicit transaction');
 
--- A definition reading an aggregate without projecting the column joined to its
--- key is rejected: nothing could route a group change to its rows.
+-- No output column of tv_note carries the group key: a write of the aggregate's
+-- source maps to its rows by the definition.
 CREATE TABLE tb_note (
     pk_note BIGINT PRIMARY KEY,
     id      UUID NOT NULL DEFAULT gen_random_uuid(),
     fk_user BIGINT NOT NULL REFERENCES tb_user
 );
-DO $$
+INSERT INTO tb_note (pk_note, fk_user) VALUES (1, 1), (2, 3), (3, 3);
+CREATE TABLE tv_note AS
+SELECT n.pk_note, n.id, jsonb_build_object('summary', s.data) AS data
+FROM tb_note n JOIN tv_user_summary s ON s.pk_user_summary = n.fk_user;
+CREATE FUNCTION assert_notes_fresh(step TEXT) RETURNS VOID LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_tviews_create('tv_note', $v$
-        SELECT n.pk_note, n.id, s.data
-        FROM tb_note n JOIN tv_user_summary s ON s.pk_user_summary = n.fk_user
-    $v$);
-    RAISE EXCEPTION '#126 FAIL: tv_note was created';
-EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM NOT LIKE '%reads aggregate TVIEW ''user_summary''%' THEN
-        RAISE;
+    IF EXISTS ((SELECT * FROM tv_note EXCEPT SELECT * FROM tviews.public__tv_note)
+               UNION ALL
+               (SELECT * FROM tviews.public__tv_note EXCEPT SELECT * FROM tv_note)) THEN
+        RAISE EXCEPTION '#126 FAIL (%): tv_note is stale', step;
     END IF;
 END $$;
-SELECT must(to_regclass('tv_note') IS NULL, 'rejected create left no tv_note');
+INSERT INTO tb_order (pk_order, fk_user, total) VALUES (50, 3, 7);
+SELECT assert_notes_fresh('a group changes');
+DELETE FROM tb_order WHERE fk_user = 3;
+SELECT assert_notes_fresh('a group disappears');
+INSERT INTO tb_order (pk_order, fk_user, total) VALUES (51, 3, 9);
+SELECT assert_notes_fresh('a group appears');
+SELECT must((SELECT count(*) = 2 FROM tv_note WHERE data->'summary'->>'total' = '9'),
+            'both notes show the group');
 
 -- The recorded lookup columns, and an index for the one that is not the pk.
 SELECT must((SELECT (SELECT jsonb_object_agg(e->>'entity', e->'lookups') FROM jsonb_array_elements(plan->'embeds') e) FROM pg_tview_meta WHERE entity = 'user')

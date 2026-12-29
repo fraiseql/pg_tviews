@@ -88,6 +88,7 @@ pub fn analyze(view_oid: Oid, ctx: &Context<'_>) -> TViewResult<QueryGraph> {
         wanted: None,
         identity_level: false,
         nullable: HashSet::new(),
+        open_read: None,
         unions: 0,
         link_sublinks: HashSet::new(),
     };
@@ -150,8 +151,40 @@ struct Flags {
     via_tview: Option<String>,
     in_sublink: bool,
     opaque_level: Option<String>,
+    /// What the level's rows decide of the TVIEW's.
+    role: Role,
     /// Inside a CTE the view never uses: its tables cannot change the output.
     unread: bool,
+}
+
+/// What the rows of a query level decide of the TVIEW's rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Role {
+    /// Rows of the TVIEW come from them.
+    #[default]
+    Rows,
+    /// The same, while the outputs of the TVIEW's own SELECT are walked.
+    Outputs,
+    /// Inside a sub-select that is a value of the TVIEW's own SELECT: they decide
+    /// which value is shown, never which rows exist.
+    Value,
+    /// Inside a sub-select a condition may hold without: `NOT EXISTS`, `NOT IN`,
+    /// one under `OR` or in a join's `ON`.
+    Negatable,
+}
+
+impl Role {
+    /// The role inside a sub-select of this level, compared in a condition or
+    /// another place that chooses rows (`compared`), and whose rows that needs
+    /// (`required`).
+    const fn of_sublink(self, compared: bool, required: bool) -> Self {
+        match self {
+            Self::Value | Self::Negatable => self,
+            Self::Rows | Self::Outputs if compared && !required => Self::Negatable,
+            Self::Outputs if !compared => Self::Value,
+            Self::Rows | Self::Outputs => Self::Rows,
+        }
+    }
 }
 
 /// A column a Var stands for once views and subqueries are seen through.
@@ -213,16 +246,10 @@ fn sql_occs(sql: &Sql) -> Vec<usize> {
 
 #[derive(Debug, Clone)]
 enum RteInfo {
+    /// A table, or the table of another TVIEW: an occurrence.
     Base(usize),
     Outputs(Vec<Resolved>),
     Join(*mut pg_sys::List),
-    /// The table of another TVIEW: an occurrence like a base table's, and
-    /// an equality on its key says where it is embedded.
-    Tview {
-        entity: String,
-        relid: Oid,
-        occ: usize,
-    },
     Other,
 }
 
@@ -248,6 +275,10 @@ struct Level {
     /// CTE. Every `varlevelsup` and `ctelevelsup` resolves along it, through
     /// [`Walker::level_of`].
     cte_parent: Option<usize>,
+    /// Per range table entry, the TVIEW reads found under it.
+    reads: Vec<std::ops::Range<usize>>,
+    /// Per outer join walked so far, the range table entries of its nullable side.
+    nullable: Vec<HashSet<usize>>,
 }
 
 /// Where a predicate comes from, which says in which directions it must hold.
@@ -303,6 +334,8 @@ struct Walker<'c> {
     /// Occurrences on the nullable side of an outer join walked so far: their
     /// columns may be NULL-extended where a predicate above reads them.
     nullable: HashSet<usize>,
+    /// The read of another TVIEW whose backing view is being walked.
+    open_read: Option<usize>,
     /// UNIONs entered so far: the next one's number.
     unions: usize,
     /// The subquery expressions compared in link positions (by address): their
@@ -376,6 +409,8 @@ impl Clone for Level {
             rtes: self.rtes.clone(),
             link: self.link,
             cte_parent: self.cte_parent,
+            reads: self.reads.clone(),
+            nullable: self.nullable.clone(),
         }
     }
 }
@@ -392,6 +427,7 @@ fn list_len(list: *mut pg_sys::List) -> usize {
 
 mod collect;
 mod data;
+mod decides;
 mod deparse;
 pub mod dialect;
 mod expr;
@@ -407,7 +443,7 @@ mod wholerow;
 
 use crate::utils::ident::quote_if_needed;
 use collect::{
-    base_read, collect_functions, collect_params, collect_sublinks, collect_vars,
+    base_read, base_reads, collect_functions, collect_params, collect_sublinks, collect_vars,
     column_read_counts, const_text, has_sublink, referenced_columns, relation_entry,
 };
 use nodes::{

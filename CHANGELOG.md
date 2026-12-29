@@ -16,6 +16,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `data` was patched with the integer; the view gives a string. Such a column now
   recomputes the row. Casts that keep the JSON (`varchar` to `text`, a domain to its
   base type) are still patched.
+- **An embedded TVIEW that decides which rows there are.** With
+  `JOIN tv_user u ON … WHERE u.data->>'active' = 'true'` (or a condition in an `ON`,
+  an `EXISTS`, a `DISTINCT ON`), a user becoming active again added no row, and the
+  TVIEW stayed stale. Such a read is now mapped from the definition, like a base
+  table's.
+- **A TVIEW embedded twice, or by a key its rows do not always hold.** A definition
+  reading `tv_user` as author and as editor followed one of the two when only one key
+  was projected; the key of an outer-joined table, `NULL` where that table has no row,
+  was taken for the embedded row's.
+- **A patch writes only the documents that show the row.** With a condition beside the
+  key in a `LEFT JOIN`, a change of the joined row was written into documents that do
+  not show it, or failed the write with `Cannot merge into non-object`.
+
+### Changed
+
+- **An aggregate TVIEW may be embedded without projecting its key.** The definition was
+  refused; its rows are now found by a mapping query.
+- **Some embedded TVIEWs are mapped, no longer propagated.** Those of the fixes above:
+  `tviews.registry.cascade_kinds` shows them as `mapped`, and their writes need an index
+  on the base table's reference column. A plain embed, by a projected key and under no
+  other condition, is unchanged.
 
 ## [0.1.0-beta.45] - 2026-12-08
 

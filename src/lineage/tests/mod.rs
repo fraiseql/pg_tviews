@@ -55,7 +55,8 @@ fn graph(occurrences: Vec<Occurrence>, conjuncts: Vec<Conjunct>, key: Column) ->
         identity: None,
         set_operation: false,
         virtual_columns: std::collections::BTreeSet::new(),
-        tview_keys: BTreeMap::new(),
+        tview_reads: vec![],
+        outer_joins: vec![],
         data: None,
         outputs: vec![],
         links: std::collections::BTreeSet::new(),
@@ -190,7 +191,8 @@ fn an_opaque_top_level_without_a_root_is_all_keys_with_the_reason() {
         identity: None,
         set_operation: false,
         virtual_columns: std::collections::BTreeSet::new(),
-        tview_keys: BTreeMap::new(),
+        tview_reads: vec![],
+        outer_joins: vec![],
         data: None,
         outputs: vec![],
         links: std::collections::BTreeSet::new(),
@@ -333,6 +335,17 @@ fn the_changed_side_of_a_lookup_needs_no_index() {
 
 // ── embeds of other TVIEWs ─────────────────────────────────
 
+/// A read of TVIEW `entity` whose key is `key`, joined by it and by nothing else.
+fn read(entity: &str, occs: std::ops::Range<usize>, key: Column) -> TviewRead {
+    TviewRead {
+        entity: entity.into(),
+        occs,
+        keys: vec![key],
+        joined: true,
+        ..TviewRead::default()
+    }
+}
+
 /// `tb_user u` (0) joined to the backing view of `user_summary`, whose key is
 /// `tb_order.fk_user` (1), projecting `outputs`.
 fn summary_graph(join: Vec<Conjunct>, outputs: Vec<(&str, Column)>) -> QueryGraph {
@@ -341,8 +354,7 @@ fn summary_graph(join: Vec<Conjunct>, outputs: Vec<(&str, Column)>) -> QueryGrap
         join,
         col(0, "pk_user"),
     );
-    g.tview_keys
-        .insert("user_summary".into(), vec![col(1, "fk_user")]);
+    g.tview_reads = vec![read("user_summary", 1..2, col(1, "fk_user"))];
     g.outputs = outputs
         .into_iter()
         .map(|(name, c)| (name.to_string(), Some(c)))
@@ -363,42 +375,118 @@ fn an_embed_is_found_through_an_equality_with_its_key() {
     );
 }
 
+/// `tb_doc d` (0) LEFT JOIN `tv_user a` (1) ON `a.pk_user = d.fk_author`, and
+/// LEFT JOIN `tv_user e` (2) ON `e.pk_user = d.fk_editor`, projecting both.
+fn doc_graph() -> QueryGraph {
+    let mut g = graph(
+        vec![occ(1, "tb_doc"), occ(2, "tv_user"), occ(2, "tv_user")],
+        vec![
+            eq(col(1, "pk_user"), col(0, "fk_author"), true, false),
+            eq(col(2, "pk_user"), col(0, "fk_editor"), true, false),
+        ],
+        col(0, "pk_doc"),
+    );
+    g.tview_reads = vec![
+        read("user", 1..2, col(1, "pk_user")),
+        read("user", 2..3, col(2, "pk_user")),
+    ];
+    g.outer_joins = [(1, "fk_author"), (2, "fk_editor")]
+        .map(|(o, fk)| OuterJoin {
+            nullable: BTreeSet::from([o]),
+            on: Some((vec![col(o, "pk_user")], col(0, fk))),
+            within: None,
+        })
+        .to_vec();
+    g.outputs = vec![
+        ("pk_doc".into(), Some(col(0, "pk_doc"))),
+        ("author".into(), Some(col(0, "fk_author"))),
+        ("fk_editor".into(), Some(col(0, "fk_editor"))),
+    ];
+    g
+}
+
+const NO_LOOKUP: [&str; 0] = [];
+
+fn lookups(g: &QueryGraph, entity: &str) -> Vec<String> {
+    g.embed_lookups().remove(entity).unwrap_or_default()
+}
+
 #[test]
 fn an_embed_lookup_uses_the_output_name() {
-    // tb_post p JOIN tv_tag_count c ON p.fk_author = c.pk_tag_count, `p.fk_author AS author`
-    let mut g = graph(vec![occ(1, "tb_post")], vec![], col(0, "pk_post"));
-    g.tview_keys
-        .insert("tag_count".into(), vec![col(0, "fk_author")]);
-    g.outputs = vec![
-        ("pk_post".into(), Some(col(0, "pk_post"))),
-        ("author".into(), Some(col(0, "fk_author"))),
-    ];
-    assert_eq!(
-        g.embed_lookups(),
-        BTreeMap::from([("tag_count".to_string(), vec!["author".to_string()])])
-    );
+    let mut g = doc_graph();
+    g.tview_reads.pop();
+    assert_eq!(lookups(&g, "user"), ["author"]);
 }
 
 #[test]
 fn an_embed_read_twice_has_both_lookups() {
-    // tb_doc d JOIN tv_user a ON a.pk_user = d.fk_author JOIN tv_user e ON e.pk_user = d.fk_editor
-    let mut g = graph(vec![occ(1, "tb_doc")], vec![], col(0, "pk_doc"));
-    g.tview_keys.insert(
-        "user".into(),
-        vec![col(0, "fk_author"), col(0, "fk_editor")],
-    );
-    g.outputs = vec![
-        ("pk_doc".into(), Some(col(0, "pk_doc"))),
-        ("fk_author".into(), Some(col(0, "fk_author"))),
-        ("fk_editor".into(), Some(col(0, "fk_editor"))),
-    ];
-    assert_eq!(
-        g.embed_lookups(),
-        BTreeMap::from([(
-            "user".to_string(),
-            vec!["fk_author".to_string(), "fk_editor".to_string()]
-        )])
-    );
+    assert_eq!(lookups(&doc_graph(), "user"), ["author", "fk_editor"]);
+}
+
+#[test]
+fn one_read_without_a_lookup_leaves_its_tview_none() {
+    let mut g = doc_graph();
+    g.outputs.pop();
+    assert_eq!(lookups(&g, "user"), NO_LOOKUP);
+}
+
+#[test]
+fn a_read_that_decides_more_than_its_key_has_no_lookup() {
+    let mut g = doc_graph();
+    g.tview_reads[1].decides = true;
+    assert_eq!(lookups(&g, "user"), NO_LOOKUP);
+}
+
+#[test]
+fn an_output_equal_only_where_an_outer_join_matches_is_no_lookup() {
+    // … LEFT JOIN tb_person p (3) ON p.pk_person = d.fk_author, projecting p.pk_person
+    let mut g = doc_graph();
+    g.tview_reads.pop();
+    g.occurrences.push(occ(3, "tb_person"));
+    let mut join = eq(col(3, "pk_person"), col(0, "fk_author"), true, false);
+    join.b_to_a = Maps::IfMatched;
+    g.conjuncts.push(join);
+    g.outputs = vec![("ref".into(), Some(col(3, "pk_person")))];
+    assert_eq!(lookups(&g, "user"), NO_LOOKUP);
+    // An inner join holds on every row.
+    g.conjuncts.last_mut().unwrap().b_to_a = Maps::Yes;
+    assert_eq!(lookups(&g, "user"), ["ref"]);
+}
+
+#[test]
+fn a_read_inside_an_embedded_view_is_covered_by_it() {
+    let mut g = doc_graph();
+    g.tview_reads[1].entity = "team".into();
+    // The team's view reads tv_user under a filter.
+    g.occurrences.push(occ(2, "tv_user"));
+    g.tview_reads.push(TviewRead {
+        decides: true,
+        within: Some(1),
+        ..read("user", 3..4, col(3, "pk_user"))
+    });
+    assert_eq!(lookups(&g, "user"), ["author"]);
+    g.tview_reads[1].decides = true;
+    assert_eq!(lookups(&g, "user"), NO_LOOKUP);
+}
+
+#[test]
+fn a_document_is_patched_only_where_its_key_shows_it() {
+    let mut g = doc_graph();
+    // Read twice: the changed document may be the other one's.
+    assert!(g.patchable_embeds().is_empty());
+    g.tview_reads.pop();
+    let user = BTreeSet::from(["user".to_string()]);
+    assert_eq!(g.patchable_embeds(), user);
+    // `ON a.pk_user = d.fk_author AND d.flag`: a row may hold the key without it.
+    g.outer_joins[0].on = None;
+    assert!(g.patchable_embeds().is_empty());
+    // The TVIEW's own key is NULL there.
+    g.outputs[1].1 = Some(col(1, "pk_user"));
+    assert_eq!(g.patchable_embeds(), user);
+    // An inner join leaves no such row.
+    g.outputs[1].1 = Some(col(0, "fk_author"));
+    g.outer_joins.clear();
+    assert_eq!(g.patchable_embeds(), user);
 }
 
 #[test]

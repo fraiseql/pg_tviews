@@ -51,7 +51,6 @@ impl Registration<'_> {
         };
         crate::ddl::uncascaded::report(&qualified, &uncascaded);
         let plan = &self.derivation.plan;
-        super::derive::aggregate_embeds(lineage, self.entity)?;
         let lookups = embed_lookups(plan);
         let mut indexes = if replace && crate::catalog::indexes::unrecorded(table_oid)? {
             adopted_indexes(table_oid, &tview, self.columns, &lookups)?

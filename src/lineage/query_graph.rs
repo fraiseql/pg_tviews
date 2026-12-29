@@ -228,11 +228,11 @@ pub struct QueryGraph {
     /// `(occurrence, attnum)` of the virtual generated columns among the keys and
     /// equalities: NULL in the rows a trigger sees, so never read off one.
     pub virtual_columns: std::collections::BTreeSet<(usize, i16)>,
-    /// Every other TVIEW the view reads (its backing view or its table, found by
-    /// OID), with the base columns equal to its `pk_<entity>`: the column its key
-    /// stands for in its backing view, or one an equality with its table's key
-    /// names.
-    pub tview_keys: BTreeMap<String, Vec<Column>>,
+    /// Every read of another TVIEW, by its table or its backing view (found by
+    /// OID), in walk order: a read inside another TVIEW's view follows that one.
+    pub tview_reads: Vec<TviewRead>,
+    /// The outer joins, in walk order.
+    pub outer_joins: Vec<OuterJoin>,
     /// The output columns of the backing view's own SELECT (none for a set
     /// operation), with the base column each stands for.
     pub outputs: Vec<(String, Option<Column>)>,
@@ -298,6 +298,41 @@ pub struct DataEmbed {
     /// The base column of its level the document is read from (the walk's
     /// own numbering), for counting its other reads.
     pub read: Option<(usize, i16)>,
+}
+
+/// One read of another TVIEW, by its table or its backing view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TviewRead {
+    pub entity: String,
+    /// The occurrences it reads: its table, or those of its backing view (empty
+    /// while the walk is inside that view).
+    pub occs: std::ops::Range<usize>,
+    /// The columns its `pk_<entity>` stands for: one, or one per branch of a
+    /// UNION in its view. Empty when no column carries it.
+    pub keys: Vec<Column>,
+    /// Its key is compared with a column (always, for a backing view).
+    pub joined: bool,
+    /// Something other than the equality with its key decides, by what the
+    /// TVIEW holds, which rows exist or which are chosen: a condition on its
+    /// other columns, an order by them, a negated read. A row it changes may
+    /// then hold its key neither before nor after.
+    pub decides: bool,
+    /// The read whose backing view this one is inside.
+    pub within: Option<usize>,
+}
+
+/// An outer join: what its nullable side holds, and what matches a row of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OuterJoin {
+    /// The occurrences it NULL-extends.
+    pub nullable: std::collections::BTreeSet<usize>,
+    /// Its whole condition, when the nullable side is one table or one TVIEW
+    /// and the condition one equality with it: the columns compared there (one,
+    /// or one per branch of a UNION), and the column on the other side. A row
+    /// matches then exactly when the other column holds a value found there.
+    pub on: Option<(Vec<Column>, Column)>,
+    /// The TVIEW read whose backing view it is in.
+    pub within: Option<usize>,
 }
 
 /// The identity the walk found: the output column, and the base column it stands

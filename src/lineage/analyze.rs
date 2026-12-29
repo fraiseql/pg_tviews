@@ -18,10 +18,6 @@ pub struct Lineage {
     /// no unique key covers is refused instead, at create. Its rows are
     /// recomputed, never patched, and a key returned twice is refused (ADR 0216).
     pub keys_may_repeat: bool,
-    /// The aggregate TVIEWs the view reads, each with the output column
-    /// equal to its key, if any: no `fk_<aggregate>` column propagates a
-    /// change of one of its groups, this column does.
-    pub aggregate_embeds: Vec<(String, Option<String>)>,
     /// The functions it calls that may read tables it cannot see (not immutable,
     /// outside `pg_catalog`), as `(oid, schema.name(argument types))`.
     pub functions: Vec<(u32, String)>,
@@ -30,6 +26,9 @@ pub struct Lineage {
     /// Every other TVIEW it reads, with the output columns equal to that TVIEW's
     /// key (none when no output carries it).
     pub tview_reads: BTreeMap<String, Vec<String>>,
+    /// The TVIEWs whose changed document is written into the rows embedding them
+    /// ([`super::QueryGraph::patchable_embeds`]).
+    pub patchable: BTreeSet<String>,
     /// The TVIEWs it reads whose rows are named by a column other than
     /// `pk_<entity>` (DISTINCT ON): the key it joins on is not theirs.
     pub keyed_otherwise: BTreeSet<String>,
@@ -56,8 +55,6 @@ pub struct Registered {
     pub mapped: std::collections::HashSet<u32>,
     /// The base tables a write to which refreshes it in full.
     pub full_refresh: std::collections::HashSet<u32>,
-    /// An aggregate TVIEW (declared group keys).
-    pub aggregate: bool,
     /// Its rows are named by a column other than `pk_<entity>` (DISTINCT ON).
     pub keyed_otherwise: bool,
 }
@@ -112,10 +109,11 @@ impl Lineage {
                 } else {
                     EmbedKind::Nested
                 };
-                // A document placed at two paths has no single path to patch,
-                // nor one read elsewhere too.
+                // A document placed at two paths has no single path to patch, nor
+                // one read elsewhere too, nor one a row holding its key may leave
+                // out.
                 let path = match placements.as_slice() {
-                    [one] if one.only_in_data => one.path.clone(),
+                    [one] if one.only_in_data && self.patchable.contains(child) => one.path.clone(),
                     _ => Vec::new(),
                 };
                 Embed {
@@ -516,7 +514,6 @@ pub fn analyze(
     let mut tview_views: HashMap<pgrx::pg_sys::Oid, String> = HashMap::new();
     // Per other TVIEW: the tables it maps, and those it refreshes in full.
     let mut mapped_by: HashMap<String, (HashSet<u32>, HashSet<u32>)> = HashMap::new();
-    let mut aggregates: Vec<String> = Vec::new();
     let mut keyed_otherwise: BTreeSet<String> = BTreeSet::new();
     for other in others.iter().cloned() {
         if other.keyed_otherwise {
@@ -525,9 +522,6 @@ pub fn analyze(
         tview_tables.insert(other.table_oid, other.entity.clone());
         if other.entity == entity {
             continue;
-        }
-        if other.aggregate {
-            aggregates.push(other.entity.clone());
         }
         tview_views.insert(other.view_oid, other.entity.clone());
         mapped_by.insert(other.entity, (other.mapped, other.full_refresh));
@@ -554,18 +548,7 @@ pub fn analyze(
 
     let functions = function_signatures(&graph.untracked_functions).map_err(catalog)?;
 
-    // The aggregate TVIEWs the view reads embed through the output equal to their
-    // key.
     let tview_reads = graph.embed_lookups();
-    let mut lookups = tview_reads.clone();
-    let aggregate_embeds: Vec<(String, Option<String>)> = aggregates
-        .into_iter()
-        .filter_map(|a| {
-            lookups
-                .remove(&a)
-                .map(|columns| (a, columns.first().cloned()))
-        })
-        .collect();
     // A TVIEW read with an output column equal to its key is embedded: a refresh
     // of its rows finds the parents by that column.
     let embeds: Vec<&str> = tview_reads
@@ -636,10 +619,10 @@ pub fn analyze(
         tables,
         keys_may_repeat: keys_may_repeat(&graph, view_oid, &identity, &tview_tables)?,
         identity,
-        aggregate_embeds,
         functions,
         time_reads: graph.time_reads.clone(),
         tview_reads,
+        patchable: graph.patchable_embeds(),
         keyed_otherwise,
         data: graph.data,
         references,

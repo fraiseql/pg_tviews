@@ -1,9 +1,8 @@
 //! Join and filter conditions: what they equate, and where they apply.
 
 use super::{
-    Conjunct, Flags, Link, Maps, Origin, Resolved, RteInfo, Site, TViewResult, Walker,
-    collect_params, collect_sublinks, collect_vars, conjuncts, cstr, elements, equality,
-    has_sublink, is_equality, pg_sys, strip_relabel, tag,
+    Conjunct, Flags, Link, Maps, Origin, Resolved, Role, Site, TViewResult, Walker, collect_params,
+    collect_sublinks, collect_vars, conjuncts, equality, has_sublink, pg_sys, tag,
 };
 
 impl Walker<'_> {
@@ -46,12 +45,22 @@ impl Walker<'_> {
                     (*sublink).subLinkType,
                     pg_sys::SubLinkType::EXISTS_SUBLINK | pg_sys::SubLinkType::ANY_SUBLINK
                 );
+            let link = self.link_sublinks.contains(&(sublink as usize));
             let inner = Flags {
                 in_sublink: true,
+                role: flags.role.of_sublink(link, required),
                 ..flags.clone()
             };
+            let first_read = self.graph.tview_reads.len();
             let outputs = self.level(subselect, &inner, Link::Sublink { required })?;
             self.sublink_links(sublink, &outputs);
+            if link
+                && inner.role != Role::Value
+                && (*sublink).subLinkType != pg_sys::SubLinkType::EXISTS_SUBLINK
+            {
+                let reads = first_read..self.graph.tview_reads.len();
+                self.decided_by_outputs(&outputs, reads, required);
+            }
             // `x IN (SELECT y …)`: x = y holds for the matching row.
             if (*sublink).subLinkType == pg_sys::SubLinkType::ANY_SUBLINK {
                 for test in conjuncts((*sublink).testexpr) {
@@ -72,7 +81,6 @@ impl Walker<'_> {
     pub(super) unsafe fn predicate(&mut self, qual: *mut pg_sys::Node, origin: Origin<'_>) {
         // SAFETY: read-only checks of a valid expression.
         unsafe {
-            self.tview_key_equality(qual);
             if matches!(origin, Origin::None)
                 || pg_sys::contain_mutable_functions(qual)
                 || has_sublink(qual)
@@ -84,60 +92,6 @@ impl Walker<'_> {
                 return;
             }
             self.add_conjuncts(qual, &sites, &|_| None, origin, true);
-        }
-    }
-
-    /// `<tv table>.pk_<entity> = <column>`: the column carries the key of the
-    /// TVIEW whose table this level reads.
-    ///
-    /// SAFETY: `qual` is a valid expression of the innermost level.
-    pub(super) unsafe fn tview_key_equality(&mut self, qual: *mut pg_sys::Node) {
-        // SAFETY: checked by tag before each cast; RTE lists of valid levels.
-        unsafe {
-            if tag(qual) != Some(pg_sys::NodeTag::T_OpExpr)
-                || !is_equality((*qual.cast::<pg_sys::OpExpr>()).opno)
-            {
-                return;
-            }
-            let args = elements::<pg_sys::Node>((*qual.cast::<pg_sys::OpExpr>()).args);
-            // walk: U not an equality of two columns: it equates no TVIEW key
-            let [l, r] = args[..] else { return };
-            let (l, r) = (strip_relabel(l), strip_relabel(r));
-            if tag(l) != Some(pg_sys::NodeTag::T_Var) || tag(r) != Some(pg_sys::NodeTag::T_Var) {
-                return;
-            }
-            for (key, other) in [(l, r), (r, l)] {
-                let (key, other) = (key.cast::<pg_sys::Var>(), other.cast::<pg_sys::Var>());
-                let Some(entity) = self.tview_key_of(key) else {
-                    // walk: n/a(a column holding no TVIEW's key: nothing to record)
-                    continue;
-                };
-                if let Resolved::Col(c) = self.resolve_var(other, (*other).varlevelsup as usize) {
-                    self.graph.tview_keys.entry(entity).or_default().push(c);
-                }
-            }
-        }
-    }
-
-    /// The entity whose TVIEW table `var` reads the key `pk_<entity>` of.
-    ///
-    /// SAFETY: `var` is a valid Var of the innermost level or one above.
-    pub(super) unsafe fn tview_key_of(&self, var: *mut pg_sys::Var) -> Option<String> {
-        // SAFETY: fields of a valid Var; RTE lists of valid levels.
-        unsafe {
-            // walk: n/a(a Var, level or entry out of range: never built)
-            let index = self.level_of((*var).varlevelsup as usize)?;
-            // walk: n/a(a Var, level or entry out of range: never built)
-            let rtindex = usize::try_from((*var).varno).ok()?;
-            let Some(RteInfo::Tview { entity, relid, .. }) =
-                self.levels[index].rtes.get(rtindex.wrapping_sub(1))
-            else {
-                // walk: n/a(a column of no TVIEW: no key)
-                return None;
-            };
-            (cstr(pg_sys::get_attname(*relid, (*var).varattno, true))
-                == crate::lineage::plan::key_column(entity))
-            .then(|| entity.clone())
         }
     }
 

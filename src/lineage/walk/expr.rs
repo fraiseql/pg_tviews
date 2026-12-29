@@ -33,7 +33,7 @@ impl Walker<'_> {
                 return Resolved::Opaque;
             }
             match level.rtes.get(rtindex.wrapping_sub(1)) {
-                Some(RteInfo::Base(occ) | RteInfo::Tview { occ, .. }) => {
+                Some(RteInfo::Base(occ)) => {
                     let relid = Oid::from(self.graph.occurrences[*occ].relid);
                     Resolved::Col(Column {
                         occ: *occ,

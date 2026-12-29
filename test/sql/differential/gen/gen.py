@@ -20,6 +20,13 @@ each kind tagged with the productions of docs/reference/dialect.toml it exercise
   join      inner and LEFT joins up the fk_ chain (depth <= 3), parent columns
             copied flat or as a nested object
   embed     another TVIEW's data, joined on its key (TVIEW over TVIEW)
+  decide    another TVIEW whose rows decide which rows exist or are chosen: a
+            filter on its data (WHERE, ON), an anti-join, a DISTINCT ON ordered by
+            its data, the lookup column read through an outer join
+  twice     another TVIEW read twice: beside a condition on it, by its table and
+            its backing view, or as two documents
+  optional  a LEFT JOIN with a condition besides its key, on the root, the joined
+            row or the table in between: rows hold the key and show nothing
   subagg    scalar subquery aggregates over a child table (count, sum, max)
   array     jsonb_agg of the children in a correlated subquery, ordered
   union     UNION ALL of two tables, the second keyed by its negated pk
@@ -136,6 +143,9 @@ KINDS = [
     "plain",
     "join",
     "embed",
+    "decide",
+    "twice",
+    "optional",
     "subagg",
     "array",
     "union",
@@ -166,6 +176,9 @@ KIND_PRODUCTIONS = {
     "via": ["plain"],
     "join": ["join", "copied-parent"],
     "embed": ["embedded-tview"],
+    "decide": ["embedded-tview-decides"],
+    "twice": ["embedded-tview-twice"],
+    "optional": ["optional-join"],
     "subagg": ["correlated-subquery"],
     "array": ["correlated-subquery", "order-rule"],
     "union": ["union"],
@@ -247,7 +260,6 @@ class Shape:
     needs: list[str]
     # the table whose pk keys one row of this TVIEW (an embeddable shape), or None
     keyed_by: Table | None
-    aggregate: bool = False
     # its rows read rows of every tenant (a lookup, or a TVIEW embedding one):
     # the visibility oracle compares its keys only
     keys_only: bool = False
@@ -673,10 +685,6 @@ class Case:
         key = "pk_" + tv[3:]
         left = self.chance(0.6)
         extra = self.extra_cols("t", t)
-        if s.aggregate and f"t.{fk.column}" not in extra:
-            # an embedded aggregate is routed through the projected join column
-            # (refused with 0A000 otherwise, docs/user-guides/aggregate-tviews.md)
-            extra += f", t.{fk.column}"
         sql = (
             f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}{extra}, "
             f"jsonb_build_object({self.obj('t', t)}, {lit(fk.parent.entity)}, v.data)"
@@ -688,6 +696,162 @@ class Case:
         if self.chance(0.8):
             shape.after = self.writeback(tv, key, t, fk)
         return shape
+
+    def embeddable(self) -> list[tuple[Table, str, Shape]]:
+        """(table, its column, TVIEW): each TVIEW a row of the table can join by
+        that column, a reference or the row's own key."""
+        return [
+            (t, column, s)
+            for t in self.tables
+            for column, keyed_by in [
+                *((fk.column, fk.parent) for fk in t.fks),
+                (t.pk, t),
+            ]
+            for s in self.shapes
+            if s.keyed_by is keyed_by and s.expect is None
+        ]
+
+    def document_condition(self, alias: str) -> str:
+        """A condition on an embedded document that its writes flip."""
+        return f"length({alias}.data::text) % 2 = {self.rng.randint(0, 1)}"
+
+    def shape_decide(self) -> Shape | None:
+        r = self.rng
+        options = self.embeddable()
+        if not options:
+            return None
+        t, column, s = r.choice(options)
+        tv = self.tv_name(f"{t.entity}_d")
+        key = "pk_" + tv[3:]
+        lookup = f"t.{column} AS ref, " if self.chance(0.8) else ""
+        on = f"v.{s.key} = t.{column}"
+        doc = f"jsonb_build_object({self.obj('t', t)}, 'doc', v.data) AS data"
+        alone = f"jsonb_build_object({self.obj('t', t)}) AS data"
+        head = f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
+        root = f"\n  FROM {t.name} t"
+        cond = self.document_condition("v")
+        forms = ["where", "on", "not_exists", "anti_join", "exists"]
+        parents = [fk for fk in t.fks if fk.column == column]
+        if t.fks:
+            forms.append("chosen")
+        if parents:
+            forms.append("outer_key")
+        form = r.choice(forms)
+        if form == "where":
+            sql = head + lookup + doc + f"{root}\n  JOIN {s.tv} v ON {on}"
+            sql += self.where([cond])
+        elif form == "on":
+            sql = (
+                head + lookup + doc + f"{root}\n  LEFT JOIN {s.tv} v ON {on} AND {cond}"
+            )
+        elif form == "anti_join":
+            sql = head + lookup + alone + f"{root}\n  LEFT JOIN {s.tv} v ON {on}"
+            sql += self.where([f"v.{s.key} IS NULL"])
+        elif form in ("not_exists", "exists"):
+            conds = f"{on} AND {cond}" if self.chance(0.5) else on
+            negated = "NOT " if form == "not_exists" else ""
+            sql = head + lookup + alone + root
+            sql += self.where(
+                [f"{negated}EXISTS (SELECT 1 FROM {s.tv} v WHERE {conds})"]
+            )
+        elif form == "outer_key":
+            # The projected key is the parent's, NULL where its row is missing.
+            fk = parents[0]
+            missing = self.soft("p", fk.parent) or f"p.{fk.parent.pk} % 2 = 0"
+            sql = (
+                f"{head}p.{fk.parent.pk} AS ref, {doc}{root}\n"
+                f"  LEFT JOIN {fk.parent.name} p ON p.{fk.parent.pk} = t.{fk.column}"
+                + f" AND {missing}"
+                + f"\n  LEFT JOIN {s.tv} v ON {on}"
+            )
+        else:
+            fk = r.choice(t.fks)
+            p = fk.parent
+            sql = (
+                f"SELECT DISTINCT ON (t.{fk.column}) t.{fk.column} AS {key}, "
+                f"p.id{self.tenant_col('p')}, {lookup}{doc}{root}\n"
+                f"  JOIN {p.name} p ON p.{p.pk} = t.{fk.column}\n"
+                f"  JOIN {s.tv} v ON {on}\n"
+                f"  ORDER BY t.{fk.column}, v.data::text, t.{t.pk}"
+            )
+            return Shape(tv, key, sql, {}, [s.tv], None, keys_only=s.keys_only)
+        return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+
+    def shape_twice(self) -> Shape | None:
+        r = self.rng
+        options = self.embeddable()
+        if not options:
+            return None
+        t, column, s = r.choice(options)
+        # The second read: by another column naming its rows, or the same one.
+        other = r.choice([c for u, c, z in options if u is t and z is s])
+        tv = self.tv_name(f"{t.entity}_t")
+        key = "pk_" + tv[3:]
+        second = r.choice([s.tv, f"tviews.public__{s.tv}"])
+        lookup = f"t.{column} AS ref, "
+        if self.chance(0.5):
+            lookup += f"t.{other} AS ref2, "
+        parts = f"{self.obj('t', t)}, 'doc', v.data"
+        joins = f"  LEFT JOIN {s.tv} v ON v.{s.key} = t.{column}"
+        cond = None
+        form = r.choice(["condition", "value", "document"])
+        if form == "condition":
+            cond = (
+                f"EXISTS (SELECT 1 FROM {second} w WHERE w.{s.key} = t.{other} "
+                f"AND {self.document_condition('w')})"
+            )
+        else:
+            joins += f"\n  LEFT JOIN {second} w ON w.{s.key} = t.{other}"
+            parts += ", 'other', " + (
+                "w.data" if form == "document" else "length(w.data::text)"
+            )
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, {lookup}"
+            f"jsonb_build_object({parts}) AS data\n  FROM {t.name} t\n{joins}"
+            + self.where([cond])
+        )
+        return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+
+    def shape_optional(self) -> Shape | None:
+        r = self.rng
+        roots = [t for t in self.tables if t.fks]
+        if not roots:
+            return None
+        t = r.choice(roots)
+        fk = r.choice(t.fks)
+        p = fk.parent
+        tv = self.tv_name(f"{t.entity}_o")
+        key = "pk_" + tv[3:]
+        cond = r.choice(
+            [
+                f"t.{t.pk} % 2 = 0",
+                f"p.{p.pk} % 2 = 0",
+                *(
+                    [f"t.{c}" for c in t.cols_of(("bool",))]
+                    + [f"p.{c}" for c in p.cols_of(("bool",))]
+                ),
+            ]
+        )
+        parts = f"{self.obj('t', t)}, {lit(p.entity)}, jsonb_build_object({self.obj('p', p)})"
+        embedded = [s for s in self.shapes if s.keyed_by is p and s.expect is None]
+        needs, keys_only = [], False
+        joined = f"{p.name} p ON p.{p.pk} = t.{fk.column}"
+        if embedded and "p." not in cond and self.chance(0.5):
+            s = r.choice(embedded)
+            needs, keys_only = [s.tv], s.keys_only
+            parts = f"{self.obj('t', t)}, {lit(p.entity)}, p.data"
+            joined = f"{s.tv} p ON p.{s.key} = t.{fk.column}"
+        joins = f"  LEFT JOIN {joined} AND {cond}"
+        if not needs and p.fks:
+            up = r.choice(p.fks)
+            g = up.parent
+            joins += f"\n  LEFT JOIN {g.name} g ON g.{g.pk} = p.{up.column}"
+            parts += f", 'up', jsonb_build_object({self.obj('g', g)})"
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, t.{fk.column}, "
+            f"jsonb_build_object({parts}) AS data\n  FROM {t.name} t\n{joins}"
+        )
+        return Shape(tv, key, sql, {}, needs, t, keys_only=keys_only)
 
     def writeback(self, tv: str, key: str, t: Table, fk: Fk) -> list[str]:
         """A user trigger on the embedding TVIEW's table that marks, once, the
@@ -931,7 +1095,7 @@ class Case:
         options = {}
         if self.chance(0.5):
             options = {"group_keys": {c.name: fk.column, p.name: p.pk}}
-        return Shape(tv, key, sql, options, [], p, aggregate=True)
+        return Shape(tv, key, sql, options, [], p)
 
     def shape_last(self) -> Shape | None:
         r = self.rng
@@ -1204,7 +1368,11 @@ class Case:
         )
         soft = self.where([self.soft("x", t)])
         if form.startswith("cte"):
-            spelled = {"cte": "", "cte_not": "NOT MATERIALIZED ", "cte_mat": "MATERIALIZED "}
+            spelled = {
+                "cte": "",
+                "cte_not": "NOT MATERIALIZED ",
+                "cte_mat": "MATERIALIZED ",
+            }
             sql = f"WITH x AS {spelled[form]}({inner})\n{out}  FROM x{soft}"
             productions = ["cte"]
         else:

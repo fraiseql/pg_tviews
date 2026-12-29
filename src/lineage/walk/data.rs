@@ -407,6 +407,7 @@ impl Walker<'_> {
                 Link::From,
             );
             self.set_operation_links((*query).setOperations);
+            let first_read = self.graph.tview_reads.len();
             let mut leaves = Vec::new();
             setop_leaves((*query).setOperations, &mut leaves)?;
             let width = list_len((*query).targetList);
@@ -448,6 +449,9 @@ impl Walker<'_> {
             })();
             self.levels.pop();
             result?;
+            if super::links::removes_duplicates((*query).setOperations) {
+                self.decided_by_all(first_read..self.graph.tview_reads.len(), flags);
+            }
             Ok(columns
                 .into_iter()
                 .map(|(terms, holes)| {

@@ -2,8 +2,8 @@
 
 use super::{
     Column, Flags, HashSet, IdentityKind, Level, Link, MAX_DEPTH, Occurrence, Oid, Origin, Piece,
-    Resolved, Root, RteInfo, Scope, TViewError, TViewResult, WINDOW_REASON, WalkedIdentity, Walker,
-    conjuncts, cstr, elements, in_clause, is_required_sublink, list_len, opaque_reason,
+    Resolved, Role, Root, RteInfo, Scope, TViewError, TViewResult, WINDOW_REASON, WalkedIdentity,
+    Walker, conjuncts, cstr, elements, in_clause, is_required_sublink, list_len, opaque_reason,
     output_position, pg_sys, quote_if_needed, referenced_columns, setop_leaves, sql_occs, tag,
     top_opaque_reason, unnest_array, view_query, windows_partitioned,
 };
@@ -228,9 +228,12 @@ impl Walker<'_> {
                     // walk: n/a(an entry this level reads no column of: nothing wanted of it)
                     None => Some(HashSet::new()),
                 };
+                let first_read = self.graph.tview_reads.len();
                 let info = self.rte(rte, flags);
                 self.wanted = None;
+                let reads = first_read..self.graph.tview_reads.len();
                 self.current().rtes.push(info?);
+                self.current().reads.push(reads);
             }
             let jointree = (*query).jointree;
             if !jointree.is_null() {
@@ -241,6 +244,14 @@ impl Walker<'_> {
             // only recorded.
             let unread = Flags {
                 unread: true,
+                ..flags.clone()
+            };
+            let output = Flags {
+                role: if identity_level {
+                    Role::Outputs
+                } else {
+                    flags.role
+                },
                 ..flags.clone()
             };
             let skipped: Vec<bool> = elements::<pg_sys::TargetEntry>((*query).targetList)
@@ -254,7 +265,7 @@ impl Walker<'_> {
                 .into_iter()
                 .zip(&skipped)
             {
-                let tle_flags = if *skip { &unread } else { flags };
+                let tle_flags = if *skip { &unread } else { &output };
                 self.sublinks((*tle).expr.cast(), tle_flags, false)?;
             }
             self.sublinks((*query).havingQual, flags, false)?;
@@ -455,6 +466,8 @@ impl Walker<'_> {
             rtes,
             link,
             cte_parent,
+            reads: Vec::new(),
+            nullable: Vec::new(),
         });
     }
 
@@ -585,7 +598,6 @@ impl Walker<'_> {
             }
             b'r' | b'p' if self.ctx.tview_tables.contains_key(&relid) => {
                 let entity = self.ctx.tview_tables[&relid].clone();
-                self.graph.tview_keys.entry(entity.clone()).or_default();
                 self.graph.occurrences.push(Occurrence {
                     relid: relid.to_u32(),
                     relname,
@@ -599,7 +611,8 @@ impl Walker<'_> {
                     tview_table: Some(entity.clone()),
                 });
                 let occ = self.graph.occurrences.len() - 1;
-                Ok(RteInfo::Tview { entity, relid, occ })
+                self.table_read(&entity, relid, occ, flags);
+                Ok(RteInfo::Base(occ))
             }
             b'r' | b'p' | b'm' | b'f' | b'S' => {
                 self.graph.occurrences.push(Occurrence {
@@ -646,34 +659,25 @@ impl Walker<'_> {
                 };
                 // SAFETY: the view query is a fresh copy.
                 let query = unsafe { view_query(relid)? };
+                let read = self
+                    .ctx
+                    .tview_views
+                    .get(&relid)
+                    .map(|entity| (entity, self.open_read(entity, flags)));
                 // SAFETY: a valid, copied Query.
                 let outputs = unsafe { self.level(query, &inner, Link::From)? };
-                if let Some(entity) = self.ctx.tview_views.get(&relid) {
+                if let Some((entity, read)) = read {
                     // SAFETY: the target list of a valid Query.
                     let key = unsafe {
                         output_position(query, &crate::lineage::plan::key_column(entity))
                     };
-                    let columns = match key.and_then(|i| outputs.get(i)) {
-                        Some(Resolved::Col(c)) => vec![c.clone()],
-                        Some(Resolved::Alt(terms, _)) => terms
-                            .iter()
-                            // walk: U a key under a set operation that is no column: no lookup
-                            .filter_map(|t| match t {
-                                Resolved::Col(c) => Some(c.clone()),
-                                // walk: U a key under a set operation that is no column: no
-                                // lookup, the embedding rows are found otherwise
-                                _ => None,
-                            })
-                            .collect(),
-                        // walk: U no output holding the embedded TVIEW's key: no lookup, the
-                        // embedding rows are found otherwise
-                        _ => Vec::new(),
-                    };
-                    self.graph
-                        .tview_keys
-                        .entry(entity.clone())
-                        .or_default()
-                        .extend(columns);
+                    let keys = key
+                        .and_then(|i| outputs.get(i))
+                        .and_then(super::decides::columns_of)
+                        // walk: U no output holding the embedded TVIEW's key: no
+                        // lookup, the embedding rows are found otherwise
+                        .unwrap_or_default();
+                    self.close_read(read, keys);
                 }
                 Ok(RteInfo::Outputs(outputs))
             }
@@ -777,6 +781,7 @@ impl Walker<'_> {
                     }
                     for qual in conjuncts((*from).quals) {
                         self.predicate(qual, Origin::Required);
+                        self.decided_by_condition(qual, Origin::Required, flags);
                         self.guard(qual, None);
                     }
                     // A positive EXISTS / IN conjunct of WHERE must hold for every row.
@@ -800,6 +805,7 @@ impl Walker<'_> {
                             _ => Origin::None,
                         };
                         self.predicate(qual, origin);
+                        self.decided_by_condition(qual, origin, flags);
                         match (*join).jointype {
                             pg_sys::JoinType::JOIN_INNER => self.guard(qual, None),
                             pg_sys::JoinType::JOIN_LEFT => self.guard(qual, Some(&right)),
@@ -809,6 +815,7 @@ impl Walker<'_> {
                         }
                     }
                     self.sublinks((*join).quals, flags, false)?;
+                    self.note_outer_join(join, &left, &right);
                     // Above this join, its nullable side may be NULL-extended.
                     match (*join).jointype {
                         pg_sys::JoinType::JOIN_INNER => {}
@@ -833,7 +840,7 @@ impl Walker<'_> {
     pub(super) fn occurrences_of(&self, rtindex: usize) -> HashSet<usize> {
         let level = self.levels.last().expect("inside a query level");
         match level.rtes.get(rtindex.wrapping_sub(1)) {
-            Some(RteInfo::Base(occ) | RteInfo::Tview { occ, .. }) => HashSet::from([*occ]),
+            Some(RteInfo::Base(occ)) => HashSet::from([*occ]),
             Some(RteInfo::Outputs(outputs)) => outputs.iter().flat_map(Resolved::occs).collect(),
             // walk: n/a(an entry over no table, VALUES, a function, a CTE's self reference,
             // stands for no occurrence)

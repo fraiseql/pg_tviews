@@ -182,7 +182,7 @@ reads (none at all: nothing to patch), the documents that can change are among t
 stored lookup column equals the parent's key, and each changes at most at `p`. Skipping rows
 whose old and new images agree on `c`, and skipping children whose stored value already
 equals the new one, both require **binary** equality of `to_jsonb` values. *Assumes* T4's
-assumptions and no `LEFT JOIN` filter on the parent.
+assumptions, and T15 for each join from the child to the parent.
 *Decided by:* `decide::fanout_patch`.
 *Checked by:* `test/sql/regress/cascade/regress_fanout_patch.sql`,
 `test/sql/regress/direct_patch/regress_fanout_guard.sql`,
@@ -278,6 +278,46 @@ states only; this is its in-transaction counterpart ([concurrency](../concurrenc
 *Decided by:* `src/executor.rs`.
 *Checked by:* `test/sql/differential/gen/run.sh` (its read-back case),
 `test/sql/regress/triggers/regress_ffi_error_unwinds.sql`.
+
+**T14. Embed lookup (complete).** Let `V` read the TVIEW `U` by the reads `r_1 … r_n`, each by
+`tv_U` or its backing view, and let each `r_i` have an output column `L_i` of `V`. If a row `p`
+of `⟦D_V⟧` differs before and after a change of row `k` of `tv_U`, then for some `i`,
+`L_i(p) = k` in the stored row; or row `k` appeared, and `L_i(p) = k` in the new row of the
+view. It holds when, for each `r_i`:
+(a) `L_i` is `U`'s key as `r_i` reads it, or equal to it on every row `r_i` contributes to: by
+equalities that must hold there, not by one an outer join may leave unmet;
+(b) nothing else of `U` decides which rows of `V` exist, or which of several is chosen: no
+condition, `DISTINCT ON` order, grouping or window reads another column of `r_i`, and none
+reads a column that is NULL only because `r_i` matched nothing (`LEFT JOIN … IS NULL`);
+(c) no row of `V` exists because `r_i` matched nothing (`NOT EXISTS`, `NOT IN`, a sub-select
+under `OR` or in a join's `ON`).
+A read inside a sub-select that is a value of `V`'s own `SELECT` decides no row: (b) and (c)
+hold for it. By (b) and (c), a row `p` that `k` does not contribute to, before or after, is the
+same in both states; by (a), one it contributes to holds `k` in the state it does. If that is
+the state after only, `k` appeared: no other change of it makes it contribute.
+When a read of `U` has no such column, no lookup is used for any of them: the change is mapped
+from the definition, as a write to a base table is, and `p` is recomputed. A read inside the
+view of another embedded TVIEW is left to that one, whose own change reaches `p` (induction on
+the TVIEWs in dependency order).
+*Decided by:* `src/lineage/walk/decides.rs`, `src/lineage/classify.rs`.
+*Checked by:* `test/sql/regress/cascade/regress_embed_decides_rows.sql`,
+`test/sql/regress/cascade/regress_embed_read_twice.sql`,
+`test/sql/differential/gen/gen.py` (kinds `decide` and `twice`),
+`test/sql/differential/mutants/S42.mutant`, `test/sql/differential/mutants/S43.mutant`,
+`test/sql/differential/mutants/S44.mutant`.
+
+**T15. Patched row (sound).** A patch writes a changed row's document or fields at one path of
+every row of `tv_V` whose lookup column holds a value `v`. Each of those rows shows, at that
+path, the row whose key is `v`, when `V` reads the TVIEW or the table once and every outer join
+that can leave it out has, as its whole condition, the equality of that key with the lookup
+column; or NULL-extends the lookup column with it. An inner join or a filter needs nothing: the
+row of `tv_V` exists only where they hold. Through a table in between, the same holds of each
+of the two joins. Otherwise the rows are found as before, and recomputed.
+*Decided by:* `src/lineage/classify.rs`.
+*Checked by:* `test/sql/regress/direct_patch/regress_patch_only_shown_rows.sql`,
+`test/sql/regress/cascade/regress_fanout_patch_soundness.sql`,
+`test/sql/differential/gen/gen.py` (kind `optional`),
+`test/sql/differential/mutants/S45.mutant`.
 
 Outside every theorem by statement: `warn` tables, writes with triggers off (PG2's exceptions,
 reported by the health check), and the statements PG11 lists as "neither".

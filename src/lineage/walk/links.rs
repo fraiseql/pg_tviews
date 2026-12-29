@@ -55,7 +55,7 @@ impl Walker<'_> {
         }
         // SAFETY: the clauses and target list of a valid Query.
         unsafe {
-            let mut nodes = link_nodes(query);
+            let mut choosing = choosing_nodes(query);
             let grouped_by_identity = identity_level
                 && (*query).groupingSets.is_null()
                 && match &self.graph.identity {
@@ -69,8 +69,12 @@ impl Walker<'_> {
                     _ => false,
                 };
             if !grouped_by_identity {
-                nodes.extend(clause_exprs(query, (*query).groupClause));
+                choosing.extend(clause_exprs(query, (*query).groupClause));
             }
+            self.decided_by_level(query, flags, &choosing);
+            let mut nodes = choosing;
+            jointree_quals((*query).jointree.cast(), &mut nodes);
+            nodes.retain(|n| !n.is_null());
             // The left side of `x IN (…)` and the like, in a link position, is a
             // comparison of this level.
             let mut tests = Vec::new();
@@ -148,18 +152,28 @@ impl Walker<'_> {
     }
 }
 
-/// The expressions of a level read in link positions, but its GROUP BY: join and
-/// filter conditions, HAVING, DISTINCT (ON) with the ORDER BY that picks its
+/// The expressions of a level read in link positions, but its GROUP BY.
+///
+/// SAFETY: `query` is a valid Query.
+unsafe fn link_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
+    // SAFETY: the clauses of a valid Query.
+    unsafe {
+        let mut nodes = choosing_nodes(query);
+        jointree_quals((*query).jointree.cast(), &mut nodes);
+        nodes.retain(|n| !n.is_null());
+        nodes
+    }
+}
+
+/// Those of [`link_nodes`] that are no condition of the join tree: HAVING, DISTINCT (ON) with the ORDER BY that picks its
 /// rows, windows, the ORDER BY under LIMIT/OFFSET, aggregate FILTERs and the
 /// arguments of functions in FROM.
 ///
 /// SAFETY: `query` is a valid Query.
-unsafe fn link_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
+unsafe fn choosing_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
     // SAFETY: the clauses, target list and range table of a valid Query.
     unsafe {
-        let mut nodes = Vec::new();
-        jointree_quals((*query).jointree.cast(), &mut nodes);
-        nodes.push((*query).havingQual);
+        let mut nodes = vec![(*query).havingQual];
         if (*query).hasDistinctOn {
             nodes.extend(clause_exprs(query, (*query).distinctClause));
             nodes.extend(clause_exprs(query, (*query).sortClause));
@@ -282,7 +296,7 @@ unsafe fn aggregate_filters(node: *mut pg_sys::Node, out: &mut Vec<*mut pg_sys::
 /// Whether a set-operation tree holds an operation other than `UNION ALL`.
 ///
 /// SAFETY: `node` is null or a valid set-operation tree.
-unsafe fn removes_duplicates(node: *mut pg_sys::Node) -> bool {
+pub(super) unsafe fn removes_duplicates(node: *mut pg_sys::Node) -> bool {
     // SAFETY: checked by tag before the cast.
     unsafe {
         if tag(node) != Some(pg_sys::NodeTag::T_SetOperationStmt) {

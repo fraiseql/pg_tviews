@@ -2,7 +2,6 @@
 //! 0203) and the tables no cascade reaches.
 
 use crate::ddl::uncascaded::Declarations;
-use crate::error::TViewError;
 use crate::error::TViewResult;
 use crate::lineage::plan::{LocalPath, TviewPlan};
 use pgrx::pg_sys;
@@ -14,38 +13,6 @@ pub(crate) struct Derivation {
     pub(crate) plan: TviewPlan,
     /// The functions it calls that may read tables and are not declared.
     pub(crate) undeclared_functions: Vec<String>,
-}
-
-/// The aggregate TVIEWs a definition embeds, each mapped to the output
-/// column that carries the value joined to the aggregate's `pk_<aggregate>`.
-/// An aggregate has no `fk_<aggregate>` column to propagate by, so a
-/// change to group `k` refreshes the rows whose column equals `k`.
-///
-/// # Errors
-/// Rejects a definition that reads an aggregate TVIEW without projecting the
-/// column equal to its key: such a TVIEW could never be refreshed when the
-/// aggregate changes.
-pub(crate) fn aggregate_embeds(
-    lineage: &crate::lineage::Lineage,
-    entity_name: &str,
-) -> TViewResult<std::collections::BTreeMap<String, String>> {
-    lineage
-        .aggregate_embeds
-        .iter()
-        .map(|(aggregate, column)| match column {
-            Some(column) => Ok((aggregate.clone(), column.clone())),
-            None => Err(TViewError::DefinitionRefused {
-                reason: format!(
-                    "TVIEW 'tv_{entity_name}' reads aggregate TVIEW '{aggregate}' but no output \
-                     column carries the value it is joined to on pk_{aggregate}, so a change to \
-                     a '{aggregate}' group could not be routed to the rows embedding it. Join \
-                     tv_{aggregate} with an equality on its key (e.g. `LEFT JOIN \
-                     tv_{aggregate} a ON a.pk_{aggregate} = t.pk_{entity_name}`) and project \
-                     the other side of that equality."
-                ),
-            }),
-        })
-        .collect()
 }
 
 /// [`derive`] in an owner frame of `owner`, the TVIEW's owner (or owner-to-be).
@@ -137,7 +104,6 @@ fn derive(
 ) -> TViewResult<Derivation> {
     let others = crate::catalog::registered::all()?;
     let mut lineage = crate::lineage::analyze(frame, entity_name, view_oid, base_tables, &others)?;
-    aggregate_embeds(&lineage, entity_name)?;
     let undeclared_functions =
         crate::ddl::uncascaded::apply_function_reads(entity_name, declarations, &mut lineage)?;
     // Test builds check the read sets against PostgreSQL's plan of the view.

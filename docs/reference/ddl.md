@@ -144,11 +144,18 @@ JOIN tv_user u ON u.pk_user = p.author;
 ```
 
 `tv_user` is then `propagated` in `tviews.registry.cascade_kinds`: a refresh of
-`tv_user` refreshes the posts that embed it, in the same flush. Any other read of
-another TVIEW's table, directly or through views (a view aggregating `tv_line` by
-`order_id`, a correlated subquery on a column other than its key), is traced like a
-read of a base table; a read nothing links to the key goes through the
-`uncascaded_policy`.
+`tv_user` refreshes the posts that embed it, in the same flush. It is `propagated` when
+an output column (`author_pk`) always equals the key the TVIEW is read by, and the read
+only fills in the document: no other column of `tv_user` decides which posts there are,
+in a `WHERE`, an `ON`, an `EXISTS`, a `DISTINCT ON` or a `LIMIT`. When a definition
+reads `tv_user` twice, both reads must be so.
+
+Every other read of another TVIEW (`WHERE u.data->>'active' = 'true'`, a key no output
+column carries, a view aggregating `tv_line` by `order_id`, a correlated subquery on a
+column other than its key) is traced like a read of a base table: `mapped`, or
+`all_keys` under the `uncascaded_policy` when nothing links it to the key. It stays as
+fresh; each write runs a mapping query, which needs an index on the base table's column
+(`tb_post.author`). Creating the TVIEW names a missing one in a `NOTICE`.
 
 ### Columns
 

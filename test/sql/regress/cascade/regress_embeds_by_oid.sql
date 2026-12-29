@@ -75,16 +75,15 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- Read with no output carrying the key: refused, naming the aggregate.
+-- Read with no output carrying the key: its source maps by the definition.
 CREATE TABLE tb_note (pk_note bigint PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(),
                       fk_user bigint NOT NULL REFERENCES tb_user);
+SELECT pg_tviews_create('tv_note', $v$
+    SELECT n.pk_note, n.id, s.data FROM tb_note n JOIN user_summary_def s ON s.pk_user_summary = n.fk_user $v$);
 DO $$ BEGIN
-    PERFORM pg_tviews_create('tv_note', $v$
-        SELECT n.pk_note, n.id, s.data FROM tb_note n JOIN user_summary_def s ON s.pk_user_summary = n.fk_user $v$);
-    RAISE EXCEPTION '#181 FAIL: tv_note was created';
-EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM NOT LIKE '%reads aggregate TVIEW ''user_summary''%' THEN
-        RAISE EXCEPTION '#181 FAIL: tv_note refused for another reason: %', SQLERRM;
+    IF (SELECT e->'lookups' FROM tviews.pg_tview_meta, jsonb_array_elements(plan->'embeds') e
+        WHERE entity = 'note') <> '[]' THEN
+        RAISE EXCEPTION '#181 FAIL: tv_note records a lookup';
     END IF;
 END $$;
 

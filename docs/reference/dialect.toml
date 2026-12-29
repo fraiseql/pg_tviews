@@ -280,6 +280,39 @@ walker = ["src/lineage/analyze.rs"]
 gen = ["embed"]
 
 [[production]]
+id = "embedded-tview-decides"
+axis = "B"
+shape = "Embedded TVIEW that decides which rows exist"
+example = "`JOIN tv_user u ON u.pk_user = p.fk_user WHERE u.data->>'status' = 'active'`, `NOT EXISTS (SELECT 1 FROM tv_user u …)`, `LEFT JOIN tv_user u … WHERE u.pk_user IS NULL`"
+maintained = "row by row (`mapped`): the posts of a refreshed user are found through `tb_post`, not through their stored rows, and recomputed; index `tb_post (fk_user)`"
+tests = ["cascade/regress_embed_decides_rows.sql"]
+differential = []
+walker = ["src/lineage/walk/decides.rs", "src/lineage/classify.rs"]
+gen = ["decide"]
+
+[[production]]
+id = "embedded-tview-twice"
+axis = "B"
+shape = "Embedded TVIEW read more than once"
+example = "`tv_user a ON a.pk_user = p.fk_author`, `tv_user e ON e.pk_user = p.fk_editor`"
+maintained = "row by row: `propagated` when every read has an output column equal to its key (`p.fk_author`, `p.fk_editor`), `mapped` otherwise; the post is recomputed, never patched"
+tests = ["cascade/regress_embed_read_twice.sql"]
+differential = []
+walker = ["src/lineage/classify.rs"]
+gen = ["twice"]
+
+[[production]]
+id = "optional-join"
+axis = "B"
+shape = "LEFT JOIN with a condition besides its key"
+example = "`LEFT JOIN tb_user u ON u.pk_user = p.fk_user AND p.published`"
+maintained = "row by row; a post is recomputed, never patched, since it may hold the user's key without showing the user"
+tests = ["direct_patch/regress_patch_only_shown_rows.sql"]
+differential = []
+walker = ["src/lineage/classify.rs"]
+gen = ["optional"]
+
+[[production]]
 id = "tview-table-read"
 axis = "B"
 shape = "Another TVIEW's table read otherwise (an aggregating view over `tv_line`)"

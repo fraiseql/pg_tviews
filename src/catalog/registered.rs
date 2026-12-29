@@ -15,7 +15,6 @@ pub fn all() -> TViewResult<Vec<Registered>> {
                       WHERE COALESCE(uncascaded_table_policies[pg_catalog.array_position( \
                                 uncascaded_table_oids, u)], uncascaded_policy) \
                             = 'full_refresh'), \
-                group_keys IS NOT NULL, \
                 COALESCE(identity->>'kind' = 'distinct_on', false) \
          FROM {} ORDER BY entity",
         crate::catalog::meta_table()
@@ -52,8 +51,7 @@ pub fn all() -> TViewResult<Vec<Registered>> {
             view_oid,
             mapped,
             full_refresh,
-            aggregate: row.get::<bool>(6)?.unwrap_or(false),
-            keyed_otherwise: row.get::<bool>(7)?.unwrap_or(false),
+            keyed_otherwise: row.get::<bool>(6)?.unwrap_or(false),
         }))
     })?;
     Ok(rows.into_iter().flatten().collect())
