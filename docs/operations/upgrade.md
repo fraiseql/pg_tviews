@@ -79,7 +79,9 @@ Do it in each database that has the extension.
    `statement_timeout` that runs out, or a cancel, aborts the whole update instead.
    It re-derives every TVIEW's plan and triggers from its definition inside the update,
    each in its owner's frame ([owner frame](../security/architecture.md#owner-frame)):
-   the role running the update runs none of a TVIEW's code. The rows are not touched.
+   the role running the update runs none of a TVIEW's code. The rows are not touched,
+   unless the previous release may have left some stale: those TVIEWs are rebuilt
+   ([below](#rows-the-previous-release-left-stale)).
    The update does not depend on any TVIEW: one that cannot be re-derived is left to
    re-register, and the update completes and names it in a WARNING
    ([below](#what-the-update-leaves-behind)).
@@ -99,6 +101,38 @@ Do it in each database that has the extension.
    ```
    The `reregister` component (an `ERROR`) names every TVIEW the update left to
    re-register; the `invalid` component names them too, as refusing reads.
+
+### Rows the previous release left stale
+
+0.1.0-beta.45 could leave rows of these definitions with old values, without an error:
+
+- one column under two keys of `data` (`'name', name, 'label', name`);
+- a column through a cast that changes its JSON (`rank::oid`, `kind::regclass`);
+- an embedded TVIEW that decides which rows there are (`WHERE u.data->>'status' =
+  'active'`, the same in an `ON` or an `EXISTS`, a `DISTINCT ON` ordered by it), or read
+  twice;
+- an embed whose key column is `NULL` where another outer-joined table has no row.
+
+The update rebuilds every TVIEW whose plan changes for one of these reasons, and those
+that read it, and names them in a WARNING. A cache of their documents outside the
+database is to be dropped. A rebuilt TVIEW is locked against readers until the update
+commits; one a reader holds past `lock_timeout` is left to re-register, which rebuilds it.
+
+To know before the update which rows are wrong, compare each TVIEW with its definition,
+at about the cost of a full refresh's read; `pg_tviews_refresh` repairs it until the next
+such write:
+
+```sql
+SELECT * FROM tviews.pg_tviews_verify('tv_post');
+SELECT tviews.pg_tviews_refresh('tv_post');
+```
+
+On 0.1.0-beta.45, `pg_tviews_verify` fails, or shows a wrong row, for a TVIEW with a
+column named `t` or `v`.
+
+An embed that decides rows is maintained from the next write on by a mapping query,
+which needs an index on the base table's reference column (`tb_post.fk_user`): create a
+missing one before the writers resume.
 
 ### What the update leaves behind
 

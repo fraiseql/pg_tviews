@@ -31,7 +31,7 @@ SELECT pg_tviews_create('tv_post', $$
 SELECT assert_fresh('tv_post', 'pk_post', 'pg_tviews_create');
 
 SELECT must((SELECT count(*) FROM tviews.pg_tview_meta WHERE entity = 'post') = 1, 'no pg_tview_meta row for post');
-SELECT must((SELECT (plan->>'version')::int = 3
+SELECT must((SELECT (plan->>'version')::int = 4
                     AND jsonb_typeof(plan->'tables') = 'array'
                     AND jsonb_typeof(plan->'paths') = 'array'
              FROM tviews.pg_tview_meta WHERE entity = 'post'),

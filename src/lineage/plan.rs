@@ -7,12 +7,10 @@ use super::{IdentityKind, Lineage, TableKind};
 use pgrx::pg_sys::Oid;
 use serde::{Deserialize, Serialize};
 
-/// The version this library writes. It also reads version 1, a plan without
-/// references, and version 2, one without the columns its rows are linked by
-/// (what the upgrade scripts of earlier releases write before they re-derive);
-/// a plan of any other version is re-derived by `ALTER EXTENSION pg_tviews
-/// UPDATE`, never read.
-pub const PLAN_VERSION: u32 = 3;
+/// The version this library writes, and the only one it reads: it goes up with the
+/// plan's shape, and with what a definition's plan must say. A plan of any other
+/// version is re-derived by `ALTER EXTENSION pg_tviews UPDATE`.
+pub const PLAN_VERSION: u32 = 4;
 
 /// What a TVIEW's definition says about propagating writes to its rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

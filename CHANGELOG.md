@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Update from beta.45: some TVIEWs may hold rows with old values.** The first five fixes
+below are of rows that stayed stale without an error. `ALTER EXTENSION pg_tviews UPDATE`
+rebuilds the TVIEWs concerned and names them; drop a cache of their documents. To look
+before updating, run `tviews.pg_tviews_verify(<tview>)`; `tviews.pg_tviews_refresh(<tview>)`
+repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#rows-the-previous-release-left-stale).
+
 ### Fixed
 
 - **A column under several keys of `data` is updated under each.** With
@@ -43,12 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the base table's reference column. A plain embed, by a projected key and under no
   other condition, is unchanged.
 
+- **Catalog revision 17, plan version 4.** Writes to the TVIEWs' base tables are refused
+  between installing the package and `ALTER EXTENSION pg_tviews UPDATE`.
+
 ### Internal
 
 - **The generated shapes draw what had escaped them.** Embeds that decide which rows
   there are, TVIEWs embedded twice, optional joins, a column under two keys or through a
   cast, columns named as pg_tviews' own aliases, and seven more column types; long
-  numerics are in every run. On beta.45 one case in five fails.
+  numerics are in every run. On beta.45 one case in six fails.
 - **The nightly reports itself.** Every suite runs whatever the one before it did, the
   generator's coverage is proven by its fixed seeds alone (`gen/coverage.py`), and a red
   night opens an issue, or comments on the open one.

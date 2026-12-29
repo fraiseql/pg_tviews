@@ -28,6 +28,9 @@ declare -A refusal=(
 # gives it.
 left_db="${upgraded}_left_behind"
 left_behind=(tv_col tv_forced tv_lost tv_rls)
+# A catalog whose rows defects of the previous release left stale
+# (fixtures_stale.sql): the update brings them back.
+stale_db="${upgraded}_stale"
 precheck() {
     sed -n '/<!-- upgrade-precheck:begin -->/,/<!-- upgrade-precheck:end -->/p' \
         "$here/../../docs/operations/upgrade.md" | sed '/^```/d; /^<!--/d' \
@@ -66,6 +69,11 @@ before)
         out="$(precheck "$upgraded")" || fail "the pre-check: $out"
         [[ -z "$out" ]] || fail "the pre-check names TVIEWs the update re-derives: $out"
         echo "the pre-check names the TVIEWs the update will leave to re-register: ${left_behind[*]}"
+        psql -X -d postgres -qc "DROP DATABASE IF EXISTS $stale_db" >/dev/null
+        psql -X -d postgres -qc "CREATE DATABASE $stale_db" >/dev/null
+        psql -X -d "$stale_db" -q -f "$here/fixtures_stale.sql"
+        echo "left stale by pg_tviews $previous: $(psql -X -At -d "$stale_db" -c \
+            "SELECT coalesce(string_agg(relname, ' ' ORDER BY relname), 'none') FROM stale_before WHERE stale")"
     fi
     ;;
 after)
@@ -283,6 +291,38 @@ SQL
             psql -X -d "$left_db" -q -f "$here/verify_left_behind.sql"
             psql -X -d postgres -qc "DROP DATABASE $left_db" >/dev/null
             echo "the update completed, left ${left_behind[*]} to re-register, named them; health names them"
+
+            # A reader holding a TVIEW the update must rebuild: it is left to re-register
+            # and named, the others are rebuilt. Rehearsed in a transaction rolled back.
+            psql -X -d "$stale_db" -q -c "SET application_name = 'upgrade_check_holder'" \
+                -c "BEGIN" -c "LOCK TABLE tv_decided IN ACCESS SHARE MODE" \
+                -c "SELECT pg_sleep(60)" -c "ROLLBACK" >/dev/null 2>&1 &
+            holder=$!
+            for _ in $(seq 100); do
+                [[ -n "$(psql -X -At -d "$stale_db" -c \
+                    "SELECT 1 FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a USING (pid)
+                      WHERE a.application_name = 'upgrade_check_holder' AND l.granted
+                        AND l.relation = 'tv_decided'::pg_catalog.regclass")" ]] && break
+                sleep 0.1
+            done
+            out="$(timeout 40 psql -X -At -d "$stale_db" -v ON_ERROR_STOP=1 -c "SET lock_timeout = '1s'" \
+                    -c "BEGIN" -c "ALTER EXTENSION pg_tviews UPDATE" \
+                    -c "SELECT 'left: ' || string_agg(entity, ' ') FROM tviews.registry WHERE needs_reregister" \
+                    -c "ROLLBACK" 2>&1)" || fail "the update with a reader on tv_decided: $out"
+            grep -q "tv_decided: .*lock timeout" <<<"$out" || fail "the update did not name tv_decided: $out"
+            grep -qx "left: decided" <<<"$out" || fail "the update left others than tv_decided: $out"
+            psql -X -At -d "$stale_db" -c "SELECT pg_catalog.pg_terminate_backend(pid)
+                FROM pg_catalog.pg_stat_activity WHERE application_name = 'upgrade_check_holder'" >/dev/null
+            wait "$holder" || true
+            echo "a reader holding a TVIEW to rebuild leaves it to re-register, named; the update completes"
+            out="$(psql -X -d "$stale_db" -v ON_ERROR_STOP=1 -c "ALTER EXTENSION pg_tviews UPDATE" 2>&1)" \
+                || fail "the update of a catalog with stale rows: $out"
+            grep -q "WARNING:  pg_tviews: 5 TVIEW(s) rebuilt" <<<"$out" \
+                || fail "the update did not name what it rebuilt: $out"
+            ! grep -q "tv_area" <<<"$out" || fail "the update rebuilt tv_area: $out"
+            psql -X -d "$stale_db" -q -f "$here/verify_stale.sql" || fail "stale rows survived the update"
+            psql -X -d postgres -qc "DROP DATABASE $stale_db" >/dev/null
+            echo "every row the previous release left stale is fresh, and the fresh ones untouched"
         fi
         ;;
     *) fail "usage: $0 after update|recreate" ;;

@@ -4,6 +4,11 @@
 -- statements above the re-derivation (docs/development/extension-versioning.md).
 -- Released scripts are never edited.
 
+CREATE OR REPLACE FUNCTION @extschema@.pg_tviews_catalog_revision()
+RETURNS integer
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS 'SELECT 17';
+
 -- Every TVIEW is re-derived inside the update, as its owner. The update does not
 -- depend on what a TVIEW's owner chose: a TVIEW that cannot be re-derived keeps
 -- needs_reregister (its refreshes skip and patch nothing), is marked invalid
@@ -11,12 +16,27 @@
 -- in a WARNING; the health check lists it as an ERROR (docs/operations/upgrade.md).
 -- A TVIEW whose backing view stays locked past the session's lock_timeout (10 s
 -- when it set none) is left so too: a lock never holds the update.
-UPDATE @extschema@.pg_tview_meta SET needs_reregister = true;
+--
+-- Beta.45 could leave rows stale. Those of a TVIEW whose plan the new analysis
+-- changes were kept by the old plan, and beta.45 updated a column copied to several
+-- keys of `data` under the first alone, whatever the plan: each such TVIEW is
+-- rebuilt here from its definition, with every TVIEW reading it. One that cannot be
+-- is left as above.
 DO $reregister$
 DECLARE
     left_behind TEXT[];
     session_lock_timeout TEXT := pg_catalog.current_setting('lock_timeout');
+    -- Each TVIEW's plan as beta.45 kept its rows by it.
+    old_plans JSONB := (
+        SELECT pg_catalog.jsonb_object_agg(m.entity, m.plan - 'version')
+          FROM @extschema@.pg_tview_meta m);
+    rebuilt TEXT[];
+    tview RECORD;
 BEGIN
+    -- The analysis reads the plans of the other TVIEWs on a table, in this release's
+    -- version only. No write runs one meanwhile, nor one left behind (invalid).
+    UPDATE @extschema@.pg_tview_meta m
+       SET needs_reregister = true, plan = m.plan || '{"version": 4}';
     IF session_lock_timeout = '0' THEN
         PERFORM pg_catalog.set_config('lock_timeout', '10s', true);
     END IF;
@@ -27,6 +47,50 @@ BEGIN
       FROM @extschema@.pg_tviews_reregister_all(strict => false) r
       JOIN @extschema@.pg_tview_meta m ON m.entity = r.entity
      WHERE r.status <> 'reregistered';
+    -- What may be stale, but for the TVIEWs the rebuild of another one reaches.
+    FOR tview IN
+        WITH RECURSIVE stale(entity) AS (
+            SELECT m.entity
+              FROM @extschema@.pg_tview_meta m
+             WHERE NOT m.needs_reregister
+               AND (m.plan - 'version' IS DISTINCT FROM old_plans->m.entity
+                    OR EXISTS (SELECT 1
+                                 FROM pg_catalog.jsonb_array_elements(old_plans->m.entity->'direct') d
+                                GROUP BY d->>0 HAVING pg_catalog.count(*) > 1))
+        ),
+        reads(reader, entity) AS (
+            SELECT DISTINCT r.entity, m.entity
+              FROM @extschema@.reads r
+              JOIN @extschema@.pg_tview_meta m ON r.relid IN (m.view_oid::oid, m.table_oid::oid)
+             WHERE m.entity <> r.entity
+        ),
+        reached(entity) AS (
+            SELECT r.reader FROM reads r JOIN stale s ON s.entity = r.entity
+            UNION
+            SELECT r.reader FROM reads r JOIN reached d ON d.entity = r.entity
+        )
+        SELECT m.entity, m.table_oid::pg_catalog.regclass::TEXT AS relation
+          FROM stale s JOIN @extschema@.pg_tview_meta m ON m.entity = s.entity
+         WHERE s.entity NOT IN (SELECT entity FROM reached)
+         ORDER BY m.entity
+    LOOP
+        BEGIN
+            PERFORM @extschema@.pg_tviews_refresh(tview.relation);
+            rebuilt := rebuilt || tview.relation;
+        -- catches every error: the TVIEW is left to re-register, and named.
+        EXCEPTION WHEN OTHERS THEN
+            UPDATE @extschema@.pg_tview_meta m SET needs_reregister = true
+             WHERE m.entity = tview.entity;
+            left_behind := left_behind || pg_catalog.format('%s: %s', tview.relation,
+                                                            pg_catalog.split_part(SQLERRM, E'\n', 1));
+        END;
+    END LOOP;
+    IF rebuilt IS NOT NULL THEN
+        RAISE WARNING 'pg_tviews: % TVIEW(s) rebuilt, with the TVIEWs reading them, as 0.1.0-beta.45 may have left rows of them stale: %',
+            pg_catalog.cardinality(rebuilt), pg_catalog.array_to_string(rebuilt, ', ')
+            USING HINT = 'Nothing is left to do here; an application that caches their documents '
+                         'drops them.';
+    END IF;
     -- Fail loud: a TVIEW this release refuses serves no row it cannot vouch for.
     UPDATE @extschema@.pg_tview_meta m
        SET invalid = m.invalid || pg_catalog.jsonb_build_object(
