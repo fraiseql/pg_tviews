@@ -110,10 +110,16 @@ Do it in each database that has the extension.
 - a column through a cast that changes its JSON (`rank::oid`, `kind::regclass`);
 - an embedded TVIEW that decides which rows there are (`WHERE u.data->>'status' =
   'active'`, the same in an `ON` or an `EXISTS`, a `DISTINCT ON` ordered by it, `IS NULL`
-  above a sub-select that outer-joins it), or read twice;
+  above a sub-select that outer-joins it, the `LIMIT` or a set-returning function of a
+  `LATERAL`), or read twice;
 - `x IN (SELECT y …)` shown as a value or under `NOT`, where `x` or `y` may be `NULL`;
 - a condition inside a `LATERAL` that a `NULL` meets, on a table outer-joined beside it;
 - an embed whose key column is `NULL` where another outer-joined table has no row.
+
+A change of an embedded TVIEW that decides rows is from then on found through the base
+table. Without an index on its foreign key (`tb_post (fk_user)`), each such change reads
+the whole table: 20 ms over 200,000 posts, against 1 ms with the index. Creating the TVIEW
+says in a NOTICE which index is missing.
 
 The update rebuilds every TVIEW whose plan changes, for one of these reasons or another,
 and those that read it, one by one, and names them in a WARNING. A cache of their
