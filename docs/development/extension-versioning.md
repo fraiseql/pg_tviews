@@ -84,6 +84,12 @@ one that no longer analyses keeps `needs_reregister`, and the update completes a
 it in a WARNING ([what the update leaves behind](../operations/upgrade.md#what-the-update-leaves-behind)).
 Never pass `strict => true` in an update script.
 
+A release that fixes how rows are maintained also brings back the rows the previous one
+left stale: its script saves each plan before the re-derivation, compares after it, and
+runs `pg_tviews_refresh()` on every TVIEW whose plan changed, each in its own block, so
+that one that fails is left to re-register. `test/upgrade/fixtures_stale.sql` builds such
+a catalog with the previous release and `verify_stale.sql` checks it after the update.
+
 ## Rules for scripts
 
 - One update script, from the previous release to the next. An install of an older
@@ -94,8 +100,9 @@ Never pass `strict => true` in an update script.
   so the previous release always has an update.
 - Plans of another version are never read. The stored plan carries `PLAN_VERSION`
   (`src/lineage/plan.rs`); the library reads only the current one, and a change to what
-  the plan holds bumps it. The re-derivation at the end of the update script rewrites
-  every plan, so no reader of an older shape is kept.
+  the plan holds, or to what a definition's plan must say, bumps it. The update script
+  stamps the stored plans with the new version, since the analysis reads the other plans
+  on a table, and re-derives every one: no reader of an older shape is kept.
 - Internal tables only gain columns, added with a default, never renamed or dropped:
   `pg_tview_meta` is a configuration table that `pg_dump` dumps, and a dump of one
   release must restore into the next. A column that is no longer needed stays, ignored.

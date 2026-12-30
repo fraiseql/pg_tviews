@@ -1,0 +1,4 @@
+# S44, embed lookups: an output equal to the key only where an outer join finds a
+# match names no row where it finds none (T14).
+# Mutant: it does.
+features: decide

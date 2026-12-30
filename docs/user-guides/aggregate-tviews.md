@@ -106,7 +106,8 @@ holds the group key are refreshed: here `tv_user` rows with `pk_user` equal to t
 key, including a user whose first order just created the group. The column is recorded
 in the TVIEW's propagation plan and indexed if it is not the primary key.
 
-That column must be projected (`u.pk_user` above, possibly under an alias), and the join
-must be in the `FROM` clause of a plain `SELECT` (not in a subquery or CTE). Otherwise
-the TVIEW is refused, because nothing could route a group change to the rows embedding
-it. Create the aggregate before the TVIEWs that embed it.
+Project that column (`u.pk_user` above, possibly under an alias). Without it, or when the
+aggregate decides which rows there are (`WHERE (s.data->>'total')::numeric > 100`), the
+TVIEW stays as fresh, but every write to the aggregate's source tables runs a mapping
+query ([Embedding another TVIEW](../reference/ddl.md#keys)). Create the aggregate before
+the TVIEWs that embed it.

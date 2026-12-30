@@ -50,7 +50,7 @@ pub(super) fn images_select(same_row: &str, compared: &[String]) -> String {
         })
         .collect();
     format!(
-        "SELECT pg_catalog.to_jsonb(o), pg_catalog.to_jsonb(n){columns} \
+        "SELECT pg_catalog.to_jsonb(o.*), pg_catalog.to_jsonb(n.*){columns} \
          FROM {OLD_TABLE} o FULL JOIN {NEW_TABLE} n ON {same_row}"
     )
 }

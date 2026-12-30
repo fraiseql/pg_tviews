@@ -18,22 +18,24 @@ impl Walker<'_> {
     ///
     /// SAFETY: `var` is a valid Var.
     unsafe fn resolve_var_at(&self, var: *mut pg_sys::Var, index: Option<usize>) -> Resolved {
-        // SAFETY: fields of a valid Var; RTE lists of valid levels.
+        let Some(index) = index else {
+            // walk: U a Var of a level the walk is not in: opaque
+            return Resolved::Opaque;
+        };
+        // SAFETY: fields of a valid Var.
+        unsafe { self.resolve_at(super::index((*var).varno), (*var).varattno, index) }
+    }
+
+    /// What column `attno` of entry `rtindex` of level `index` stands for.
+    pub(super) fn resolve_at(&self, rtindex: usize, attno: i16, index: usize) -> Resolved {
+        if attno <= 0 {
+            return Resolved::Opaque;
+        }
+        let level = &self.levels[index];
+        // SAFETY: catalog lookups by OID; alias lists of valid levels.
         unsafe {
-            let Some(index) = index else {
-                // walk: U a Var of a level the walk is not in: opaque
-                return Resolved::Opaque;
-            };
-            let level = &self.levels[index];
-            let (Ok(rtindex), attno) = (usize::try_from((*var).varno), (*var).varattno) else {
-                // walk: U a Var PostgreSQL would not build: opaque
-                return Resolved::Opaque;
-            };
-            if attno <= 0 {
-                return Resolved::Opaque;
-            }
             match level.rtes.get(rtindex.wrapping_sub(1)) {
-                Some(RteInfo::Base(occ) | RteInfo::Tview { occ, .. }) => {
+                Some(RteInfo::Base(occ)) => {
                     let relid = Oid::from(self.graph.occurrences[*occ].relid);
                     Resolved::Col(Column {
                         occ: *occ,

@@ -1,0 +1,4 @@
+# S47, mapping: `x IN (SELECT y ...)` shown as a value, or under NOT, maps a write of
+# y to the rows whose x equals it only where neither can be NULL (T16).
+# Mutant: the NULLs go unseen.
+features: inset

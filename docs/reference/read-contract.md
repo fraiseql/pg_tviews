@@ -178,14 +178,14 @@ comments) is not listed: invert the references.
 
 **`cascade_kinds`** is read from the backing view's query tree when the TVIEW is
 registered ([ADR 0157](../adr/0157-cascade-key-mapping.md)). Another TVIEW's
-`tv_*` table it reads has a kind too: `propagated` when embedded, otherwise
+`tv_*` table it reads has a kind too: `propagated` when embedded by its key, otherwise
 `mapped` (its refreshes are mapped like writes) or `all_keys`:
 
 | kind | meaning |
 |---|---|
 | `local` | the key is a column of the changed row: the TVIEW's own table, or a table linked by `col = <key>` (in a join, a subquery or a view) |
 | `mapped` | a chain of conditions links the table to the key (several joins, a non-equality condition, an array of keys, a computed column, a UNION branch keyed by an expression of its table's row, a table joined to a UNION whose branches have their own keys) |
-| `propagated` | read through the backing view or the table of a TVIEW this one embeds by `fk_<entity>` (joined on its `pk_<entity>`): refreshing that TVIEW refreshes this one |
+| `propagated` | read through the backing view or the table of a TVIEW this one embeds: an output column (`fk_<entity>`, whatever its name) equals its `pk_<entity>`, and nothing else of it decides which rows there are ([Embedding another TVIEW](ddl.md#keys)): refreshing that TVIEW refreshes this one |
 | `all_keys` | nothing selective links the table to the key (an uncorrelated subquery, a window function, a recursive CTE, a materialized view) |
 
 **`options`** holds every key `pg_tviews_create_or_replace()` takes:

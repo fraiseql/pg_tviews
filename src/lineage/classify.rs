@@ -4,9 +4,9 @@
 
 use super::{
     Column, Conjunct, CopiedPaths, DELTA, IndexHint, Kind, Maps, Piece, QueryGraph, ReadSet, Root,
-    Sql, TableKind, TableLineage, compatible, escape_template,
+    Sql, TableKind, TableLineage, TviewRead, compatible, escape_template,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The columns a hop from a changed table to a column of the root joins on.
 struct HopColumns<'a> {
@@ -20,46 +20,163 @@ struct HopColumns<'a> {
 }
 
 impl QueryGraph {
-    /// Every TVIEW the view reads, with the output columns equal to its key (one
-    /// per read of it that has one): a change to its row `k` changes the rows
-    /// where one of them holds `k`. Empty when no output column carries its key.
+    /// Every TVIEW the view reads, with the output columns that name the rows a
+    /// change of it reaches, one per read of it (theorem T14): a change to its
+    /// row `k` changes only rows where one of them holds `k`, before the change
+    /// or after it. Empty when one of its reads has no such column: its changes
+    /// are then mapped from the definition, for every read.
+    ///
+    /// A read inside the view of another TVIEW does not count when that one has
+    /// its columns: the change reaches the rows through it.
     #[must_use]
     pub fn embed_lookups(&self) -> BTreeMap<String, Vec<String>> {
-        self.tview_keys
-            .iter()
-            .map(|(entity, keys)| {
-                let mut lookups: Vec<String> = Vec::new();
-                for key in keys {
-                    if let Some(output) = self.output_equal_to(std::slice::from_ref(key))
-                        && !lookups.contains(&output)
-                    {
-                        lookups.push(output);
+        let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        loop {
+            let next = self.lookups_given(&found);
+            if next == found {
+                return found;
+            }
+            found = next;
+        }
+    }
+
+    /// [`Self::embed_lookups`], knowing those of some TVIEWs.
+    fn lookups_given(
+        &self,
+        known: &BTreeMap<String, Vec<String>>,
+    ) -> BTreeMap<String, Vec<String>> {
+        let covered = |read: &TviewRead| {
+            std::iter::successors(read.within, |&i| self.tview_reads[i].within).any(|i| {
+                known
+                    .get(&self.tview_reads[i].entity)
+                    .is_some_and(|lookups| !lookups.is_empty())
+            })
+        };
+        let mut lookups: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+        for read in &self.tview_reads {
+            let of = lookups
+                .entry(read.entity.clone())
+                .or_insert_with(|| Some(Vec::new()));
+            if covered(read) {
+                continue;
+            }
+            match (self.read_lookup(read), of.as_mut()) {
+                (Some((name, _)), Some(names)) => {
+                    if !names.contains(name) {
+                        names.push(name.clone());
                     }
                 }
-                (entity.clone(), lookups)
-            })
+                // Mutant S43: a read without its column leaves the others theirs.
+                _ if crate::mutant::on("S43") => {}
+                _ => *of = None,
+            }
+        }
+        lookups
+            .into_iter()
+            .map(|(entity, names)| (entity, names.unwrap_or_default()))
             .collect()
     }
 
-    /// The first output column equal to one of `keys`: the same column, or one an
-    /// equality links it to.
-    fn output_equal_to(&self, keys: &[Column]) -> Option<String> {
-        let equal = |x: &Column, y: &Column| {
-            x == y
-                || self.conjuncts.iter().any(|c| {
-                    c.equality
-                        .as_ref()
-                        .is_some_and(|(a, b)| (a == x && b == y) || (a == y && b == x))
-                })
-        };
-        self.outputs
+    /// The first output column equal to the key of `read` on every row it
+    /// contributes to, when nothing else of it decides which rows exist.
+    fn read_lookup(&self, read: &TviewRead) -> Option<(&String, &Column)> {
+        // Mutant S42: what else the read decides goes unseen.
+        if (read.decides && !crate::mutant::on("S42")) || !read.joined || read.keys.is_empty() {
+            return None;
+        }
+        let equal: Vec<Vec<Column>> = read.keys.iter().map(|k| self.held_equal(k)).collect();
+        self.outputs.iter().find_map(|(name, column)| {
+            let column = column.as_ref()?;
+            equal
+                .iter()
+                .all(|columns| columns.contains(column))
+                .then_some((name, column))
+        })
+    }
+
+    /// `column`, and the columns equal to it on every row its occurrence
+    /// contributes to: by equalities that must hold there, not by one that holds
+    /// only when an outer join finds a match.
+    fn held_equal(&self, column: &Column) -> Vec<Column> {
+        let mut equal = vec![column.clone()];
+        let mut next = 0;
+        while let Some(at) = equal.get(next).cloned() {
+            next += 1;
+            for c in &self.conjuncts {
+                let Some((x, y)) = &c.equality else { continue };
+                for (from, to) in [(x, y), (y, x)] {
+                    let holds = if c.a == from.occ { c.a_to_b } else { c.b_to_a };
+                    // A column of a UNION branch stands for the branch's rows only.
+                    let everywhere = self.occurrences[to.occ]
+                        .unions
+                        .iter()
+                        .all(|leaf| self.occurrences[from.occ].unions.contains(leaf));
+                    // Mutant S44: an outer join's equality counts where it finds nothing.
+                    let holds = holds == Maps::Yes
+                        || (holds == Maps::IfMatched && crate::mutant::on("S44"));
+                    if *from == at && holds && everywhere && !equal.contains(to) {
+                        equal.push(to.clone());
+                    }
+                }
+            }
+        }
+        equal
+    }
+
+    /// The TVIEWs whose changed document can be written into the rows holding
+    /// their key (theorem T15): read once, and a row holding the key always shows
+    /// the document.
+    #[must_use]
+    pub fn patchable_embeds(&self) -> BTreeSet<String> {
+        self.tview_reads
             .iter()
-            .find(|(_, column)| {
-                column
-                    .as_ref()
-                    .is_some_and(|c| keys.iter().any(|k| equal(c, k)))
+            .filter(|read| {
+                self.tview_reads
+                    .iter()
+                    .filter(|r| r.entity == read.entity)
+                    .count()
+                    == 1
             })
-            .map(|(name, _)| name.clone())
+            .filter(|read| {
+                self.read_lookup(read)
+                    .is_some_and(|(_, held)| self.shown(&read.occs, &read.keys, held))
+            })
+            .map(|read| read.entity.clone())
+            .collect()
+    }
+
+    /// Whether a row of the TVIEW holding a value in `held` always shows the row
+    /// of `occs` whose `keys` hold it: no outer join leaves it out, but by a
+    /// condition that is that equality alone. A row of the TVIEW exists only when
+    /// its inner joins and filters are met.
+    fn shown(&self, occs: &std::ops::Range<usize>, keys: &[Column], held: &Column) -> bool {
+        self.outer_joins
+            .iter()
+            // walk: n/a(a join inside the TVIEW's own view shapes its row, not this one)
+            .filter(|j| j.within.is_none_or(|i| self.tview_reads[i].occs != *occs))
+            .filter(|j| j.nullable.iter().any(|o| occs.contains(o)))
+            // A row whose key it leaves out is no row.
+            .filter(|j| {
+                self.roots.is_empty() || !self.roots.iter().all(|r| j.nullable.contains(&r.key.occ))
+            })
+            .all(|j| {
+                j.nullable.contains(&held.occ)
+                    || j.on
+                        .as_ref()
+                        .is_some_and(|(on, other)| on == keys && other == held)
+            })
+    }
+
+    /// The first output column that is `column` itself, or equal to it on every
+    /// row of either: a row of the TVIEW holds a value there exactly when `column`
+    /// does.
+    fn output_holding(&self, column: &Column) -> Option<(&String, &Column)> {
+        let equal = self.held_equal(column);
+        self.outputs.iter().find_map(|(name, output)| {
+            let output = output.as_ref()?;
+            (equal.contains(output) && self.held_equal(output).contains(column))
+                .then_some((name, output))
+        })
     }
 
     /// The roots whose rows a read of `occ` can reach: those of the UNION leaves
@@ -277,6 +394,13 @@ impl QueryGraph {
         } else {
             format!("{}, ", how.join(", "))
         };
+        if self.null_compared.contains(&occ) {
+            return format!(
+                "{how}compared by an IN shown as a value or negated, where a side may be NULL: a \
+                 write may then change every row. Make both sides NOT NULL columns, leave their \
+                 NULLs out with WHERE … IS NOT NULL, or write EXISTS"
+            );
+        }
         format!("{how}with no condition linking it to the TVIEW key")
     }
 
@@ -448,7 +572,9 @@ impl QueryGraph {
     ///
     /// None when another column of `occ` decides whether its row joins (a
     /// condition besides the hop's equality, `AND o.deleted_at IS NULL`): the
-    /// patch would write into rows the view leaves without it (#289).
+    /// patch would write into rows the view leaves without it (#289). None either
+    /// when an outer join on the way leaves the row out by anything but the hop's
+    /// equality (theorem T15).
     fn fanout(&self, occ: usize, path: &[usize]) -> Option<(String, CopiedPaths)> {
         let hop = self.hop_columns(occ, path)?;
         let other = hop.root;
@@ -460,7 +586,18 @@ impl QueryGraph {
         {
             return None;
         }
-        let lookup = self.output_equal_to(std::slice::from_ref(other))?;
+        let (lookup, held) = self.output_holding(other)?;
+        let shown = |own: &Column, other: &Column| {
+            self.shown(&(own.occ..own.occ + 1), std::slice::from_ref(own), other)
+        };
+        let reached = match hop.between {
+            None => shown(hop.own, held),
+            Some((joined, to_root)) => shown(to_root, held) && shown(hop.own, joined),
+        };
+        // Mutant S45: a row left out by another condition is patched all the same.
+        if !reached && !crate::mutant::on("S45") {
+            return None;
+        }
         // A part of `data` the walk does not follow may read what changed.
         let data = self.data.as_ref().filter(|d| !d.opaque)?;
         let fields: CopiedPaths = data
@@ -469,7 +606,7 @@ impl QueryGraph {
             .filter(|f| f.column.occ == occ && f.only_in_data && !f.path.is_empty())
             .map(|f| (f.column.name.clone(), f.path.clone()))
             .collect();
-        (!fields.is_empty()).then_some((lookup, fields))
+        (!fields.is_empty()).then(|| (lookup.clone(), fields))
     }
 
     /// For each table a mapping query joins (not the changed one), the columns its

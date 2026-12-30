@@ -1,0 +1,4 @@
+# S42, embed lookups: a change of an embedded TVIEW looks its key up in the stored
+# rows, unless something else of it decides which rows exist (T14).
+# Mutant: that something else goes unseen.
+features: decide

@@ -59,6 +59,9 @@ allowed=(
 bad=$(ROOT="${NAME_CHECK_ROOT:-src}" python3 - "${allowed[@]}" <<'EOF'
 import os, re, sys
 
+sys.path.insert(0, 'scripts/lib')
+from rust_literals import literals
+
 REG = r'reg(?:class|proc|procedure|type|oper|operator|namespace|role|collation|config|dictionary)'
 SCHEMA = r'(?:"?pg_catalog"?\s*\.\s*)?'
 TYPE = SCHEMA + r'"?' + REG + r'"?(?:\s*\[\s*\])?'
@@ -83,42 +86,6 @@ CATALOG_LITERAL = re.compile(r"'pg_catalog(?:\.[a-z0-9_]+)?'\s*$", re.I)
 
 def oid_operand(before):
     return any(p.search(before) for p in (OID_COLUMN, OID_CAST, CATALOG_LITERAL))
-
-def literals(text):
-    """(line, content, start, end) of each string literal outside comments."""
-    i, n, line = 0, len(text), 1
-    while i < n:
-        c = text[i]
-        if c == '\n':
-            line += 1; i += 1
-        elif text.startswith('//', i):
-            j = text.find('\n', i); i = n if j < 0 else j
-        elif text.startswith('/*', i):
-            j = text.find('*/', i + 2); j = n if j < 0 else j + 2
-            line += text.count('\n', i, j); i = j
-        elif c == "'" and re.match(r"'(\\.|[^\\'])'", text[i:]):
-            i += len(re.match(r"'(\\.|[^\\'])'", text[i:]).group(0))
-        elif re.match(r'b?r#*"', text[i:]) and (i == 0 or not (text[i-1].isalnum() or text[i-1] == '_')):
-            m = re.match(r'b?r(#*)"', text[i:]); end = '"' + m.group(1)
-            j = text.find(end, i + len(m.group(0))); j = n if j < 0 else j
-            yield line, text[i + len(m.group(0)):j], i, j + len(end)
-            line += text.count('\n', i, j); i = j + len(end)
-        elif c == '"' or (c == 'b' and text.startswith('b"', i)):
-            j = i + (2 if c == 'b' else 1); out = []
-            while j < n and text[j] != '"':
-                if text[j] == '\\' and j + 1 < n:
-                    if text[j + 1] == '\n':
-                        j += 2
-                        while j < n and text[j] in ' \t\n':
-                            j += 1
-                        continue
-                    out.append(text[j:j + 2]); j += 2
-                else:
-                    out.append(text[j]); j += 1
-            yield line, ''.join(out).replace('\\"', '"'), i, j + 1
-            line += text.count('\n', i, j); i = j + 1
-        else:
-            i += 1
 
 # A name stored in the catalog or a plan (`mapping.table`, `meta.source_table`,
 # `x.relname`) names whatever holds that name now: SQL gets the relation's OID

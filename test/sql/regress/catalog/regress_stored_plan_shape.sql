@@ -1,5 +1,5 @@
 -- The propagation plan stored in pg_tview_meta.plan (ADR 0203) is versioned
--- (version 3) and lists its tables and paths as arrays. A user object built from
+-- (version 4) and lists its tables and paths as arrays. A user object built from
 -- a LEFT JOIN through fk_user is a mapped table, not an embed of another TVIEW,
 -- and the flush follows that mapping: renaming the user refreshes the post.
 --
@@ -31,11 +31,11 @@ SELECT pg_tviews_create('tv_post', $$
 SELECT assert_fresh('tv_post', 'pk_post', 'pg_tviews_create');
 
 SELECT must((SELECT count(*) FROM tviews.pg_tview_meta WHERE entity = 'post') = 1, 'no pg_tview_meta row for post');
-SELECT must((SELECT (plan->>'version')::int = 3
+SELECT must((SELECT (plan->>'version')::int = 4
                     AND jsonb_typeof(plan->'tables') = 'array'
                     AND jsonb_typeof(plan->'paths') = 'array'
              FROM tviews.pg_tview_meta WHERE entity = 'post'),
-            'the post plan is not a version 3 plan with tables and paths');
+            'the post plan is not a version 4 plan with tables and paths');
 SELECT must((SELECT jsonb_array_length(plan->'embeds') FROM tviews.pg_tview_meta WHERE entity = 'post') = 0,
             'the post plan embeds a TVIEW');
 SELECT must((SELECT e->>'kind' FROM tviews.pg_tview_meta, jsonb_array_elements(plan->'tables') e

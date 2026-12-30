@@ -27,6 +27,7 @@ test: crossed-value-writes-after-rollback
 test: rr-crossed-value-writes
 test: crossed-numeric-link
 test: embed-patch-vs-repoint
+test: filtered-embed-vs-write
 test: serializable-vs-read-committed
 test: partition-truncate-vs-write
 test: schema-rename-cached-sql

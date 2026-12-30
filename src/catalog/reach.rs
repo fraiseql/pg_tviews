@@ -21,6 +21,16 @@ pub type ReachedRow = (u32, String, String, Vec<String>);
 /// # Errors
 /// Returns an error if the catalog cannot be read.
 pub fn keyed_tables() -> TViewResult<Vec<(String, Vec<Oid>)>> {
+    Ok(plan_tables()?
+        .into_iter()
+        .filter(|(_, repeats, _)| !repeats)
+        .map(|(entity, _, tables)| (entity, tables))
+        .collect())
+}
+
+/// Each TVIEW, whether its plan says its key may name several rows, and the tables
+/// its plan maps, in entity order.
+fn plan_tables() -> TViewResult<Vec<(String, bool, Vec<Oid>)>> {
     let sql = format!(
         "SELECT m.entity, m.plan, \
                 ARRAY(SELECT e.relid FROM {schema}.pg_tviews_plan_tables(m.plan) e) \
@@ -42,7 +52,7 @@ pub fn keyed_tables() -> TViewResult<Vec<(String, Vec<Oid>)>> {
             let plan = plan.map_or(serde_json::Value::Null, |j| j.0);
             let repeats = TviewPlan::decode(&entity, plan).is_ok_and(|p| p.keys_may_repeat);
             let tables = tables.unwrap_or_default().into_iter().flatten().collect();
-            (!repeats).then_some((entity, tables))
+            Some((entity, repeats, tables))
         })
         .collect())
 }
@@ -111,14 +121,21 @@ fn reached(sql: &str, args: &[pgrx::datum::DatumWithOid<'_>]) -> TViewResult<Vec
         .collect())
 }
 
-/// Among `tables`, those a TVIEW whose key names one row reads ([`keyed_tables`]):
-/// each with a fingerprint of its valid unique indexes, its name and those
-/// TVIEWs.
+/// Among `tables`, those a TVIEW reads: each with a fingerprint of what a plan may
+/// rely on (its valid unique indexes, its NOT NULL columns that a validated
+/// constraint proves), its name and those TVIEWs.
 ///
 /// # Errors
 /// Returns an error if the catalog cannot be read.
 pub fn table_prints(tables: &[Oid]) -> TViewResult<Vec<ReachedRow>> {
-    let (entities, relids) = keyed_table_pairs()?;
+    let mut entities = Vec::new();
+    let mut relids = Vec::new();
+    for (entity, _, read) in plan_tables()? {
+        for table in read {
+            entities.push(entity.clone());
+            relids.push(table);
+        }
+    }
     reached(
         "SELECT c.oid, pg_catalog.md5(COALESCE(( \
                 SELECT pg_catalog.string_agg(i.indexrelid::pg_catalog.text || ':' || \
@@ -127,7 +144,13 @@ pub fn table_prints(tables: &[Oid]) -> TViewResult<Vec<ReachedRow>> {
                            COALESCE(pg_catalog.pg_get_expr(i.indexprs, i.indrelid), ''), \
                            ',' ORDER BY i.indexrelid) \
                 FROM pg_catalog.pg_index i \
-                WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid), '')), \
+                WHERE i.indrelid = c.oid AND i.indisunique AND i.indisvalid), '') || ';' || \
+                COALESCE((SELECT pg_catalog.string_agg(a.attnum::pg_catalog.text, ',' ORDER BY a.attnum) \
+                FROM pg_catalog.pg_attribute a \
+                WHERE a.attrelid = c.oid AND a.attnotnull AND NOT EXISTS ( \
+                    SELECT 1 FROM pg_catalog.pg_constraint k \
+                    WHERE k.conrelid = c.oid AND k.contype = 'n' AND NOT k.convalidated \
+                      AND k.conkey[1] = a.attnum)), '')), \
                 pg_catalog.format('%I.%I', n.nspname, c.relname), \
                 pg_catalog.array_agg(DISTINCT m.entity ORDER BY m.entity) \
          FROM pg_catalog.pg_class c \

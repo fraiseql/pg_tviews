@@ -155,12 +155,13 @@ paired as the transition tables pair them, row by row, and T1.
 `test/sql/regress/cascade/regress_unchanged_reads.sql`.
 
 **T4. Own-row direct patch.** Let field `f` of `data` be a direct copy of column `c` of the
-root table: the walk found `c` only at path `p_f` of `data` (no other site of the definition
-reads `c`), as the bare column of the same row (no cast that changes its JSON form), with a
-copy that is exact (PG10), and `R(V, root) = Complete(C)`, trusted. If an `UPDATE` of a row
+root table: the walk found `c` only at the paths `P_c` of `data` (no other site of the
+definition reads `c`), at each as the bare column of the same row or under a binary cast that
+keeps its JSON form (to its own base type, or between string types), with a copy that is exact (PG10), and `R(V, root) = Complete(C)`, trusted. If an `UPDATE` of a row
 with key `k` leaves the key unchanged, and every column of `C` it changes is such a column
 (columns outside `C` it may change, T1), with T1's precondition, then
-`⟦D_V⟧(σ', ω)[k] = patch(tv_V(σ)[k], {p_f ↦ to_jsonb(new c)})`, given
+`⟦D_V⟧(σ', ω)[k] = patch(tv_V(σ)[k], {p ↦ to_jsonb(new c) : p ∈ P_c})`, for
+every path of every such column, given
 `tv_V(σ)[k] = ⟦D_V⟧(σ, ω)[k]` (induction on committed states).
 *Assumes* PG9, PG10, that PostgreSQL renders the value (`to_jsonb`), not Rust, that no domain
 or collation coercion sits between the column and its copy, that `tv_V` has no user trigger or
@@ -169,6 +170,8 @@ rule (the health component `tv_triggers` names one), and that nothing but pg_tvi
 *Checked by:* `test/sql/regress/direct_patch/regress_direct_patch_differential.sql`,
 `test/sql/regress/direct_patch/regress_coalesce_not_a_copy.sql`,
 `test/sql/regress/direct_patch/regress_domain_copy.sql`,
+`test/sql/regress/direct_patch/regress_direct_patch_several_keys.sql`,
+`test/sql/regress/direct_patch/regress_cast_not_a_copy.sql`,
 `test/sql/regress/freshness/regress_direct_writes_to_tview.sql`.
 
 **T5. Fan-out patch.** For a parent column `c` copied exactly at path `p` into every child
@@ -179,7 +182,7 @@ reads (none at all: nothing to patch), the documents that can change are among t
 stored lookup column equals the parent's key, and each changes at most at `p`. Skipping rows
 whose old and new images agree on `c`, and skipping children whose stored value already
 equals the new one, both require **binary** equality of `to_jsonb` values. *Assumes* T4's
-assumptions and no `LEFT JOIN` filter on the parent.
+assumptions, and T15 for each join from the child to the parent.
 *Decided by:* `decide::fanout_patch`.
 *Checked by:* `test/sql/regress/cascade/regress_fanout_patch.sql`,
 `test/sql/regress/direct_patch/regress_fanout_guard.sql`,
@@ -275,6 +278,70 @@ states only; this is its in-transaction counterpart ([concurrency](../concurrenc
 *Decided by:* `src/executor.rs`.
 *Checked by:* `test/sql/differential/gen/run.sh` (its read-back case),
 `test/sql/regress/triggers/regress_ffi_error_unwinds.sql`.
+
+**T14. Embed lookup (complete).** Let `V` read the TVIEW `U` by the reads `r_1 … r_n`, each by
+`tv_U` or its backing view, and let each `r_i` have an output column `L_i` of `V`. If a row `p`
+of `⟦D_V⟧` differs before and after a change of row `k` of `tv_U`, then for some `i`,
+`L_i(p) = k` in the stored row; or row `k` appeared, and `L_i(p) = k` in the new row of the
+view. It holds when, for each `r_i`:
+(a) `L_i` is `U`'s key as `r_i` reads it, or equal to it on every row `r_i` contributes to: by
+equalities that must hold there, not by one an outer join may leave unmet;
+(b) nothing else of `U` decides which rows of `V` exist, or which of several is chosen: no
+condition, `DISTINCT ON` order, grouping, window, `LIMIT` or set-returning output reads another column of `r_i`, and none
+reads a column that is NULL only because `r_i` matched nothing (`LEFT JOIN … IS NULL`):
+one of the nullable side `r_i` is on, or of a side whose own condition reads `r_i`, whatever
+level of the definition holds the join and whatever level the condition, and through whatever
+sub-select, CTE or aggregate the column reaches it;
+(c) no row of `V` exists because `r_i` matched nothing (`NOT EXISTS`, `NOT IN`, a sub-select
+under `OR` or in a join's `ON`).
+A read inside a sub-select that is a value of `V`'s own `SELECT` decides no row: (b) and (c)
+hold for it. By (b) and (c), a row `p` that `k` does not contribute to, before or after, is the
+same in both states; by (a), one it contributes to holds `k` in the state it does. If that is
+the state after only, `k` appeared: no other change of it makes it contribute.
+When a read of `U` has no such column, no lookup is used for any of them: the change is mapped
+from the definition, as a write to a base table is, and `p` is recomputed. A read inside the
+view of another embedded TVIEW is left to that one, whose own change reaches `p` (induction on
+the TVIEWs in dependency order).
+*Decided by:* `src/lineage/walk/decides.rs`, `src/lineage/classify.rs`.
+*Checked by:* `test/sql/regress/cascade/regress_embed_decides_rows.sql`,
+`test/sql/regress/cascade/regress_embed_read_twice.sql`,
+`test/sql/regress/cascade/regress_nested_conditions.sql`,
+`test/sql/differential/gen/gen.py` (kinds `decide`, `nested` and `twice`),
+`test/sql/differential/mutants/S42.mutant`, `test/sql/differential/mutants/S43.mutant`,
+`test/sql/differential/mutants/S44.mutant`, `test/sql/differential/mutants/S46.mutant`.
+
+**T15. Patched row (sound).** A patch writes a changed row's document or fields at one path of
+every row of `tv_V` whose lookup column holds a value `v`. Each of those rows shows, at that
+path, the row whose key is `v`, when `V` reads the TVIEW or the table once and every outer join
+that can leave it out has, as its whole condition, the equality of that key with the lookup
+column; or NULL-extends the lookup column with it. An inner join or a filter needs nothing: the
+row of `tv_V` exists only where they hold. Through a table in between, the same holds of each
+of the two joins. Otherwise the rows are found as before, and recomputed.
+*Decided by:* `src/lineage/classify.rs`.
+*Checked by:* `test/sql/regress/direct_patch/regress_patch_only_shown_rows.sql`,
+`test/sql/regress/cascade/regress_fanout_patch_soundness.sql`,
+`test/sql/differential/gen/gen.py` (kind `optional`),
+`test/sql/differential/mutants/S45.mutant`.
+
+**T16. Mapped condition (complete).** A condition `c(x, y)` of the definition maps a write of
+the row `y` comes from to the rows whose `x` meets it, before or after the write, only when a
+row whose `x` does not meet it reads the same value of the definition in both states. That
+holds of a condition that keeps rows when true, whether it is then false or NULL (a
+`WHERE`, an `ON`, a `FILTER`, a `CASE WHEN`, under `IS TRUE`). Of `x IN
+(SELECT y …)` whose value is read (shown, under `NOT`, an argument) it holds only when neither
+`x` nor any `y` can be NULL: a NULL `y` turns every false into NULL, and `x IN` of a NULL `x` is
+false over no row and NULL over any. Never NULL is a column whose `NOT NULL` is validated, which
+no outer join or grouping set leaves out, or one the `WHERE` of its own level tests with `IS NOT
+NULL` or another condition a NULL does not meet: a row where it is NULL is then in neither state. A condition a NULL-extended row could meet maps
+nothing either, the joins around a `LATERAL` counted. What maps nothing goes through the policy
+(`all_keys`).
+*Assumes* PG11 for the constraint: dropping it, on the table or one it inherits from, re-derives
+the plan in the statement.
+*Decided by:* `src/lineage/walk/predicate.rs`, `src/hooks/definitions.rs`.
+*Checked by:* `test/sql/regress/cascade/regress_in_null.sql`,
+`test/sql/regress/cascade/regress_nested_conditions.sql`,
+`test/sql/differential/gen/gen.py` (kind `inset`),
+`test/sql/differential/mutants/S47.mutant`.
 
 Outside every theorem by statement: `warn` tables, writes with triggers off (PG2's exceptions,
 reported by the health check), and the statements PG11 lists as "neither".

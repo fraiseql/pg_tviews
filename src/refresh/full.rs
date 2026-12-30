@@ -455,8 +455,8 @@ pub fn differing_rows(meta: &TviewMeta) -> TViewResult<Vec<DifferingRow>> {
         crate::utils::spi::rows(
             &format!(
                 "SELECT COALESCE(t.{pk}, v.{pk})::pg_catalog.text, \
-                        CASE WHEN t.{pk} IS NULL THEN NULL ELSE pg_catalog.to_jsonb(t) END, \
-                        CASE WHEN v.{pk} IS NULL THEN NULL ELSE pg_catalog.to_jsonb(v) END \
+                        CASE WHEN t.{pk} IS NULL THEN NULL ELSE pg_catalog.to_jsonb(t.*) END, \
+                        CASE WHEN v.{pk} IS NULL THEN NULL ELSE pg_catalog.to_jsonb(v.*) END \
                  FROM {qualified_tv} t FULL JOIN {qualified_view} v ON {same_key} \
                  WHERE t.{pk} IS NULL OR v.{pk} IS NULL OR {differs} ORDER BY 1"
             ),

@@ -1,0 +1,4 @@
+# S45, fan-out patch: a row that holds the key without showing the parent is
+# recomputed (T15).
+# Mutant: it is patched.
+features: optional

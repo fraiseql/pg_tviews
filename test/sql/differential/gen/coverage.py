@@ -12,7 +12,13 @@ With coverage files (the REACHED lines run.sh appends to GEN_COVERAGE), also che
 the run reached each production: some definition exercising it was created, for
 `gen`, and some was refused with its SQLSTATE, for `gen_refused`.
 
+The nightly's fixed seeds (FIXED) must draw every production by themselves,
+whatever the night's own seeds draw: checked in every run, without a server.
+--fixed prints them for the nightly; --find prints seeds that do, when a change of
+the grammar moves the draws.
+
 Usage: coverage.py [GEN_COVERAGE file ...]
+       coverage.py --fixed | --find
 """
 
 import sys
@@ -23,10 +29,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import gen  # the generator next to this file
 
+# The productions created, and the (production, SQLSTATE) pairs refused.
+type Reached = tuple[set[str], set[tuple[str, str]]]
+# The nightly's fixed run, as gen/run.sh takes it: shapes, seeds, statements.
+FIXED = (30, [8, 9, 14], 40)
+# The seeds --find looks through.
+SEARCHED = 60
+
 
 def static_problems(productions: list[dict]) -> list[str]:
     out = []
-    kinds = gen.KIND_PRODUCTIONS
+    kinds = gen.KIND_PRODUCTIONS | gen.FORM_PRODUCTIONS
     named: dict[str, set[str]] = {k: set() for k in kinds}
     for p in productions:
         pid = p["id"]
@@ -55,7 +68,7 @@ def static_problems(productions: list[dict]) -> list[str]:
     return out
 
 
-def reached(files: list[str]) -> tuple[set[str], set[tuple[str, str]]]:
+def reached(files: list[str]) -> Reached:
     """The productions some created definition exercised, and the (production,
     SQLSTATE) pairs some refused one did."""
     created: set[str] = set()
@@ -74,22 +87,79 @@ def reached(files: list[str]) -> tuple[set[str], set[tuple[str, str]]]:
     return created, refused
 
 
+def drawn_by(seed: int) -> Reached:
+    """What the definitions of `seed` are to reach: created, or refused as drawn."""
+    created: set[str] = set()
+    refused: set[tuple[str, str]] = set()
+    for case, _ in gen.cases(seed, FIXED[0], FIXED[2], set()):
+        for shape in case.shapes:
+            if shape.expect is None:
+                created.update(shape.productions)
+            else:
+                refused.update((p, shape.expect) for p in shape.productions)
+    return created, refused
+
+
+def missing(productions: list[dict], found: Reached) -> list[str]:
+    created, refused = found
+    out = []
+    for p in productions:
+        if p.get("gen") and p["id"] not in created:
+            out.append(f"{p['id']}: no definition exercising it was created")
+        if p.get("gen_refused") and (p["id"], p.get("sqlstate")) not in refused:
+            out.append(
+                f"{p['id']}: no definition exercising it was refused with "
+                f"{p.get('sqlstate')}"
+            )
+    return out
+
+
+def find(productions: list[dict]) -> str:
+    """Seeds, taken greedily, that draw every production."""
+    pool = {s: drawn_by(s) for s in range(1, SEARCHED + 1)}
+    chosen: list[int] = []
+    found: Reached = (set(), set())
+    while (left := missing(productions, found)) and len(chosen) < SEARCHED:
+        best = min(
+            pool,
+            key=lambda s: len(
+                missing(productions, (found[0] | pool[s][0], found[1] | pool[s][1]))
+            ),
+        )
+        chosen.append(best)
+        found = (found[0] | pool[best][0], found[1] | pool[best][1])
+    if left:
+        sys.exit("no such seeds; still missing:\n  " + "\n  ".join(left))
+    return " ".join(str(s) for s in sorted(chosen))
+
+
 def main() -> None:
     productions = tomllib.loads(gen.DIALECT.read_text())["production"]
     wrong = static_problems(productions)
-    if sys.argv[1:]:
-        created, refused = reached(sys.argv[1:])
-        for p in productions:
-            if p.get("gen") and p["id"] not in created:
-                wrong.append(f"{p['id']}: no definition exercising it was created")
-            if p.get("gen_refused") and (p["id"], p.get("sqlstate")) not in refused:
-                wrong.append(
-                    f"{p['id']}: no definition exercising it was refused with {p.get('sqlstate')}"
-                )
+    match sys.argv[1:]:
+        case ["--find"]:
+            print(find(productions))
+            return
+        case ["--fixed"]:
+            print(FIXED[0], FIXED[2], *FIXED[1])
+            return
+        case files:
+            drawn = [drawn_by(seed) for seed in FIXED[1]]
+            created = set().union(*(c for c, _ in drawn))
+            refused = set().union(*(r for _, r in drawn))
+            wrong += [
+                f"{m} by the fixed seeds alone (coverage.py --find)"
+                for m in missing(productions, (created, refused))
+            ]
+            if files:
+                wrong += missing(productions, reached(files))
     if wrong:
         sys.exit("generator coverage of dialect.toml:\n  " + "\n  ".join(wrong))
-    drawn = sum(1 for p in productions if not p.get("gen_exempt"))
-    print(f"coverage: {drawn} of {len(productions)} productions drawn by the generator")
+    covered = sum(1 for p in productions if not p.get("gen_exempt"))
+    print(
+        f"coverage: {covered} of {len(productions)} productions drawn by the generator, "
+        "each by the fixed seeds"
+    )
 
 
 if __name__ == "__main__":

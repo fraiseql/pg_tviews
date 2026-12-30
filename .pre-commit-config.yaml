@@ -20,6 +20,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^src/.*\.rs$
+      - id: check-whole-rows
+        name: "No whole row read by a bare alias"
+        entry: scripts/check-whole-rows.sh
+        language: system
+        pass_filenames: false
+        files: ^(src/.*\.rs|test/sql/(lib|differential/gen)/.*\.sql)$
       - id: check-disclosure
         name: "No private finding before its release"
         entry: scripts/check-disclosure.sh

@@ -1,0 +1,5 @@
+# S46, embed lookups: a change of an embedded TVIEW looks its key up in the stored
+# rows, unless a condition tests what an outer join left out, whatever level of the
+# definition holds the join (T14).
+# Mutant: the joins of the levels below the condition go unseen.
+features: nested

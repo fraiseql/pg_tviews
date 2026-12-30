@@ -20,6 +20,18 @@ each kind tagged with the productions of docs/reference/dialect.toml it exercise
   join      inner and LEFT joins up the fk_ chain (depth <= 3), parent columns
             copied flat or as a nested object
   embed     another TVIEW's data, joined on its key (TVIEW over TVIEW)
+  decide    another TVIEW whose rows decide which rows exist or are chosen: a
+            filter on its data (WHERE, ON), an anti-join, a DISTINCT ON ordered by
+            its data, the lookup column read through an outer join
+  nested    another TVIEW behind an outer join whose absence is tested from another
+            query level: above a sub-select or a CTE, or in a LATERAL beside it; or
+            a table joined on its key, tested or shown
+  inset     x IN (SELECT y ...) over another table, shown, negated, or a condition
+            alone or under OR; x and y may be NULL or not
+  twice     another TVIEW read twice: beside a condition on it, by its table and
+            its backing view, or as two documents
+  optional  a LEFT JOIN with a condition besides its key, on the root, the joined
+            row or the table in between: rows hold the key and show nothing
   subagg    scalar subquery aggregates over a child table (count, sum, max)
   array     jsonb_agg of the children in a correlated subquery, ordered
   union     UNION ALL of two tables, the second keyed by its negated pk
@@ -71,15 +83,19 @@ ALTER COLUMN ... TYPE of an integer column (int and bigint in turn; PostgreSQL
 refuses it for a column a view reads), and DROP INDEX then CREATE UNIQUE INDEX
 of the unique index on a table's id. They draw from their own stream.
 
-`exact` changes the written values instead: numerics with 30 digits and with
-trailing zeros (2.50), jsonb holding decimals, so a value that loses digits or
-scale on the way into a document is seen (the oracle compares binary images).
+A quarter of the numerics written have 30 digits or trailing zeros (2.50), as have
+the decimals in a quarter of the jsonb: a value that loses digits or scale on the
+way into a document is seen (the oracle compares binary images). Some columns are
+named as an alias of pg_tviews' own SQL is (n, o, t, v), and a document may hold a
+column under two keys, one of them a cast that changes its JSON (int to oid) or
+keeps it (varchar to text).
 """
 
 import json
 import random
 import sys
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -109,6 +125,32 @@ COLUMN_NAMES = {
     "numeric": ["amount", "price"],
     "timestamptz": ["seen_at", "due_at"],
     "jsonb": ["meta", "attrs"],
+    "varchar(20)": ["short", "tag"],
+    "uuid": ["ref", "token"],
+    "date": ["day", "since"],
+    "float8": ["ratio", "score"],
+    "int[]": ["marks", "steps"],
+    "bytea": ["raw", "digest"],
+    "interval": ["lasts", "pause"],
+}
+# The names a column has now and then: aliases in pg_tviews' own SQL.
+CLASHING_NAMES = ["n", "o", "t", "v", "a", "b", "k", "s", "d", "f"]
+# Per type, the casts a document shows a column through: some change its JSON form
+# (oid is a string, "char" the first letter), some keep it.
+CASTS = {
+    "text": ["varchar", '"char"', "varchar(3)"],
+    "int": ["oid", "bigint", "text"],
+    "bool": ["text", "int"],
+    "numeric": ["text", "numeric(30,1)"],
+    "timestamptz": ["date", "text"],
+    "jsonb": ["text"],
+    "varchar(20)": ["text", '"char"'],
+    "uuid": ["text"],
+    "date": ["timestamp", "text"],
+    "float8": ["numeric", "text"],
+    "int[]": ["text", "bigint[]", "oid[]"],
+    "bytea": ["text"],
+    "interval": ["text"],
 }
 ORDERABLE = ("text", "int", "numeric", "timestamptz", "bool")
 MAXABLE = ("text", "int", "numeric", "timestamptz")
@@ -117,10 +159,10 @@ SUMMABLE = ("int", "numeric")
 # defect: the run stays green while it is open, and naming it reproduces it.
 # None is open: #288 (a referenced pk_<entity> changed) and #289 (a LEFT JOIN
 # filtering its parent) were found this way and are in the default run.
-# The opt-in kinds and value forms (the module docstring), until the defects
-# they reproduce are fixed.
+# The opt-in kinds (the module docstring), until the defects they reproduce are
+# fixed, and the DDL steps.
 OPT_IN_KINDS: list[str] = []
-OPT_IN: set[str] = {*OPT_IN_KINDS, "exact", "ddl"}
+OPT_IN: set[str] = {*OPT_IN_KINDS, "ddl"}
 # the share of the writes followed by a DDL step, under `ddl`
 DDL_SHARE = 0.12
 # the custom settings the `setting` shapes read and the writers set
@@ -136,6 +178,11 @@ KINDS = [
     "plain",
     "join",
     "embed",
+    "decide",
+    "nested",
+    "inset",
+    "twice",
+    "optional",
     "subagg",
     "array",
     "union",
@@ -166,6 +213,11 @@ KIND_PRODUCTIONS = {
     "via": ["plain"],
     "join": ["join", "copied-parent"],
     "embed": ["embedded-tview"],
+    "decide": ["embedded-tview-decides"],
+    "nested": ["embedded-tview-decides"],
+    "inset": ["in-subquery"],
+    "twice": ["embedded-tview-twice"],
+    "optional": ["optional-join"],
     "subagg": ["correlated-subquery"],
     "array": ["correlated-subquery", "order-rule"],
     "union": ["union"],
@@ -190,9 +242,19 @@ KIND_PRODUCTIONS = {
     "setting": ["custom-setting"],
     "refused": [],
 }
+# The productions of the value forms any kind's document may hold (Case.obj).
+FORM_PRODUCTIONS = {
+    "again": ["repeated-column"],
+    "cast": ["cast-column"],
+    "clashing": ["any-column-name"],
+}
 # `via` is drawn under the feature `ddl` only.
 assert set(KIND_PRODUCTIONS) == {*KINDS, "via"}, "every kind names its productions"
-assert all(p in PRODUCTIONS for ps in KIND_PRODUCTIONS.values() for p in ps)
+assert all(
+    p in PRODUCTIONS
+    for ps in [*KIND_PRODUCTIONS.values(), *FORM_PRODUCTIONS.values()]
+    for p in ps
+)
 
 
 def lit(s: str) -> str:
@@ -247,7 +309,6 @@ class Shape:
     needs: list[str]
     # the table whose pk keys one row of this TVIEW (an embeddable shape), or None
     keyed_by: Table | None
-    aggregate: bool = False
     # its rows read rows of every tenant (a lookup, or a TVIEW embedding one):
     # the visibility oracle compares its keys only
     keys_only: bool = False
@@ -278,6 +339,8 @@ class Case:
         self.shapes: list[Shape] = []
         self.out: list[str] = []
         self.functions = 0
+        # The value forms (FORM_PRODUCTIONS) the shape being drawn holds.
+        self.forms: list[str] = []
         # A kind named in `features` (an opt-in one, or any other to weight it) is
         # half the draws: it is what the run is for.
         opted = [k for k in [*KINDS, *OPT_IN_KINDS] if k in features]
@@ -293,13 +356,16 @@ class Case:
     def make_tables(self) -> None:
         r = self.rng
         entities = r.sample(ENTITIES, r.randint(2, 4))
-        for i, e in enumerate(entities):
+        for e_no, e in enumerate(entities):
             types = r.sample(list(COLUMN_NAMES), r.randint(2, 4))
             if "text" not in types:
                 types[0] = "text"
             cols = [(COLUMN_NAMES[t][0], t) for t in types]
+            if self.chance(0.4):
+                i = r.randrange(len(cols))
+                cols[i] = (r.choice(CLASHING_NAMES), cols[i][1])
             t = Table(e, r.choice(["int", "bigint"]), cols, soft=self.chance(0.5))
-            if i > 0:
+            if e_no > 0:
                 parents = r.sample(
                     self.tables, min(len(self.tables), r.choice([1, 1, 2]))
                 )
@@ -328,7 +394,7 @@ class Case:
         if self.chance(0.08):
             return "NULL"
         n = r.randint(0, 99)
-        if "exact" in self.features and typ in ("numeric", "jsonb"):
+        if typ in ("numeric", "jsonb") and self.chance(0.25):
             return self.exact_value(typ, n)
         return {
             "text": lambda: lit(r.choice(["a", "b", "c", "O'k", "é"]) + f"{i}_{n}"),
@@ -344,6 +410,13 @@ class Case:
             "jsonb": lambda: (
                 lit(f'{{"k": {n % 10}, "tags": ["t{n % 10}"]}}') + "::jsonb"
             ),
+            "varchar(20)": lambda: lit(f"s{n}"),
+            "uuid": lambda: lit(f"00000000-0000-4000-8000-{n:012d}"),
+            "date": lambda: lit(f"2026-{r.randint(1, 12):02}-{r.randint(1, 28):02}"),
+            "float8": lambda: r.choice(["0.1", "1e30", "-0.5", f"{n}", "'NaN'"]),
+            "int[]": lambda: r.choice(["'{}'", f"'{{{n},NULL,2}}'", f"'{{{n}}}'"]),
+            "bytea": lambda: lit(f"\\x{n:04x}"),
+            "interval": lambda: lit(r.choice([f"{n} hours", f"{n} days", "1 mon"])),
         }[typ]()
 
     def exact_value(self, typ: str, n: int) -> str:
@@ -566,7 +639,22 @@ class Case:
 
     def obj(self, alias: str, t: Table, at_least: int = 1) -> str:
         cols = self.rng.sample(t.cols, self.rng.randint(at_least, len(t.cols)))
-        return ", ".join(f"{lit(c)}, {alias}.{c}" for c, _ in cols)
+        pairs = [f"{lit(c)}, {alias}.{c}" for c, _ in cols]
+        if self.chance(0.3):
+            # One column under a second key, as it is or through a cast.
+            c, typ = self.rng.choice(cols)
+            cast = self.rng.choice(["", *(f"::{to}" for to in CASTS[typ])])
+            pairs.append(f"{lit(c + '_again')}, {alias}.{c}{cast}")
+            self.forms.append("cast" if cast else "again")
+        if any(c in CLASHING_NAMES for c, _ in cols):
+            self.forms.append("clashing")
+        return ", ".join(pairs)
+
+    @staticmethod
+    def row(alias: str, t: Table) -> str:
+        """The whole row: the bare alias is a column where the table has one so
+        named."""
+        return f"{alias}.*" if alias in t.columns else alias
 
     def soft(self, alias: str, t: Table) -> str | None:
         if t.soft and self.chance(0.6):
@@ -585,9 +673,18 @@ class Case:
         return ""
 
     def shape(self, kind: str) -> Shape | None:
+        self.forms = []
         s = getattr(self, f"shape_{kind}")()
         if s:
-            s.productions = list(dict.fromkeys(KIND_PRODUCTIONS[kind] + s.productions))
+            forms = [p for form in self.forms for p in FORM_PRODUCTIONS[form]]
+            # A refused definition says nothing of the forms it holds.
+            s.productions = list(
+                dict.fromkeys(
+                    KIND_PRODUCTIONS[kind]
+                    + s.productions
+                    + (forms if s.expect is None else [])
+                )
+            )
             assert all(p in PRODUCTIONS for p in s.productions), s.productions
         return s
 
@@ -673,10 +770,6 @@ class Case:
         key = "pk_" + tv[3:]
         left = self.chance(0.6)
         extra = self.extra_cols("t", t)
-        if s.aggregate and f"t.{fk.column}" not in extra:
-            # an embedded aggregate is routed through the projected join column
-            # (refused with 0A000 otherwise, docs/user-guides/aggregate-tviews.md)
-            extra += f", t.{fk.column}"
         sql = (
             f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}{extra}, "
             f"jsonb_build_object({self.obj('t', t)}, {lit(fk.parent.entity)}, v.data)"
@@ -688,6 +781,264 @@ class Case:
         if self.chance(0.8):
             shape.after = self.writeback(tv, key, t, fk)
         return shape
+
+    def embeddable(self) -> list[tuple[Table, str, Shape]]:
+        """(table, its column, TVIEW): each TVIEW a row of the table can join by
+        that column, a reference or the row's own key."""
+        return [
+            (t, column, s)
+            for t in self.tables
+            for column, keyed_by in [
+                *((fk.column, fk.parent) for fk in t.fks),
+                (t.pk, t),
+            ]
+            for s in self.shapes
+            if s.keyed_by is keyed_by and s.expect is None
+        ]
+
+    def document_condition(self, alias: str) -> str:
+        """A condition on an embedded document that its writes flip."""
+        return f"length({alias}.data::text) % 2 = {self.rng.randint(0, 1)}"
+
+    def shape_decide(self) -> Shape | None:
+        r = self.rng
+        options = self.embeddable()
+        if not options:
+            return None
+        t, column, s = r.choice(options)
+        tv = self.tv_name(f"{t.entity}_d")
+        key = "pk_" + tv[3:]
+        lookup = f"t.{column} AS ref, " if self.chance(0.8) else ""
+        on = f"v.{s.key} = t.{column}"
+        doc = f"jsonb_build_object({self.obj('t', t)}, 'doc', v.data) AS data"
+        alone = f"jsonb_build_object({self.obj('t', t)}) AS data"
+        head = f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
+        root = f"\n  FROM {t.name} t"
+        cond = self.document_condition("v")
+        forms = ["where", "on", "not_exists", "anti_join", "exists"]
+        parents = [fk for fk in t.fks if fk.column == column]
+        if t.fks:
+            forms.append("chosen")
+        if parents:
+            forms.append("outer_key")
+        form = r.choice(forms)
+        if form == "where":
+            sql = head + lookup + doc + f"{root}\n  JOIN {s.tv} v ON {on}"
+            sql += self.where([cond])
+        elif form == "on":
+            sql = (
+                head + lookup + doc + f"{root}\n  LEFT JOIN {s.tv} v ON {on} AND {cond}"
+            )
+        elif form == "anti_join":
+            sql = head + lookup + alone + f"{root}\n  LEFT JOIN {s.tv} v ON {on}"
+            sql += self.where([f"v.{s.key} IS NULL"])
+        elif form in ("not_exists", "exists"):
+            conds = f"{on} AND {cond}" if self.chance(0.5) else on
+            negated = "NOT " if form == "not_exists" else ""
+            sql = head + lookup + alone + root
+            sql += self.where(
+                [f"{negated}EXISTS (SELECT 1 FROM {s.tv} v WHERE {conds})"]
+            )
+        elif form == "outer_key":
+            # The projected key is the parent's, NULL where its row is missing.
+            fk = parents[0]
+            missing = self.soft("p", fk.parent) or f"p.{fk.parent.pk} % 2 = 0"
+            sql = (
+                f"{head}p.{fk.parent.pk} AS ref, {doc}{root}\n"
+                f"  LEFT JOIN {fk.parent.name} p ON p.{fk.parent.pk} = t.{fk.column}"
+                + f" AND {missing}"
+                + f"\n  LEFT JOIN {s.tv} v ON {on}"
+            )
+        else:
+            fk = r.choice(t.fks)
+            p = fk.parent
+            sql = (
+                f"SELECT DISTINCT ON (t.{fk.column}) t.{fk.column} AS {key}, "
+                f"p.id{self.tenant_col('p')}, {lookup}{doc}{root}\n"
+                f"  JOIN {p.name} p ON p.{p.pk} = t.{fk.column}\n"
+                f"  JOIN {s.tv} v ON {on}\n"
+                f"  ORDER BY t.{fk.column}, v.data::text, t.{t.pk}"
+            )
+            return Shape(tv, key, sql, {}, [s.tv], None, keys_only=s.keys_only)
+        return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+
+    def shape_nested(self) -> Shape | None:
+        r = self.rng
+        # (table, its reference, the parent's own reference the TVIEW is joined by):
+        # the TVIEW's row goes and comes back without a write to the parent.
+        options = [
+            (t, fk, column, s)
+            for t in self.tables
+            for fk in t.fks
+            for p, column, s in self.embeddable()
+            if p is fk.parent and column != p.pk
+        ]
+        if not options:
+            return None
+        t, fk, column, s = r.choice(options)
+        p = fk.parent
+        tv = self.tv_name(f"{t.entity}_n")
+        key = "pk_" + tv[3:]
+        optional = f"({p.name} p JOIN {s.tv} v ON v.{s.key} = p.{column})"
+        on = f"p.{p.pk} = t.{fk.column}"
+        form = r.choice(["subselect", "cte", "lateral"] * 2 + ["beside", "shown"])
+        if form in ("subselect", "cte"):
+            inner = (
+                f"SELECT t.{t.pk}, t.id{self.tenant_col('t')}, p.{p.pk} AS inner_pk, "
+                f"p.{column} AS ref, v.data AS doc\n"
+                f"    FROM {t.name} t LEFT JOIN {optional} ON {on}"
+            )
+            head, source = "", f"(\n    {inner}) s"
+            if form == "cte":
+                head, source = f"WITH s AS (\n    {inner})\n  ", "s"
+            sql = (
+                f"{head}SELECT s.{t.pk} AS {key}, s.id{self.tenant_col('s')}, s.ref, "
+                f"jsonb_build_object('doc', s.doc) AS data\n  FROM {source}\n"
+                "  WHERE s.inner_pk IS NULL"
+            )
+            return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+        head = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
+            f"{'p.' + column if form == 'lateral' else 't.' + fk.column} AS ref, "
+            f"jsonb_build_object({self.obj('t', t)}, 'doc', v.data"
+        )
+        if form == "lateral":
+            # The column tested where it is, or passed on first.
+            absent, passed = f"p.{p.pk}", f"SELECT p.{p.pk} AS k"
+            greatest = f"SELECT max(o.k + {absent}) FROM (VALUES (1)) o(k)"
+            tests = [
+                f"(SELECT 1 WHERE {absent} IS NULL)",
+                f"(SELECT 1 FROM ({passed}) q WHERE q.k IS NULL)",
+                f"(WITH q AS ({passed}) SELECT 1 FROM q WHERE q.k IS NULL)",
+                f"(SELECT 1 WHERE ({greatest}) IS NULL)",
+            ]
+            sql = (
+                f"{head}) AS data\n  FROM {t.name} t LEFT JOIN {optional} ON {on}\n"
+                f"  CROSS JOIN LATERAL {r.choice(tests)} z"
+            )
+            return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+        # A TVIEW of the parent, and the parent joined on that TVIEW's key.
+        embedded = [e for e in self.shapes if e.keyed_by is p and e.expect is None]
+        if not embedded:
+            return None
+        e = r.choice(embedded)
+        shown = f", 'beside', p.{r.choice(p.cols)[0]}" if form == "shown" else ""
+        sql = (
+            f"{head}{shown}) AS data\n  FROM {t.name} t\n"
+            f"  LEFT JOIN {e.tv} v ON v.{e.key} = t.{fk.column}\n"
+            f"  LEFT JOIN {p.name} p ON p.{p.pk} = v.{e.key}"
+        )
+        if form == "beside":
+            sql += self.where([f"p.{r.choice(p.cols)[0]} IS NULL"])
+        return Shape(tv, key, sql, {}, [e.tv], t, keys_only=e.keys_only)
+
+    def shape_inset(self) -> Shape:
+        """Both sides an integer: a key (never NULL), a reference or a column. A set
+        another table's NULL or emptiness reaches goes through the policy."""
+        r = self.rng
+        t, o = r.choice(self.tables), r.choice(self.tables)
+        x = r.choice([t.pk, *(fk.column for fk in t.fks), *t.cols_of(("int",))])
+        links = [fk.column for fk in o.fks if fk.parent is t]
+        y = r.choice([o.pk, *(fk.column for fk in o.fks), *o.cols_of(("int",)), *links])
+        tv = self.tv_name(f"{t.entity}_i")
+        key = "pk_" + tv[3:]
+        # The NULLs of the set, left out or not.
+        present = f"o.{y} IS NOT NULL" if self.chance(0.3) else None
+        conds = self.where([self.soft("o", o), present]).strip()
+        test = f"t.{x} IN (SELECT o.{y} FROM {o.name} o {conds})"
+        doc, where = self.obj("t", t), None
+        # A condition keeps rows by a set of the row's own tenant only.
+        if x == t.pk and y in links and self.chance(0.5):
+            where = test if self.chance(0.5) else f"({test} OR t.{t.pk} % 3 = 0)"
+        else:
+            shown = r.choice(
+                [test, f"NOT {test}", f"CASE WHEN {test} THEN 1 ELSE 0 END"]
+            )
+            doc += f", 'in', {shown}"
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, "
+            f"jsonb_build_object({doc}) AS data\n  FROM {t.name} t"
+            + self.where([where])
+        )
+        return Shape(
+            tv, key, sql, {"uncascaded_policy": "full_refresh"}, [], t, keys_only=True
+        )
+
+    def shape_twice(self) -> Shape | None:
+        r = self.rng
+        options = self.embeddable()
+        if not options:
+            return None
+        t, column, s = r.choice(options)
+        # The second read: by another column naming its rows, or the same one.
+        other = r.choice([c for u, c, z in options if u is t and z is s])
+        tv = self.tv_name(f"{t.entity}_t")
+        key = "pk_" + tv[3:]
+        second = r.choice([s.tv, f"tviews.public__{s.tv}"])
+        lookup = f"t.{column} AS ref, "
+        if self.chance(0.5):
+            lookup += f"t.{other} AS ref2, "
+        parts = f"{self.obj('t', t)}, 'doc', v.data"
+        joins = f"  LEFT JOIN {s.tv} v ON v.{s.key} = t.{column}"
+        cond = None
+        form = r.choice(["condition", "value", "document"])
+        if form == "condition":
+            cond = (
+                f"EXISTS (SELECT 1 FROM {second} w WHERE w.{s.key} = t.{other} "
+                f"AND {self.document_condition('w')})"
+            )
+        else:
+            joins += f"\n  LEFT JOIN {second} w ON w.{s.key} = t.{other}"
+            parts += ", 'other', " + (
+                "w.data" if form == "document" else "length(w.data::text)"
+            )
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, {lookup}"
+            f"jsonb_build_object({parts}) AS data\n  FROM {t.name} t\n{joins}"
+            + self.where([cond])
+        )
+        return Shape(tv, key, sql, {}, [s.tv], t, keys_only=s.keys_only)
+
+    def shape_optional(self) -> Shape | None:
+        r = self.rng
+        roots = [t for t in self.tables if t.fks]
+        if not roots:
+            return None
+        t = r.choice(roots)
+        fk = r.choice(t.fks)
+        p = fk.parent
+        tv = self.tv_name(f"{t.entity}_o")
+        key = "pk_" + tv[3:]
+        cond = r.choice(
+            [
+                f"t.{t.pk} % 2 = 0",
+                f"p.{p.pk} % 2 = 0",
+                *(
+                    [f"t.{c}" for c in t.cols_of(("bool",))]
+                    + [f"p.{c}" for c in p.cols_of(("bool",))]
+                ),
+            ]
+        )
+        parts = f"{self.obj('t', t)}, {lit(p.entity)}, jsonb_build_object({self.obj('p', p)})"
+        embedded = [s for s in self.shapes if s.keyed_by is p and s.expect is None]
+        needs, keys_only = [], False
+        joined = f"{p.name} p ON p.{p.pk} = t.{fk.column}"
+        if embedded and "p." not in cond and self.chance(0.5):
+            s = r.choice(embedded)
+            needs, keys_only = [s.tv], s.keys_only
+            parts = f"{self.obj('t', t)}, {lit(p.entity)}, p.data"
+            joined = f"{s.tv} p ON p.{s.key} = t.{fk.column}"
+        joins = f"  LEFT JOIN {joined} AND {cond}"
+        if not needs and p.fks:
+            up = r.choice(p.fks)
+            g = up.parent
+            joins += f"\n  LEFT JOIN {g.name} g ON g.{g.pk} = p.{up.column}"
+            parts += f", 'up', jsonb_build_object({self.obj('g', g)})"
+        sql = (
+            f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, t.{fk.column}, "
+            f"jsonb_build_object({parts}) AS data\n  FROM {t.name} t\n{joins}"
+        )
+        return Shape(tv, key, sql, {}, needs, t, keys_only=keys_only)
 
     def writeback(self, tv: str, key: str, t: Table, fk: Fk) -> list[str]:
         """A user trigger on the embedding TVIEW's table that marks, once, the
@@ -931,7 +1282,7 @@ class Case:
         options = {}
         if self.chance(0.5):
             options = {"group_keys": {c.name: fk.column, p.name: p.pk}}
-        return Shape(tv, key, sql, options, [], p, aggregate=True)
+        return Shape(tv, key, sql, options, [], p)
 
     def shape_last(self) -> Shape | None:
         r = self.rng
@@ -987,7 +1338,7 @@ class Case:
             p, c, fk = r.choice(pairs)
             tv = self.tv_name(f"{p.entity}_w")
             key = "pk_" + tv[3:]
-            agg = f"jsonb_agg(c ORDER BY c.{c.pk})"
+            agg = f"jsonb_agg({self.row('c', c)} ORDER BY c.{c.pk})"
             sql = (
                 f"SELECT t.{p.pk} AS {key}, t.id{self.tenant_col('t')}, jsonb_build_object({self.obj('t', p)}, "
                 f"{lit(c.entity + 's')}, {self.child_subquery(p, c, fk, agg)}) AS data\n"
@@ -998,9 +1349,9 @@ class Case:
         tv = self.tv_name(f"{t.entity}_w")
         key = "pk_" + tv[3:]
         if form == "to_jsonb":
-            value = "to_jsonb(t)"
+            value = f"to_jsonb({self.row('t', t)})"
         elif form == "text":
-            value = "md5(t::text)"
+            value = f"md5({self.row('t', t)}::text)"
         else:
             fn = f"gen_row_{t.entity}"
             if not any(line.startswith(f"CREATE FUNCTION {fn}(") for line in self.out):
@@ -1008,7 +1359,7 @@ class Case:
                     f"CREATE FUNCTION {fn}({t.name}) RETURNS text IMMUTABLE "
                     f"LANGUAGE sql AS $f$ SELECT $1::text $f$;"
                 )
-            value = f"{fn}(t)"
+            value = f"{fn}({self.row('t', t)})"
         sql = (
             f"SELECT t.{t.pk} AS {key}, t.id{self.tenant_col('t')}, jsonb_build_object("
             f"{self.obj('t', t)}, 'row', {value}) AS data\n"
@@ -1027,7 +1378,7 @@ class Case:
             "bool": f"NOT t.{c}",
             "timestamptz": f"t.{c} + interval '1 day'",
             "jsonb": f"t.{c} ? 'u'",
-        }[typ]
+        }.get(typ, f"t.{c} IS NULL")
         tv = self.tv_name(f"{t.entity}_d")
         key = "pk_" + tv[3:]
         sql = (
@@ -1204,7 +1555,11 @@ class Case:
         )
         soft = self.where([self.soft("x", t)])
         if form.startswith("cte"):
-            spelled = {"cte": "", "cte_not": "NOT MATERIALIZED ", "cte_mat": "MATERIALIZED "}
+            spelled = {
+                "cte": "",
+                "cte_not": "NOT MATERIALIZED ",
+                "cte_mat": "MATERIALIZED ",
+            }
             sql = f"WITH x AS {spelled[form]}({inner})\n{out}  FROM x{soft}"
             productions = ["cte"]
         else:
@@ -1430,16 +1785,17 @@ class Case:
         if op == "update":
             sets = []
             for c, typ in r.sample(t.cols, r.randint(1, min(2, len(t.cols)))):
+                exact = self.chance(0.25)
                 sets.append(
                     {
                         "text": f"{c} = {c} || '.{i}'",
                         "int": f"{c} = coalesce({c}, 0) + {r.randint(1, 5)}",
                         "bool": f"{c} = NOT coalesce({c}, false)",
                         "numeric": f"{c} = coalesce({c}, 0) + 1.25"
-                        if "exact" not in self.features
+                        if not exact
                         else f"{c} = {self.exact_value('numeric', i)}",
                         "jsonb": f"{c} = coalesce({c}, '{{}}') || '{{\"u\": {i}}}'"
-                        if "exact" not in self.features
+                        if not exact
                         else f"{c} = coalesce({c}, '{{}}') || "
                         f"jsonb_build_object('u', {self.exact_value('numeric', i)})",
                     }.get(typ, f"{c} = {self.value(typ, i)}")
@@ -1574,6 +1930,22 @@ class Case:
         return "\n".join(self.out) + "\n"
 
 
+def cases(
+    seed: int, shapes: int, statements: int, features: set[str]
+) -> Iterator[tuple[Case, str]]:
+    """The cases of `seed`, each with its SQL."""
+    rng = random.Random(f"pg_tviews-gen:{seed}")
+    left = shapes
+    while left > 0:
+        n = rng.randint(MIN_CASE, MAX_CASE)
+        if left - n < MIN_CASE:
+            # no case of fewer than MIN_CASE shapes unless fewer were asked for
+            n = left if left <= MAX_CASE else left - MIN_CASE
+        case = Case(rng, n, statements, features)
+        yield case, case.render()
+        left -= n
+
+
 def main() -> None:
     seed, shapes, statements = (int(a) for a in sys.argv[1:4])
     out_dir = Path(sys.argv[4])
@@ -1581,16 +1953,8 @@ def main() -> None:
     unknown = features - set(OPT_IN) - set(KINDS)
     if unknown:
         sys.exit(f"unknown feature(s) {sorted(unknown)}: {sorted(OPT_IN | set(KINDS))}")
-    rng = random.Random(f"pg_tviews-gen:{seed}")
-    case_no, left = 0, shapes
-    while left > 0:
-        case_no += 1
-        n = rng.randint(MIN_CASE, MAX_CASE)
-        if left - n < MIN_CASE:
-            # no case of fewer than MIN_CASE shapes unless fewer were asked for
-            n = left if left <= MAX_CASE else left - MIN_CASE
-        case = Case(rng, n, statements, features)
-        sql = case.render()
+    drawn = cases(seed, shapes, statements, features)
+    for case_no, (case, sql) in enumerate(drawn, start=1):
         name = f"case{case_no}.sql"
         header = (
             f"-- seed {seed}, case {case_no}: python3 -I gen.py {seed} {shapes} "
@@ -1598,7 +1962,6 @@ def main() -> None:
         )
         (out_dir / name).write_text(header + sql, encoding="utf-8")
         print(name, len(case.shapes))
-        left -= n
 
 
 if __name__ == "__main__":

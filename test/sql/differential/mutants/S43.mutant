@@ -1,0 +1,3 @@
+# S43, embed lookups: they are used only when every read of the TVIEW has one (T14).
+# Mutant: a read without one leaves the others theirs.
+features: twice

@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Update from beta.45: some TVIEWs may hold rows with old values.** The first seven fixes
+below are of rows that stayed stale without an error. `ALTER EXTENSION pg_tviews UPDATE`
+rebuilds the TVIEWs concerned and names them; drop a cache of their documents. To look
+before updating, run `tviews.pg_tviews_verify(<tview>)`; `tviews.pg_tviews_refresh(<tview>)`
+repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#rows-the-previous-release-left-stale).
+
+### Fixed
+
+- **A column under several keys of `data` is updated under each.** With
+  `jsonb_build_object('n', name, 'x', name)`, an UPDATE of `name` changed the first key
+  and left the others with the old value, without an error.
+- **A binary cast that changes a column's JSON is no copy.** `n::oid` or `n::regclass`
+  in `data` was patched with the integer; the view gives a string. Such a column now
+  recomputes the row. Casts that keep the JSON (`varchar` to `text`, a domain to its
+  base type) are still patched.
+- **An embedded TVIEW that decides which rows there are.** With
+  `JOIN tv_user u ON … WHERE u.data->>'active' = 'true'` (or a condition in an `ON`,
+  an `EXISTS`, a `DISTINCT ON`, `IS NULL` above a sub-select that outer-joins it,
+  the `LIMIT` of a `LATERAL`, a set-returning function over its array), a user becoming active again added no row, and the
+  TVIEW stayed stale. Such a read is now mapped from the definition, like a base
+  table's.
+- **A TVIEW embedded twice, or by a key its rows do not always hold.** A definition
+  reading `tv_user` as author and as editor followed one of the two when only one key
+  was projected; the key of an outer-joined table, `NULL` where that table has no row,
+  was taken for the embedded row's.
+- **A patch writes only the documents that show the row.** With a condition beside the
+  key in a `LEFT JOIN`, a change of the joined row was written into documents that do
+  not show it, or failed the write with `Cannot merge into non-object`.
+- **`x IN (SELECT y …)` shown as a value, or under `NOT`, where a side may be `NULL`.** A
+  `NULL` written to `y`, or a set emptied, changed rows that no write reached. Where neither
+  side may be `NULL` (a `NOT NULL` column, or `IS NOT NULL` in the `WHERE`) the TVIEW is
+  maintained as before; otherwise the definition
+  is refused, or goes through the `uncascaded_policy` it declares. Write `EXISTS` instead.
+- **A condition inside a `LATERAL` that a `NULL` meets**, on a table outer-joined beside
+  it, missed the rows without a match: it no longer maps a write.
+- **Columns named `n`, `o`, `t` or `v`.** An UPDATE of a joined table with a column `n`
+  or `o` failed (`column reference "n" is ambiguous`), and `pg_tviews_verify` showed the value of a TVIEW
+  column named `t` or `v` in place of the row. No column name clashes with pg_tviews'
+  own SQL any more.
+
+### Changed
+
+- **An aggregate TVIEW may be embedded without projecting its key.** The definition was
+  refused; its rows are now found by a mapping query.
+- **Some embedded TVIEWs are mapped, no longer propagated.** Those of the fixes above:
+  `tviews.registry.cascade_kinds` shows them as `mapped`, and their writes need an index
+  on the base table's reference column. A plain embed, by a projected key and under no
+  other condition, is unchanged.
+- **`DROP NOT NULL` is followed** when a TVIEW's plan relies on the constraint: the TVIEW
+  is re-derived in the statement. A `NOT NULL … NOT VALID` proves nothing until validated.
+- **`pg_tviews_refresh` and `pg_tviews_reregister` skip the readers left to re-register**
+  instead of failing on them; each is rebuilt by its own re-registration.
+- **Catalog revision 17, plan version 4.** Writes to the TVIEWs' base tables are refused
+  between installing the package and `ALTER EXTENSION pg_tviews UPDATE`.
+
+### Internal
+
+- **The generated shapes draw what had escaped them.** Embeds that decide which rows
+  there are, TVIEWs embedded twice, optional joins, a column under two keys or through a
+  cast, columns named as pg_tviews' own aliases, and seven more column types; long
+  numerics are in every run. On beta.45 one case in six fails.
+- **The nightly reports itself.** Every suite runs whatever the one before it did, the
+  generator's coverage is proven by its fixed seeds alone (`gen/coverage.py`), and a red
+  night opens an issue, or comments on the open one.
+
 ## [0.1.0-beta.45] - 2026-12-08
 
 ### Added

@@ -698,7 +698,7 @@ impl Checker {
                 // `IS NOT NULL` of a nullable column, `None` for a NOT NULL one.
                 let not_null = |attno: i16| -> Option<*mut pg_sys::Node> {
                     let a = index(attno).checked_sub(1).and_then(|i| desc.get(i))?;
-                    if a.attnotnull {
+                    if super::nodes::never_null(relid, attno) {
                         return None;
                     }
                     let var = pg_sys::makeVar(1, attno, a.atttypid, a.atttypmod, a.attcollation, 0);

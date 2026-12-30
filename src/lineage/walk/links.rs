@@ -4,8 +4,9 @@
 //!
 //! A column is a link when a level reads it in a join or filter condition, a
 //! GROUP BY (other than the identity's level grouped by the identity), a
-//! DISTINCT, a window's PARTITION BY or ORDER BY, the ORDER BY of a level under
-//! LIMIT/OFFSET, an aggregate's FILTER, the arguments of a function in FROM, or a
+//! DISTINCT, a window's PARTITION BY or ORDER BY, LIMIT/OFFSET or the ORDER BY of a
+//! level under it, an aggregate's FILTER, an output that returns a set, the arguments of
+//! a function in FROM, or a
 //! subquery expression compared in one of those; the TVIEW's key is one too. A
 //! read this cannot follow to columns (an aggregate compared above its level, a
 //! whole-row reference, a set operation that removes duplicates) makes every
@@ -55,7 +56,7 @@ impl Walker<'_> {
         }
         // SAFETY: the clauses and target list of a valid Query.
         unsafe {
-            let mut nodes = link_nodes(query);
+            let mut choosing = choosing_nodes(query);
             let grouped_by_identity = identity_level
                 && (*query).groupingSets.is_null()
                 && match &self.graph.identity {
@@ -69,8 +70,12 @@ impl Walker<'_> {
                     _ => false,
                 };
             if !grouped_by_identity {
-                nodes.extend(clause_exprs(query, (*query).groupClause));
+                choosing.extend(clause_exprs(query, (*query).groupClause));
             }
+            self.decided_by_level(query, flags, &choosing);
+            let mut nodes = choosing;
+            jointree_quals((*query).jointree.cast(), &mut nodes);
+            nodes.retain(|n| !n.is_null());
             // The left side of `x IN (…)` and the like, in a link position, is a
             // comparison of this level.
             let mut tests = Vec::new();
@@ -148,18 +153,28 @@ impl Walker<'_> {
     }
 }
 
-/// The expressions of a level read in link positions, but its GROUP BY: join and
-/// filter conditions, HAVING, DISTINCT (ON) with the ORDER BY that picks its
-/// rows, windows, the ORDER BY under LIMIT/OFFSET, aggregate FILTERs and the
-/// arguments of functions in FROM.
+/// The expressions of a level read in link positions, but its GROUP BY.
 ///
 /// SAFETY: `query` is a valid Query.
 unsafe fn link_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
+    // SAFETY: the clauses of a valid Query.
+    unsafe {
+        let mut nodes = choosing_nodes(query);
+        jointree_quals((*query).jointree.cast(), &mut nodes);
+        nodes.retain(|n| !n.is_null());
+        nodes
+    }
+}
+
+/// Those of [`link_nodes`] that are no condition of the join tree: HAVING, DISTINCT (ON) with the ORDER BY that picks its
+/// rows, windows, LIMIT/OFFSET and the ORDER BY under it, aggregate FILTERs, outputs that return a
+/// set and the arguments of functions in FROM.
+///
+/// SAFETY: `query` is a valid Query.
+unsafe fn choosing_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
     // SAFETY: the clauses, target list and range table of a valid Query.
     unsafe {
-        let mut nodes = Vec::new();
-        jointree_quals((*query).jointree.cast(), &mut nodes);
-        nodes.push((*query).havingQual);
+        let mut nodes = vec![(*query).havingQual];
         if (*query).hasDistinctOn {
             nodes.extend(clause_exprs(query, (*query).distinctClause));
             nodes.extend(clause_exprs(query, (*query).sortClause));
@@ -177,9 +192,15 @@ unsafe fn link_nodes(query: *mut pg_sys::Query) -> Vec<*mut pg_sys::Node> {
         }
         if !(*query).limitCount.is_null() || !(*query).limitOffset.is_null() {
             nodes.extend(clause_exprs(query, (*query).sortClause));
+            nodes.push((*query).limitCount);
+            nodes.push((*query).limitOffset);
         }
         for tle in elements::<pg_sys::TargetEntry>((*query).targetList) {
             aggregate_filters((*tle).expr.cast(), &mut nodes);
+            // As many rows as the set it returns, none when that is empty.
+            if (*query).hasTargetSRFs && pg_sys::expression_returns_set((*tle).expr.cast()) {
+                nodes.push((*tle).expr.cast());
+            }
         }
         aggregate_filters((*query).havingQual, &mut nodes);
         for rte in elements::<pg_sys::RangeTblEntry>((*query).rtable) {
@@ -282,7 +303,7 @@ unsafe fn aggregate_filters(node: *mut pg_sys::Node, out: &mut Vec<*mut pg_sys::
 /// Whether a set-operation tree holds an operation other than `UNION ALL`.
 ///
 /// SAFETY: `node` is null or a valid set-operation tree.
-unsafe fn removes_duplicates(node: *mut pg_sys::Node) -> bool {
+pub(super) unsafe fn removes_duplicates(node: *mut pg_sys::Node) -> bool {
     // SAFETY: checked by tag before the cast.
     unsafe {
         if tag(node) != Some(pg_sys::NodeTag::T_SetOperationStmt) {

@@ -79,7 +79,9 @@ Do it in each database that has the extension.
    `statement_timeout` that runs out, or a cancel, aborts the whole update instead.
    It re-derives every TVIEW's plan and triggers from its definition inside the update,
    each in its owner's frame ([owner frame](../security/architecture.md#owner-frame)):
-   the role running the update runs none of a TVIEW's code. The rows are not touched.
+   the role running the update runs none of a TVIEW's code. The rows are not touched,
+   unless the previous release may have left some stale: those TVIEWs are rebuilt
+   ([below](#rows-the-previous-release-left-stale)).
    The update does not depend on any TVIEW: one that cannot be re-derived is left to
    re-register, and the update completes and names it in a WARNING
    ([below](#what-the-update-leaves-behind)).
@@ -99,6 +101,54 @@ Do it in each database that has the extension.
    ```
    The `reregister` component (an `ERROR`) names every TVIEW the update left to
    re-register; the `invalid` component names them too, as refusing reads.
+
+### Rows the previous release left stale
+
+0.1.0-beta.45 could leave rows of these definitions with old values, without an error:
+
+- one column under two keys of `data` (`'name', name, 'label', name`);
+- a column through a cast that changes its JSON (`rank::oid`, `kind::regclass`);
+- an embedded TVIEW that decides which rows there are (`WHERE u.data->>'status' =
+  'active'`, the same in an `ON` or an `EXISTS`, a `DISTINCT ON` ordered by it, `IS NULL`
+  above a sub-select that outer-joins it, the `LIMIT` or a set-returning function of a
+  `LATERAL`), or read twice;
+- `x IN (SELECT y …)` shown as a value or under `NOT`, where `x` or `y` may be `NULL`;
+- a condition inside a `LATERAL` that a `NULL` meets, on a table outer-joined beside it;
+- an embed whose key column is `NULL` where another outer-joined table has no row.
+
+A change of an embedded TVIEW that decides rows is from then on found through the base
+table. Without an index on its foreign key (`tb_post (fk_user)`), each such change reads
+the whole table: 20 ms over 200,000 posts, against 1 ms with the index. Creating the TVIEW
+says in a NOTICE which index is missing.
+
+The update rebuilds every TVIEW whose plan changes, for one of these reasons or another,
+and those that read it, one by one, and names them in a WARNING. A cache of their
+documents outside the database is to be dropped. A rebuilt TVIEW is locked against readers
+until the update commits. One that cannot be rebuilt (a reader holds it past
+`lock_timeout`, its owner lost a privilege) is left to re-register, with those that read
+it; re-registering each, first the one the others read, rebuilds it.
+
+The `IN` and `LATERAL` shapes have no row-by-row maintenance: under the default
+`uncascaded_policy` the TVIEW is refused, so the update leaves it to re-register. Before
+the update, make both sides of the `IN` `NOT NULL` columns, leave their `NULL`s out in the `WHERE`
+(`IN (SELECT n FROM … WHERE n IS NOT NULL)`), or write it as `EXISTS`, with
+`pg_tviews_create_or_replace`.
+
+To know before the update which rows are wrong, compare each TVIEW with its definition,
+at about the cost of a full refresh's read; `pg_tviews_refresh` repairs it until the next
+such write:
+
+```sql
+SELECT * FROM tviews.pg_tviews_verify('tv_post');
+SELECT tviews.pg_tviews_refresh('tv_post');
+```
+
+On 0.1.0-beta.45, `pg_tviews_verify` fails, or shows a wrong row, for a TVIEW with a
+column named `t` or `v`.
+
+An embed that decides rows is maintained from the next write on by a mapping query,
+which needs an index on the base table's reference column (`tb_post.fk_user`): create a
+missing one before the writers resume.
 
 ### What the update leaves behind
 

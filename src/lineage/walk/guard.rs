@@ -160,7 +160,7 @@ impl Walker<'_> {
             let level = self.levels.last()?;
             // walk: n/a(a Var, level or entry out of range: never built)
             let occ = match level.rtes.get(rtindex.checked_sub(1)?)? {
-                RteInfo::Base(occ) | RteInfo::Tview { occ, .. } => *occ,
+                RteInfo::Base(occ) => *occ,
                 // walk: U not a guard: the table counts as unguarded and is refreshed more
                 _ => return None,
             };

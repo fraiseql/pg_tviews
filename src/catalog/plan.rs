@@ -230,16 +230,16 @@ mod tests {
     #[test]
     fn only_the_current_version_reads() {
         // The update re-derives every plan: an older one is never read.
-        for version in [1, 2, 4] {
+        for version in [1, PLAN_VERSION - 1, PLAN_VERSION + 1] {
             let err =
                 TviewPlan::decode("post", serde_json::json!({"version": version})).unwrap_err();
             assert!(
                 err.to_string()
-                    .contains(&format!("plan version {version} is not 3")),
+                    .contains(&format!("plan version {version} is not {PLAN_VERSION}")),
                 "{err}"
             );
         }
-        let plan = TviewPlan::decode("post", serde_json::json!({"version": 3})).unwrap();
+        let plan = TviewPlan::decode("post", serde_json::json!({"version": PLAN_VERSION})).unwrap();
         let found = plan.references;
         assert!(found.is_empty(), "{found:?}");
     }

@@ -82,7 +82,7 @@ DECLARE
               'FROM (SELECT a.%1$I::pg_catalog.text AS k FROM (SELECT %2$s FROM %3$s) a WHERE NOT EXISTS ('
               'SELECT 1 FROM (SELECT %4$s FROM %5$s) b '
               'WHERE b.%1$I::pg_catalog.text OPERATOR(pg_catalog.=) a.%1$I::pg_catalog.text '
-              'AND a OPERATOR(pg_catalog.*=) b)) y';
+              'AND a.* OPERATOR(pg_catalog.*=) b.*)) y';
 BEGIN
     SELECT m.view_oid::pg_catalog.oid::pg_catalog.regclass, pg_catalog.pg_get_userbyid(c.relowner),
            m.plan->>'text_search'

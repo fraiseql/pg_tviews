@@ -144,11 +144,18 @@ JOIN tv_user u ON u.pk_user = p.author;
 ```
 
 `tv_user` is then `propagated` in `tviews.registry.cascade_kinds`: a refresh of
-`tv_user` refreshes the posts that embed it, in the same flush. Any other read of
-another TVIEW's table, directly or through views (a view aggregating `tv_line` by
-`order_id`, a correlated subquery on a column other than its key), is traced like a
-read of a base table; a read nothing links to the key goes through the
-`uncascaded_policy`.
+`tv_user` refreshes the posts that embed it, in the same flush. It is `propagated` when
+an output column (`author_pk`) always equals the key the TVIEW is read by, and the read
+only fills in the document: no other column of `tv_user` decides which posts there are,
+in a `WHERE`, an `ON`, an `EXISTS`, a `DISTINCT ON` or a `LIMIT`. When a definition
+reads `tv_user` twice, both reads must be so.
+
+Every other read of another TVIEW (`WHERE u.data->>'active' = 'true'`, a key no output
+column carries, a view aggregating `tv_line` by `order_id`, a correlated subquery on a
+column other than its key) is traced like a read of a base table: `mapped`, or
+`all_keys` under the `uncascaded_policy` when nothing links it to the key. It stays as
+fresh; each write runs a mapping query, which needs an index on the base table's column
+(`tb_post.author`). Creating the TVIEW names a missing one in a `NOTICE`.
 
 ### Columns
 
@@ -1138,6 +1145,11 @@ reading those.
 - `ALTER COLUMN … TYPE` of a column read only as part of a whole row (`to_jsonb(t)`,
   `t::text`) or inside a declared function's body (`function_reads`), which
   PostgreSQL records no dependency on: the TVIEWs reading the table are refreshed.
+- `ALTER TABLE … ALTER COLUMN … DROP NOT NULL` of a column a TVIEW's plan relies on
+  never being `NULL` (an `IN (SELECT …)` shown as a value or under `NOT`), on its table or
+  one that table inherits from: the TVIEW is
+  re-derived without it, and the statement fails when its `uncascaded_policy` is then
+  `error`.
 - `DROP INDEX` of a unique index, or `ALTER TABLE … DROP CONSTRAINT` of a unique or
   primary key, on a table a TVIEW reads whose plan relies on its keys naming one
   row: the TVIEW is re-derived without it. A definition this release then refuses

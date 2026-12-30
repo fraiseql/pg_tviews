@@ -79,11 +79,9 @@ a TVIEW back: the read must see fresh rows).
   (a restrictive policy on it), a `tv_*` granted to reader C, who may not select a
   column it copies. For each, some case must leak. It proves the visibility oracle
   sees a reader reading more than its definition returns to it.
-- `GEN_FEATURES` turns on value forms left out of the default run while their defect
-  is open (`OPT_IN` in `gen.py`): `exact` (numerics with 30 digits or trailing
-  zeros). It also takes the name of any shape kind, which is then half the draws
-  (`readset-checks.sh` weights `wholerow,syscol`). The kinds `wholerow`, `syscol` and
-  `unordered` started as opt-in and are now in the default grammar.
+- `GEN_FEATURES` takes the name of any shape kind, which is then half the draws
+  (`readset-checks.sh` weights `wholerow,syscol`), and turns on the kinds left out of
+  the default run while their defect is open (`OPT_IN` in `gen.py`; none is).
 - `GEN_FEATURES=ddl` adds DDL steps between the writes, each followed by a check:
   `CREATE OR REPLACE VIEW` of a view a TVIEW reads, `CREATE OR REPLACE FUNCTION` of
   a function its definition calls (the shape kind `via` reads both), `ALTER COLUMN
