@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-beta.46] - 2026-12-30
+
 **Update from beta.45: some TVIEWs may hold rows with old values.** The first seven fixes
 below are of rows that stayed stale without an error. `ALTER EXTENSION pg_tviews UPDATE`
 rebuilds the TVIEWs concerned and names them; drop a cache of their documents. To look
@@ -64,6 +66,7 @@ repairs. See [Rows the previous release left stale](docs/operations/upgrade.md#r
 
 ### Internal
 
+- **Built and tested against jsonb_delta 0.4.0.** The suites also pass with 0.5.0.
 - **The generated shapes draw what had escaped them.** Embeds that decide which rows
   there are, TVIEWs embedded twice, optional joins, a column under two keys or through a
   cast, columns named as pg_tviews' own aliases, and seven more column types; long
@@ -3466,7 +3469,8 @@ First beta: a feature-complete transactional materialized JSONB view system.
 
 - Initial project structure on pgrx.
 
-[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.45...HEAD
+[Unreleased]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.46...HEAD
+[0.1.0-beta.46]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.45...v0.1.0-beta.46
 [0.1.0-beta.45]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.44...v0.1.0-beta.45
 [0.1.0-beta.44]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.43...v0.1.0-beta.44
 [0.1.0-beta.43]: https://github.com/fraiseql/pg_tviews/compare/v0.1.0-beta.42...v0.1.0-beta.43
